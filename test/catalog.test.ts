@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALL_CAPS, CATALOG, WLLAMA_HEAP_MAX_MB, autoSelectEngine, canRun, resolveEngine, contextLimit, findModel, ioLabel, takesImages, toolMode, whyNot, type DeviceCaps, type EngineId } from "../src/shared/catalog";
-import { hostPatternFor } from "../src/shared/providers";
-import { normalizeOrigin } from "../src/shared/settings";
+import { hostPatternFor, normalizeOllamaBaseUrl, ollamaModelNames, ollamaProvider } from "../src/shared/providers";
+import { DEFAULT_SETTINGS, allProviders, normalizeOrigin } from "../src/shared/settings";
 import { AsyncQueue } from "../src/shared/async-queue";
 
 const GPU: DeviceCaps = { webgpu: true, maxBufferMB: 1024, jspi: true, mem64: true };
@@ -58,6 +58,34 @@ describe("origin helpers", () => {
   });
   it("builds host patterns for custom endpoints", () => {
     expect(hostPatternFor("http://localhost:11434/v1")).toBe("http://localhost/*");
+  });
+});
+
+describe("Ollama server URL", () => {
+  const host = "http://s-macbook-pro.tail83e352.ts.net:11434/v1";
+  it("normalizes a bare host, a port, /v1, and a pasted chat URL", () => {
+    expect(normalizeOllamaBaseUrl("s-macbook-pro.tail83e352.ts.net")).toBe(host);
+    expect(normalizeOllamaBaseUrl("http://s-macbook-pro.tail83e352.ts.net:11434")).toBe(host);
+    expect(normalizeOllamaBaseUrl("http://s-macbook-pro.tail83e352.ts.net:11434/v1")).toBe(host);
+    expect(normalizeOllamaBaseUrl("http://s-macbook-pro.tail83e352.ts.net:11434/v1/chat/completions")).toBe(host);
+    expect(normalizeOllamaBaseUrl("https://ollama.example")).toBe("https://ollama.example/v1");
+    expect(() => normalizeOllamaBaseUrl("ftp://files.example")).toThrow(/http/);
+  });
+  it("includes ollama only when a server URL is set", () => {
+    expect(allProviders(DEFAULT_SETTINGS).some((p) => p.id === "ollama")).toBe(false);
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      ollama: { url: host, model: "qwen3.8-flash-next:125b-mlx", models: ["qwen3.8-flash-next:125b-mlx"] },
+    };
+    expect(allProviders(settings).find((p) => p.id === "ollama")).toEqual(
+      ollamaProvider(host, "qwen3.8-flash-next:125b-mlx"),
+    );
+    expect(ollamaProvider(host, "qwen3.8-flash-next:125b-mlx").hostPattern).toBe("http://s-macbook-pro.tail83e352.ts.net/*");
+  });
+  it("reads model names from an Ollama tags response", () => {
+    expect(ollamaModelNames({ models: [{ name: "qwen3.8-flash-next:125b-mlx" }, { name: "llama3:latest" }, { name: "" }, {}] }))
+      .toEqual(["qwen3.8-flash-next:125b-mlx", "llama3:latest"]);
+    expect(ollamaModelNames(null)).toEqual([]);
   });
 });
 

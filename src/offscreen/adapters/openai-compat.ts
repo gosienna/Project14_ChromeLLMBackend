@@ -25,6 +25,24 @@ export function openAIParams(providerId: string, model: string, temperature: num
   return { temperature, ...limit };
 }
 
+/**
+ * Chat completions URL. A root address on the Ollama port (`http://host:11434`) is
+ * `http://host:11434/v1/chat/completions`. DeepSeek and other roots stay `{base}/chat/completions`.
+ */
+export function chatCompletionsUrl(providerId: string, baseUrl: string): string {
+  const base = baseUrl.replace(/\/+$/, "");
+  const u = new URL(base);
+  const path = u.pathname.replace(/\/+$/, "");
+  if ((providerId === "ollama" || u.port === "11434") && (path === "" || path === "/")) {
+    u.pathname = "/v1/chat/completions";
+    u.search = "";
+    u.hash = "";
+    return u.href;
+  }
+  if (path.endsWith("/chat/completions")) return u.href;
+  return `${base}/chat/completions`;
+}
+
 export const openAICompatAdapter: Adapter = (cfg, messages, opts, signal, fetchImpl = fetch) =>
   guard(signal, (async function* (): AsyncGenerator<string, GenerateResult> {
     const headers: Record<string, string> = {};
@@ -32,7 +50,7 @@ export const openAICompatAdapter: Adapter = (cfg, messages, opts, signal, fetchI
     if (cfg.provider.id === "openrouter") headers["X-Title"] = "Local LLM Extension";
     const res = await post(
       fetchImpl,
-      `${cfg.provider.baseUrl}/chat/completions`,
+      chatCompletionsUrl(cfg.provider.id, cfg.provider.baseUrl),
       headers,
       {
         model: cfg.model,

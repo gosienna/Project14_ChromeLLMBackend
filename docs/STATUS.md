@@ -103,11 +103,17 @@ Tracks `docs/BUILD_PLAN.md`. Legend: **done** = implemented and covered by unit 
 - `npm run pack` writes `release/local-llm-<version>.zip` (manifest at the archive root, WebLLM libraries required). Listing copy and the privacy-tab answers are in `docs/STORE.md`. The privacy policy is `docs/privacy.html`, copied into the extension as `ui/privacy.html` and linked from options.
 - Still manual: a Chrome Web Store developer account, a public URL for the privacy policy (GitHub Pages from `/docs`), and submitting the zip in the dashboard.
 
+## Ollama server URL — done
+
+- Options → Cloud providers → Ollama: a server URL (`http://host:11434`, a bare host, or a pasted `/v1/chat/completions` URL) is stored as an OpenAI-compatible base (`…/v1`). Connect asks for that host and lists models from `/api/tags`. No API key. Sites stay local-only until Ollama is allowed for that site
+- Inference reuses the OpenAI-compatible adapter (`POST {baseUrl}/chat/completions`)
+- Tests: `normalizeOllamaBaseUrl`, `allProviders` includes `ollama` only when a URL is set. Not yet verified: a live Tailscale Ollama server
+
 ## Not started / v2
 
 - Structured output (`responseConstraint`), embeddings
 - `quotaoverflow` event dispatch (overflow currently evicts oldest turns silently)
-- Ollama mDNS discovery (the plan's "carry over" code isn't in this repository; use a custom OpenAI-compatible endpoint)
+- Ollama mDNS discovery (not started)
 - Conformance suite run against native Chrome Prompt API in CI; lifecycle tests (worker killed mid-stream, extension update)
 
 ## Open questions from the plan

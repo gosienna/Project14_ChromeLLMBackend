@@ -4,6 +4,7 @@
 
 import type { BridgeEnvelope } from "../bridge/bridge";
 import { findModel, type EngineId } from "../shared/catalog";
+import { hostPatternFor, ollamaModelNames } from "../shared/providers";
 import { LLMError, toWireError } from "../shared/errors";
 import type { AdminOp, BackendSpec, FromHost, HostRequest, HostStatus } from "../shared/host-protocol";
 import { getKey } from "../shared/keystore";
@@ -197,7 +198,9 @@ async function backendSpec(id: string, settings: Settings): Promise<BackendSpec>
   }
   const apiKey = (await getKey(id)) ?? "";
   if (provider.keyRequired && !apiKey) throw new LLMError("NotAllowedError", `No API key set for ${provider.name}`);
-  return { kind: "cloud", provider, model: cfg?.model || provider.defaultModel, apiKey };
+  const model = (cfg?.model || provider.defaultModel || (id === "ollama" ? settings.ollama.models[0] : "") || "").trim();
+  if (!model) throw new LLMError("DataError", `Choose a model for ${provider.name} in settings`);
+  return { kind: "cloud", provider, model, apiKey };
 }
 
 /** The site's backend followed by allowed fallbacks. Never falls back to cloud unless enabled for the site. */
@@ -537,6 +540,7 @@ type UIMessage =
   | { type: "site:reset-consent"; origin: string }
   | { type: "admin"; admin: AdminOp }
   | { type: "sessions" }
+  | { type: "ollama:tags"; origin: string }
   | { type: "tool:web_search"; args: { query?: unknown; max_results?: unknown; include_images?: unknown } };
 
 chrome.runtime.onMessage.addListener((msg: UIMessage, sender, sendResponse) => {
@@ -566,10 +570,24 @@ chrome.runtime.onMessage.addListener((msg: UIMessage, sender, sendResponse) => {
     case "sessions":
       sendResponse({ ok: true, value: lastSessions });
       return;
+    case "ollama:tags":
+      return done(ollamaTags(msg.origin));
     case "tool:web_search":
       return done(webSearch(msg.args));
   }
 });
+
+/** `GET /api/tags` from this worker. The options page runs with COEP and can drop the response. */
+async function ollamaTags(origin: string): Promise<string[]> {
+  const u = new URL(origin);
+  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.origin !== origin) throw new Error("Ollama URL is not valid");
+  if (!(await chrome.permissions.contains({ origins: [hostPatternFor(origin)] }))) {
+    throw new Error("Host permission has not been granted");
+  }
+  const res = await fetch(`${origin}/api/tags`);
+  if (!res.ok) throw new Error(`Could not list models (HTTP ${res.status})`);
+  return ollamaModelNames(await res.json());
+}
 
 /** The playground's web_search tool. Same search as localLLM.search(), without the site gate. */
 async function webSearch(args: { query?: unknown; max_results?: unknown; include_images?: unknown }) {

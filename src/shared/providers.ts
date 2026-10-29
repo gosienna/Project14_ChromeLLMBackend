@@ -32,3 +32,63 @@ export function hostPatternFor(baseUrl: string): string {
 export function customProvider(id: string, name: string, baseUrl: string, model: string): ProviderDef {
   return { id, name, adapter: "openai-compat", baseUrl: baseUrl.replace(/\/+$/, ""), defaultModel: model, hostPattern: hostPatternFor(baseUrl), keyRequired: false };
 }
+
+export const OLLAMA_ID = "ollama";
+
+/** True when the authority in an absolute URL includes an explicit port. */
+function hasExplicitPort(absolute: string): boolean {
+  const rest = absolute.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  const authority = (rest.includes("@") ? rest.slice(rest.lastIndexOf("@") + 1) : rest).split(/[/?#]/)[0] ?? "";
+  if (authority.startsWith("[")) return /\]:\d+$/.test(authority);
+  return /:\d+$/.test(authority);
+}
+
+/**
+ * User input for an Ollama server, stored as an OpenAI-compatible base (`…/v1`).
+ * A bare host becomes `http://host:11434/v1`. `https://` keeps port 443 unless one was typed.
+ */
+export function normalizeOllamaBaseUrl(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) throw new Error("Enter the Ollama server URL");
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let u: URL;
+  try {
+    u = new URL(withScheme);
+  } catch {
+    throw new Error("Ollama URL is not valid");
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("Ollama URL must be http(s)");
+  if (!u.hostname) throw new Error("Ollama URL is not valid");
+  if (u.protocol === "http:" && !hasExplicitPort(withScheme)) u.port = "11434";
+  let path = u.pathname.replace(/\/+$/, "");
+  if (path.endsWith("/chat/completions")) path = path.slice(0, -"/chat/completions".length).replace(/\/+$/, "");
+  if (path === "") path = "/v1";
+  u.pathname = path;
+  u.search = "";
+  u.hash = "";
+  return u.href.replace(/\/+$/, "");
+}
+
+/** Model names from an Ollama `GET /api/tags` body. */
+export function ollamaModelNames(body: unknown): string[] {
+  const models = body && typeof body === "object" && Array.isArray((body as { models?: unknown }).models)
+    ? (body as { models: unknown[] }).models
+    : [];
+  return models.flatMap((m) => {
+    const name = m && typeof m === "object" ? (m as { name?: unknown }).name : undefined;
+    return typeof name === "string" && name ? [name] : [];
+  });
+}
+
+export function ollamaProvider(baseUrl: string, model: string): ProviderDef {
+  const base = normalizeOllamaBaseUrl(baseUrl);
+  return {
+    id: OLLAMA_ID,
+    name: "Ollama",
+    adapter: "openai-compat",
+    baseUrl: base,
+    defaultModel: model,
+    hostPattern: hostPatternFor(base),
+    keyRequired: false,
+  };
+}
