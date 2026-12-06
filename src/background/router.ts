@@ -41,7 +41,7 @@ import { fetchImageForPage } from "./fetch-image";
 import { SearchedImages } from "../shared/remote-image";
 import type { ImageResult, SearchResult, TavilyOutcome } from "../shared/search";
 import { askConsent, clearOnceGrants, getConsentRequest, hasOnceGrant, onWindowClosed, settle, type Decision } from "./consent";
-import { hostReady, onHostDisconnect, onHostMessage, sendToHost } from "./host-link";
+import { hostExists, hostReady, onHostDisconnect, onHostMessage, sendToHost } from "./host-link";
 import { TokenRateLimiter, exceedsDailyTokenCap, idleCloseIn, providerTokensThisMonth, siteTokensToday } from "./limits";
 import { configuredLocalModel, listModels, parseModelId } from "./models";
 import { consentAvailability, deliversTo, gate } from "./policy";
@@ -568,8 +568,12 @@ chrome.runtime.onMessage.addListener((msg: UIMessage, sender, sendResponse) => {
     case "admin":
       return done(admin(msg.admin));
     case "sessions":
-      sendResponse({ ok: true, value: lastSessions });
-      return;
+      // lastSessions is reset to {} on every service-worker restart; the host (a separate,
+      // longer-lived offscreen document) keeps running and may still hold sessions from before
+      // the restart, so resync from it rather than trusting the fresh module's empty cache.
+      return done(
+        hostExists().then((exists) => (exists ? admin({ op: "status" }).then((s) => updateBadge((s as HostStatus).sessions)) : updateBadge({}))).then(() => lastSessions),
+      );
     case "ollama:tags":
       return done(ollamaTags(msg.origin));
     case "tool:web_search":

@@ -117,6 +117,12 @@ function destroySession(s: Session) {
   sessions.delete(s.id);
 }
 
+/** The longest-lived session for an origin (Map iteration is insertion order), or none. */
+function oldestSession(origin: string): Session | undefined {
+  for (const s of sessions.values()) if (s.origin === origin) return s;
+  return undefined;
+}
+
 /**
  * Drop the oldest non-system turns until the conversation fits the quota. Turns from `keepFrom`
  * on are never dropped (by default the newest). A tool call goes together with its results, so
@@ -205,7 +211,13 @@ async function handle(req: HostRequest): Promise<void> {
     }
     case "create": {
       if ((sessionCounts()[req.origin] ?? 0) >= req.limits.maxSessions) {
-        throw new LLMError("QuotaExceededError", `This site already has ${req.limits.maxSessions} open sessions; destroy one first`);
+        // Sites that start a "new chat" without destroying the old session would otherwise get
+        // stuck at the cap forever; evict the oldest one instead of leaking/throwing.
+        const oldest = oldestSession(req.origin);
+        if (oldest) {
+          destroySession(oldest);
+          sessionsChanged();
+        }
       }
       const picked = await pickBackend(req);
       if (!picked) throw new LLMError("NotSupportedError", "The model is unavailable on this device");
