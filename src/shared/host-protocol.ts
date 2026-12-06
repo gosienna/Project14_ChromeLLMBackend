@@ -2,12 +2,14 @@
 // contexts; the router has already authorized the origin before anything reaches the host.
 
 import type { CatalogModel, DeviceCaps, EngineId } from "./catalog";
+import type { CloudModel } from "./cloud-models";
 import type { PageRequest, PageResponse, Usage } from "./protocol";
 import type { ProviderDef } from "./providers";
 
 export type BackendSpec =
   | { kind: "local"; model: CatalogModel; engine: EngineId | "auto"; reasoning: boolean }
-  | { kind: "cloud"; provider: ProviderDef; model: string; apiKey: string };
+  /** `info`: the model's entry from the provider's fetched list, when the curated list lacks it. */
+  | { kind: "cloud"; provider: ProviderDef; model: string; apiKey: string; info?: CloudModel };
 
 export interface HostRequest {
   type: "req";
@@ -48,7 +50,9 @@ export type AdminOp =
   /** Abort every in-flight request, or only one origin's. Resolves to the number aborted. */
   | { op: "stop"; origin?: string }
   /** Web search through Tavily; resolves to a TavilyOutcome. The router adds the key; the page never sees it. */
-  | { op: "webSearch"; apiKey: string; query: string; maxResults: number; includeImages: boolean };
+  | { op: "webSearch"; apiKey: string; query: string; maxResults: number; includeImages: boolean }
+  /** A provider's model list (`GET …/models`); resolves to CloudModel[]. The router adds the key. */
+  | { op: "listModels"; provider: ProviderDef; apiKey: string };
 
 export interface HostStatus {
   caps: DeviceCaps;

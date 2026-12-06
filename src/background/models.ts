@@ -3,7 +3,8 @@
 // providers that have a key and host permission.
 
 import { CATALOG, ENGINE_PREFERENCE, canRun, contextLimit, findModel, resolveEngine, takesImages, toolMode, type CatalogModel, type DeviceCaps, type EngineId } from "../shared/catalog";
-import { PRICES_AS_OF, UNLISTED_CONTEXT, cloudModels, type CloudModel } from "../shared/cloud-models";
+import { PRICES_AS_OF, UNLISTED_CONTEXT, type CloudModel } from "../shared/cloud-models";
+import { mergedCloudModels, type ProviderModelLists } from "../shared/provider-models";
 import type { ModelInfo } from "../shared/protocol";
 import type { ProviderDef } from "../shared/providers";
 import { effectiveMaxContext, effectiveMaxOutput, type Settings, type SiteConfig } from "../shared/settings";
@@ -15,6 +16,8 @@ export interface ModelListInput {
   host: { caps: DeviceCaps; downloaded: string[]; nano: boolean } | null;
   /** Providers from the site's allowed backends that are enabled, have a key and host permission. */
   providers: ProviderDef[];
+  /** Lists fetched from the providers (provider-models.ts); models they add are listed after the curated ones. */
+  modelLists?: ProviderModelLists;
 }
 
 /** The local model the router uses when the setting names no catalog model. */
@@ -71,8 +74,11 @@ function localModels({ settings, site, host }: ModelListInput): ModelInfo[] {
   return out;
 }
 
-function cloudEntry(provider: ProviderDef, m: CloudModel, isDefault: boolean, settings: Settings): ModelInfo {
-  const inputQuota = Math.min(m.maxInput ?? m.contextWindow, effectiveMaxContext(settings.limits));
+function cloudEntry(provider: ProviderDef, m: CloudModel, isDefault: boolean, settings: Settings, fetchedAt?: number): ModelInfo {
+  // Curated prices were checked on PRICES_AS_OF; fetched ones (OpenRouter) date from the fetch.
+  const asOf = m.discovered && fetchedAt ? new Date(fetchedAt).toISOString().slice(0, 10) : PRICES_AS_OF;
+  // The user's context and output limits are for local models; API calls use the model's own caps.
+  const inputQuota = m.maxInput ?? m.contextWindow;
   return {
     id: `${provider.id}:${m.id}`,
     name: m.name,
@@ -83,22 +89,24 @@ function cloudEntry(provider: ProviderDef, m: CloudModel, isDefault: boolean, se
     output: ["text"],
     contextWindow: m.contextWindow,
     inputQuota,
-    maxOutputTokens: Math.min(m.maxOutput ?? Infinity, effectiveMaxOutput(settings.limits), inputQuota),
+    maxOutputTokens: Math.min(m.maxOutput ?? Infinity, inputQuota),
     ...(m.reasoning ? { reasoning: m.reasoning } : {}),
     tools: m.tools,
-    price: m.price ? { ...m.price, asOf: PRICES_AS_OF } : null,
+    price: m.price ? { ...m.price, asOf } : null,
     ...(m.legacy ? { legacy: true } : {}),
   };
 }
 
-function providerModels(provider: ProviderDef, { settings, site }: ModelListInput): ModelInfo[] {
+function providerModels(provider: ProviderDef, { settings, site, modelLists }: ModelListInput): ModelInfo[] {
   const configured = settings.providers[provider.id]?.model || provider.defaultModel;
-  const curated = cloudModels(provider.id);
+  const list = modelLists?.[provider.id];
+  // Curated models stay even when the provider's list leaves one out: list endpoints can omit models a key may still call.
+  const curated = mergedCloudModels(provider.id, list);
   // A custom endpoint or a typed id: CloudBackend's defaults for models outside the list.
   const unlisted: CloudModel[] = curated.some((m) => m.id === configured)
     ? []
     : [{ id: configured, name: configured, input: ["text", "image"], contextWindow: UNLISTED_CONTEXT, tools: "native" }];
-  return [...unlisted, ...curated].map((m) => cloudEntry(provider, m, site.backend === provider.id && m.id === configured, settings));
+  return [...unlisted, ...curated].map((m) => cloudEntry(provider, m, site.backend === provider.id && m.id === configured, settings, list?.okAt));
 }
 
 /** Runnable models for the site, its default first, then in the order of its allowed backends. */

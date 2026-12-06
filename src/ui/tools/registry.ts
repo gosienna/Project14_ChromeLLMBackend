@@ -66,8 +66,9 @@ const fromBuiltin = (b: (typeof BUILTIN_TOOLS)[number], prev?: ToolRecord): Tool
   inputSchema: prev?.edited ? prev.inputSchema : b.inputSchema,
   kind: "builtin",
   group: b.group,
-  // Built-ins start disabled: browser tools need permissions, web search needs a key.
-  enabled: prev?.enabled ?? false,
+  // Built-ins start disabled (browser tools need permissions, web search needs a key), except
+  // the workflow tools, which act only on the open workflow.
+  enabled: prev?.enabled ?? b.defaultEnabled ?? false,
   confirm: prev?.confirm ?? b.confirm,
   ...(prev?.edited ? { edited: true } : {}),
   updatedAt: prev?.updatedAt ?? Date.now(),
@@ -136,10 +137,15 @@ export async function resetTool(name: string): Promise<ToolRecord> {
   return rec;
 }
 
-/** What a session is created with: the enabled tools' declarations (at most MAX_TOOLS). */
-export function declarations(tools: ToolRecord[]): ToolDecl[] {
+/**
+ * What a session is created with: the enabled tools' declarations (at most MAX_TOOLS). Workflow
+ * tools are offered only on the workflow canvas.
+ */
+export function declarations(tools: ToolRecord[], opts: { workflow?: boolean } = {}): ToolDecl[] {
   return tools
-    .filter((t) => t.enabled)
+    .filter((t) => t.enabled && (opts.workflow || t.group !== "workflow"))
+    // On the canvas the workflow tools come first, so the cap never drops them.
+    .sort((a, b) => Number(b.group === "workflow") - Number(a.group === "workflow"))
     .slice(0, MAX_TOOLS)
     .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
 }

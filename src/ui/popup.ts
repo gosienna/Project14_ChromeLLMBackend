@@ -69,6 +69,7 @@ async function main() {
   }
   app.append(h("div", { class: "actions" },
     h("button", { onclick: async () => { await chrome.tabs.create({ url: chrome.runtime.getURL("ui/playground.html") }); window.close(); } }, "Open playground"),
+    h("button", { onclick: async () => { await chrome.tabs.create({ url: chrome.runtime.getURL("ui/workflows.html") }); window.close(); } }, "Open workflows"),
     h("p", { class: "small" }, h("a", { href: "#", onclick: (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); } }, "Settings, models and usage →"))));
 }
 

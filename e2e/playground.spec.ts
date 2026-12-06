@@ -9,7 +9,7 @@ test("playground chats with the local backend and sends images", async ({ contex
   await page.goto(`chrome-extension://${extId}/ui/playground.html`);
   await expect(page.locator(".pg-head")).toContainText("on dummy");
 
-  const message = page.getByLabel("Message");
+  const message = page.getByLabel("Message", { exact: true });
   const replies = page.locator(".pg-assistant .pg-text");
 
   await message.fill("hello there");
@@ -44,7 +44,7 @@ test("playground shows a reasoning model's thinking apart from the answer", asyn
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extId}/ui/playground.html`);
-  const message = page.getByLabel("Message");
+  const message = page.getByLabel("Message", { exact: true });
   await message.fill("/think hard");
   await message.press("Enter");
   const reply = page.locator(".pg-assistant").nth(0);

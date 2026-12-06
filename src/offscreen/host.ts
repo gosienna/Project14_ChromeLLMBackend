@@ -4,7 +4,7 @@
 
 import { toWireError, LLMError } from "../shared/errors";
 import type { AdminOp, BackendSpec, FromHost, HostRequest, HostStatus, ToHost } from "../shared/host-protocol";
-import { randomId, type ChatMessage, type DistributiveOmit, type PageResponse, type SessionInfo, type ToolCall, type ToolDecl, type Usage } from "../shared/protocol";
+import { estimateTokens, randomId, type ChatMessage, type DistributiveOmit, type PageResponse, type SessionInfo, type ToolCall, type ToolDecl, type Usage } from "../shared/protocol";
 import type { Backend } from "./backend";
 import { CloudBackend } from "./cloud-backend";
 import { nanoSupported } from "./engines/nano";
@@ -12,6 +12,7 @@ import { LocalBackend, LocalRuntime } from "./local-runtime";
 import { withTools } from "./tools/with-tools";
 import { installLargeFetch } from "./large-fetch";
 import { sanitizeTrace } from "./trace";
+import { fetchProviderModels } from "../shared/provider-models";
 import type { TavilyOutcome } from "../shared/search";
 import { receivedCap } from "../shared/settings";
 
@@ -19,6 +20,7 @@ import { receivedCap } from "../shared/settings";
 installLargeFetch();
 
 declare const __VERSION__: string;
+declare const __TEST__: boolean;
 
 interface Session {
   id: string;
@@ -32,6 +34,8 @@ interface Session {
   temperature: number;
   topK: number;
   quota: number;
+  /** Tokens the tool declarations take, which no engine's count includes; kept out of the history's share of the quota. */
+  toolTokens: number;
   usage: number;
   running: Set<AbortController>;
   /** Prompts on one session run in order so history stays consistent. */
@@ -45,6 +49,12 @@ const sessions = new Map<string, Session>();
 const toolWaiters = new Map<string, { origin: string; resolve: (r: { result: string; isError: boolean }) => void }>();
 /** Rounds of tool calls per prompt; the round after the last gets no tools, so the model answers. */
 const MAX_TOOL_ROUNDS = 8;
+/**
+ * A generation round with no output for this long is taken to be stuck (a wedged engine, a
+ * stalled provider stream) and fails with an error instead of leaving the page waiting forever.
+ * Local models get longer: a long prompt's prefill, or reloading an idle-unloaded model, is slow.
+ */
+const STALL_MS = __TEST__ ? { local: 3_000, cloud: 3_000 } : ({ local: 300_000, cloud: 180_000 } as const);
 /** In-flight requests by rid, with the origin that made them (for the popup's Force stop). */
 const running = new Map<string, { controller: AbortController; origin: string }>();
 let port: chrome.runtime.Port | null = null;
@@ -131,8 +141,11 @@ function oldestSession(origin: string): Session | undefined {
  * when the prompt is over the input cap.
  */
 async function fitToQuota(s: Session, messages: ChatMessage[], keepFrom = messages.length - 1): Promise<{ messages: ChatMessage[]; tokens: number }> {
-  return fitMessages(s.backend, messages, s.quota, keepFrom);
+  return fitMessages(s.backend, messages, historyQuota(s.quota, s.toolTokens), keepFrom);
 }
+
+/** What the conversation may use once the tool declarations have their share (at least half the quota). */
+const historyQuota = (quota: number, toolTokens: number) => Math.max(Math.floor(quota / 2), quota - toolTokens);
 
 async function fitMessages(backend: Backend, messages: ChatMessage[], quota: number, keepFrom = messages.length - 1): Promise<{ messages: ChatMessage[]; tokens: number }> {
   let msgs = messages.map((m) => ({ ...m }));
@@ -236,9 +249,12 @@ async function handle(req: HostRequest): Promise<void> {
       const p = backend.params();
       const tools = r.options.tools?.length ? r.options.tools : undefined;
       const ready = tools ? withTools(backend) : backend;
-      const quota = Math.min(ready.maxInput?.() ?? ready.contextWindow(), receivedCap(req.limits.maxContext));
+      // The user's token limits apply to local models; API calls use the model's own window.
+      const modelWindow = ready.maxInput?.() ?? ready.contextWindow();
+      const quota = ready.kind === "local" ? Math.min(modelWindow, receivedCap(req.limits.maxContext)) : modelWindow;
+      const toolTokens = tools ? estimateTokens(JSON.stringify(tools)) : 0;
       const initial = r.options.initialPrompts ?? [];
-      const fitted = initial.length ? await fitMessages(ready, initial, quota, initial.length) : { messages: [], tokens: 0 };
+      const fitted = initial.length ? await fitMessages(ready, initial, historyQuota(quota, toolTokens), initial.length) : { messages: [], tokens: 0 };
       const s: Session = {
         id: randomId(),
         origin: req.origin,
@@ -250,6 +266,7 @@ async function handle(req: HostRequest): Promise<void> {
         temperature: r.options.temperature ?? p.defaultTemperature,
         topK: Math.min(r.options.topK ?? p.defaultTopK, p.maxTopK),
         quota,
+        toolTokens,
         usage: fitted.tokens,
         running: new Set(),
         chain: Promise.resolve(),
@@ -287,26 +304,62 @@ async function handle(req: HostRequest): Promise<void> {
           const { messages, tokens } = await fitToQuota(s, working, keepFrom);
           keepFrom -= before - messages.length;
           const offered = s.tools && round < MAX_TOOL_ROUNDS ? s.tools : undefined;
-          const gen = s.backend.generate(
-            messages,
-            {
-              temperature: s.temperature,
-              topK: s.topK,
-              maxTokens: Math.min(receivedCap(req.limits.maxOutputTokens), s.backend.maxOutput?.() ?? Number.MAX_SAFE_INTEGER, Math.max(16, s.quota - tokens)),
-              onReasoning: (text) => respond(rid, { kind: "reasoning", text }),
-              tools: offered,
-              ...(req.trace ? { onTrace: (t) => respond(rid, { kind: "trace", round, trace: sanitizeTrace(t) as typeof t }) } : {}),
-            },
-            controller.signal,
-          );
+          const reserved = offered ? s.toolTokens : 0;
+          // This round's own signal: the prompt's abort, or the stall watchdog.
+          const roundCtl = new AbortController();
+          const stopRound = () => roundCtl.abort();
+          if (controller.signal.aborted) roundCtl.abort();
+          else controller.signal.addEventListener("abort", stopRound, { once: true });
+          const stallMs = STALL_MS[s.backend.kind];
+          let stalled = false;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const alive = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+              stalled = true;
+              roundCtl.abort();
+            }, stallMs);
+          };
           let out = "";
-          let step = await gen.next();
-          while (!step.done) {
-            out += step.value;
-            respond(rid, { kind: "chunk", text: step.value });
-            step = await gen.next();
+          let result;
+          try {
+            alive();
+            const gen = s.backend.generate(
+              messages,
+              {
+                temperature: s.temperature,
+                topK: s.topK,
+                maxTokens: Math.min(
+                  s.backend.kind === "local" ? receivedCap(req.limits.maxOutputTokens) : Number.MAX_SAFE_INTEGER,
+                  s.backend.maxOutput?.() ?? Number.MAX_SAFE_INTEGER,
+                  Math.max(16, s.quota - tokens - reserved),
+                ),
+                onReasoning: (text) => {
+                  alive();
+                  respond(rid, { kind: "reasoning", text });
+                },
+                tools: offered,
+                ...(req.trace ? { onTrace: (t) => respond(rid, { kind: "trace", round, trace: sanitizeTrace(t) as typeof t }) } : {}),
+              },
+              roundCtl.signal,
+            );
+            let step = await gen.next();
+            while (!step.done) {
+              alive();
+              out += step.value;
+              respond(rid, { kind: "chunk", text: step.value });
+              step = await gen.next();
+            }
+            result = step.value;
+          } catch (e) {
+            if (stalled && !controller.signal.aborted) {
+              throw new LLMError("OperationError", `The model stopped responding (no output for ${stallMs / 1000} s). The conversation may be too long for it: try New chat.`);
+            }
+            throw e;
+          } finally {
+            clearTimeout(timer);
+            controller.signal.removeEventListener("abort", stopRound);
           }
-          const result = step.value;
           usage.inputTokens += result.inputTokens;
           usage.outputTokens += result.outputTokens;
           used = tokens + result.outputTokens;
@@ -398,6 +451,8 @@ async function handleAdmin(rid: string, op: AdminOp): Promise<unknown> {
       return null;
     case "webSearch":
       return tavilySearch(op.apiKey, op.query, op.maxResults, op.includeImages);
+    case "listModels":
+      return fetchProviderModels(op.provider, op.apiKey, fetch, AbortSignal.timeout(20_000));
     case "stop": {
       // The user's Force stop: abort in-flight and queued requests, even ones whose page is stuck.
       let stopped = 0;

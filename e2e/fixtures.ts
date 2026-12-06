@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 const extPath = join(import.meta.dirname, "..", "dist-test");
-// Use the preinstalled Chromium when present (CI images), else Playwright's default.
+// Use PW_CHROMIUM when set, else the preinstalled Chromium when present (CI images), else Playwright's default.
 const preinstalled = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
 
 export const PAGE = "http://localhost:8790/index.html";
@@ -15,7 +15,7 @@ export const test = base.extend<{ context: BrowserContext; sw: Worker }>({
     const context = await chromium.launchPersistentContext("", {
       channel: "chromium",
       headless: true,
-      executablePath: existsSync(preinstalled) ? preinstalled : undefined,
+      executablePath: process.env.PW_CHROMIUM || (existsSync(preinstalled) ? preinstalled : undefined),
       args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`],
     });
     await use(context);

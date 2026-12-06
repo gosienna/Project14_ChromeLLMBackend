@@ -37,6 +37,10 @@ export interface CloudModel {
   price?: CloudPrice;
   /** Older but still served; listed under "Legacy". */
   legacy?: boolean;
+  /** Not in the curated list: came from the provider's model list (provider-models.ts). */
+  discovered?: boolean;
+  /** False for a curated model the provider's last fetched list left out. */
+  offered?: boolean;
 }
 
 export const PRICES_AS_OF = "2026-10-20";

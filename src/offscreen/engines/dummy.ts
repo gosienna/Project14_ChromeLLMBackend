@@ -29,6 +29,11 @@ export class DummyEngine implements LocalEngine {
     if (ask && opts.tools?.some((t) => t.name === ask[1])) {
       return { ...usage(), toolCalls: [{ id: randomId(), name: ask[1], arguments: JSON.parse(ask[2]) }] };
     }
+    // "/hang" stands in for a wedged engine: no output until aborted.
+    if (messages.at(-1) === last && last?.content === "/hang") {
+      await new Promise((r) => signal.addEventListener("abort", r, { once: true }));
+      throw abortError();
+    }
     const tool = messages.at(-1)?.role === "tool" ? messages.at(-1) : undefined;
     const images = last?.images?.length ? ` [${last.images.map((i) => i.mimeType).join(", ")}]` : "";
     const reply = tool ? `Tool ${tool.name} said: ${tool.content}` : `Echo #${turns}: ${last?.content ?? ""}${images}`;

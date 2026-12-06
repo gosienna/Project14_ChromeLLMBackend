@@ -57,11 +57,12 @@ describe("raw traces", () => {
 });
 
 describe("tool registry", () => {
-  it("seeds every built-in, disabled, and keeps user choices on reseed", async () => {
+  it("seeds every built-in, disabled except the workflow tools, and keeps user choices on reseed", async () => {
     await seedBuiltins();
     const tools = await listTools();
     expect(tools.filter((t) => t.kind === "builtin").map((t) => t.name).sort()).toEqual(BUILTIN_TOOLS.map((b) => b.name).sort());
-    expect(tools.every((t) => !t.enabled)).toBe(true);
+    expect(tools.filter((t) => t.group !== "workflow").every((t) => !t.enabled)).toBe(true);
+    expect(tools.filter((t) => t.group === "workflow").every((t) => t.enabled)).toBe(true);
     const snap = (await getTool("browser_snapshot"))!;
     await saveTool({ ...snap, enabled: true, confirm: true });
     await seedBuiltins();
@@ -90,6 +91,13 @@ describe("tool registry", () => {
     expect(decls.map((d) => d.name)).toContain("browser_snapshot");
     expect(decls.map((d) => d.name)).not.toContain("read_page");
     expect(Object.keys(decls[0]).sort()).toEqual(["description", "inputSchema", "name"]);
+  });
+
+  it("offers workflow tools only on the canvas, ahead of the others", async () => {
+    expect(declarations(await listTools()).some((d) => d.name === "workflow_get")).toBe(false);
+    const decls = declarations(await listTools(), { workflow: true });
+    expect(decls[0].name).toMatch(/^(workflow|step|component|dataset|app)_/);
+    expect(decls.map((d) => d.name)).toContain("browser_snapshot");
   });
 
   it("lets the model create, read, edit and delete custom tools", async () => {

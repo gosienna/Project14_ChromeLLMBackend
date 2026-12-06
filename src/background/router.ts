@@ -4,10 +4,10 @@
 
 import type { BridgeEnvelope } from "../bridge/bridge";
 import { findModel, type EngineId } from "../shared/catalog";
-import { hostPatternFor, ollamaModelNames } from "../shared/providers";
+import { BUILTIN_PROVIDERS, hostPatternFor, ollamaModelNames } from "../shared/providers";
 import { LLMError, toWireError } from "../shared/errors";
 import type { AdminOp, BackendSpec, FromHost, HostRequest, HostStatus } from "../shared/host-protocol";
-import { getKey } from "../shared/keystore";
+import { getKey, keystoreStatus } from "../shared/keystore";
 import {
   estimateMessageTokens,
   estimateTokens,
@@ -44,6 +44,9 @@ import { askConsent, clearOnceGrants, getConsentRequest, hasOnceGrant, onWindowC
 import { hostExists, hostReady, onHostDisconnect, onHostMessage, sendToHost } from "./host-link";
 import { TokenRateLimiter, exceedsDailyTokenCap, idleCloseIn, providerTokensThisMonth, siteTokensToday } from "./limits";
 import { configuredLocalModel, listModels, parseModelId } from "./models";
+import { refreshProviderModels, type RefreshDeps } from "./model-refresh";
+import { findMergedCloudModel, getProviderModelLists } from "../shared/provider-models";
+import type { CloudModel } from "../shared/cloud-models";
 import { consentAvailability, deliversTo, gate } from "./policy";
 import { isPermitted, syncRegistrations } from "./registration";
 
@@ -146,6 +149,8 @@ function watchIdle(conn: PageConn, wait = idleCloseMs) {
 
 const PLAYGROUND_URL = chrome.runtime.getURL("ui/playground.html");
 const PLAYGROUND_ORIGIN = new URL(PLAYGROUND_URL).origin;
+/** Extension pages that may open the `llm-playground` port: the playground and the workflow canvas. */
+const EXTENSION_UI_URLS = [PLAYGROUND_URL, chrome.runtime.getURL("ui/workflow.html")];
 const PLAYGROUND_KINDS = new Set<PageRequestKind>(["availability", "info", "models", "create", "prompt", "destroy", "abort", "tool-result"]);
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -165,8 +170,9 @@ chrome.runtime.onConnect.addListener((port) => {
     reply(conn, { kind: "connected" });
     watchIdle(conn);
   } else if (port.name === "llm-playground") {
-    // The extension's own playground tab only; content scripts report the page's URL and origin.
-    if (sender?.id !== chrome.runtime.id || !sender.url?.startsWith(PLAYGROUND_URL) || !sender.tab?.id) {
+    // The extension's own playground or workflow tab only; content scripts report the page's URL and origin.
+    const url = sender?.url;
+    if (sender?.id !== chrome.runtime.id || !url || !EXTENSION_UI_URLS.some((u) => url.startsWith(u)) || !sender.tab?.id) {
       port.disconnect();
       return;
     }
@@ -200,7 +206,9 @@ async function backendSpec(id: string, settings: Settings): Promise<BackendSpec>
   if (provider.keyRequired && !apiKey) throw new LLMError("NotAllowedError", `No API key set for ${provider.name}`);
   const model = (cfg?.model || provider.defaultModel || (id === "ollama" ? settings.ollama.models[0] : "") || "").trim();
   if (!model) throw new LLMError("DataError", `Choose a model for ${provider.name} in settings`);
-  return { kind: "cloud", provider, model, apiKey };
+  // A model only the provider's fetched list knows: pass its context and output limits to the host.
+  const info = findMergedCloudModel(id, model, (await getProviderModelLists())[id]);
+  return { kind: "cloud", provider, model, apiKey, ...(info?.discovered ? { info } : {}) };
 }
 
 /** The site's backend followed by allowed fallbacks. Never falls back to cloud unless enabled for the site. */
@@ -233,7 +241,7 @@ async function siteModels(site: SiteConfig, settings: Settings): Promise<ModelIn
       /* not enabled, no key or no permission: not runnable */
     }
   }
-  return listModels({ settings, site, host, providers });
+  return listModels({ settings, site, host, providers, modelLists: await getProviderModelLists() });
 }
 
 /** The backend for create({ model }): only an id from the site's own list, and no fallback. */
@@ -541,6 +549,7 @@ type UIMessage =
   | { type: "admin"; admin: AdminOp }
   | { type: "sessions" }
   | { type: "ollama:tags"; origin: string }
+  | { type: "models:refresh"; providers?: string[] }
   | { type: "tool:web_search"; args: { query?: unknown; max_results?: unknown; include_images?: unknown } };
 
 chrome.runtime.onMessage.addListener((msg: UIMessage, sender, sendResponse) => {
@@ -576,6 +585,8 @@ chrome.runtime.onMessage.addListener((msg: UIMessage, sender, sendResponse) => {
       );
     case "ollama:tags":
       return done(ollamaTags(msg.origin));
+    case "models:refresh":
+      return done(refreshModels(Array.isArray(msg.providers) ? msg.providers.filter((p) => typeof p === "string") : undefined));
     case "tool:web_search":
       return done(webSearch(msg.args));
   }
@@ -610,10 +621,36 @@ const searchDeps: SearchDeps = {
 
 const search = (query: string, maxResults: number, includeImages = false) => runSearch(query, maxResults, searchDeps, { includeImages });
 
+const refreshDeps: RefreshDeps = {
+  getKey,
+  permitted: (pattern) => chrome.permissions.contains({ origins: [pattern] }),
+  list: async (provider, apiKey) => (await admin({ op: "listModels", provider, apiKey })) as CloudModel[],
+  area: chrome.storage.local,
+  now: Date.now,
+};
+
+const refreshModels = (only?: string[]) => refreshProviderModels(refreshDeps, only);
+
+/**
+ * At install, update and browser start: only for providers with a key and an unlocked key store,
+ * so a local-only setup never opens the host for this.
+ */
+async function refreshModelsAtStartup(): Promise<void> {
+  const ks = await keystoreStatus();
+  const withKey = BUILTIN_PROVIDERS.filter((p) => ks.providers.includes(p.id)).map((p) => p.id);
+  if (ks.unlocked && withKey.length) await refreshModels(withKey);
+}
+
 // ---- Lifecycle ------------------------------------------------------------
 
-chrome.runtime.onInstalled.addListener(() => void syncRegistrations());
-chrome.runtime.onStartup.addListener(() => void syncRegistrations());
+chrome.runtime.onInstalled.addListener(() => {
+  void syncRegistrations();
+  if (!__TEST__) void refreshModelsAtStartup().catch(() => {});
+});
+chrome.runtime.onStartup.addListener(() => {
+  void syncRegistrations();
+  if (!__TEST__) void refreshModelsAtStartup().catch(() => {});
+});
 chrome.windows.onRemoved.addListener((id) => onWindowClosed(id));
 chrome.tabs.onRemoved.addListener((tabId) => void clearOnceGrants((_, t) => t === tabId));
 

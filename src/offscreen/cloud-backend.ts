@@ -24,7 +24,7 @@ export class CloudBackend implements Backend {
 
   constructor(private spec: Extract<BackendSpec, { kind: "cloud" }>) {
     this.id = spec.provider.id;
-    this.info = findCloudModel(spec.provider.id, spec.model);
+    this.info = findCloudModel(spec.provider.id, spec.model) ?? spec.info;
   }
 
   describe() {

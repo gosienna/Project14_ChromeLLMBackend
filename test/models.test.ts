@@ -66,7 +66,7 @@ describe("local models", () => {
 
   it("caps context and output by the user's limits", () => {
     const s = settings();
-    s.limits = { ...s.limits, maxContext: 4096, maxOutputTokens: 1000 };
+    s.limits = { ...s.limits, maxContext: 4096, maxContextUnlimited: false, maxOutputTokens: 1000, maxOutputUnlimited: false };
     const [m] = listModels(input({ settings: s, host: { caps: GPU, downloaded: ["wllama:qwen3-0.6b"], nano: false } }));
     expect(m).toMatchObject({ contextWindow: 40960, inputQuota: 4096, maxOutputTokens: 1000 });
   });
@@ -99,9 +99,11 @@ describe("cloud models", () => {
     expect(list).toMatchObject([{ id: "custom-x:llama3.2:latest", name: "llama3.2:latest", default: true, contextWindow: 128_000, tools: "native", price: null }]);
   });
 
-  it("caps output by the model's own limit and the user's", () => {
-    const m = listModels(input({ site: cloudSite, providers: [anthropic] })).find((x) => x.id === "anthropic:claude-haiku-5-5")!;
-    expect(m).toMatchObject({ inputQuota: DEFAULT_SETTINGS.limits.maxContext, maxOutputTokens: Math.min(DEFAULT_SETTINGS.limits.maxOutputTokens, DEFAULT_SETTINGS.limits.maxContext) });
+  it("ignores the user's token limits for cloud models: the model's own caps apply", () => {
+    const s = settings();
+    s.limits = { ...s.limits, maxContext: 8192, maxContextUnlimited: false, maxOutputTokens: 1000, maxOutputUnlimited: false };
+    const m = listModels(input({ settings: s, site: cloudSite, providers: [anthropic] })).find((x) => x.id === "anthropic:claude-haiku-5-5")!;
+    expect(m).toMatchObject({ contextWindow: 1_000_000, inputQuota: 1_000_000, maxOutputTokens: 128_000 });
   });
 
   it("uses the model window when context is unlimited", () => {
@@ -117,11 +119,10 @@ describe("cloud models", () => {
 
   it("lets a reply use the context left when output is unlimited", () => {
     const s = settings();
-    s.limits = { ...s.limits, maxContext: 4096, maxOutputUnlimited: true };
+    s.limits = { ...s.limits, maxContext: 4096, maxContextUnlimited: false, maxOutputUnlimited: true };
     const local = listModels(input({ settings: s, host: { caps: GPU, downloaded: ["wllama:qwen3-0.6b"], nano: false } }))[0];
     expect(local).toMatchObject({ inputQuota: 4096, maxOutputTokens: 4096 });
-    const cloud = listModels(input({ settings: s, site: cloudSite, providers: [anthropic] })).find((x) => x.id === "anthropic:claude-haiku-5-5")!;
-    expect(cloud.maxOutputTokens).toBe(4096);
+
   });
 
   it("keeps an unlimited cap finite across JSON messaging", () => {

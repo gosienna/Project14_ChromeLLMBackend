@@ -2,7 +2,8 @@
 
 import { estimateCost } from "../background/limits";
 import { ALL_CAPS, CATALOG, autoSelectEngine, canRun, findModel, ioLabel, toolMode, whyNot, type CatalogModel, type EngineId } from "../shared/catalog";
-import { PRICES_AS_OF, cloudIoLabel, cloudModels, fmtTokens, priceLabel, priceNotes, type CloudModel } from "../shared/cloud-models";
+import { PRICES_AS_OF, cloudIoLabel, fmtTokens, priceLabel, priceNotes, type CloudModel } from "../shared/cloud-models";
+import { getProviderModelLists, mergedCloudModels, type ProviderModelLists } from "../shared/provider-models";
 import type { HostStatus } from "../shared/host-protocol";
 import { deleteKey, disableLock, enableLock, keystoreStatus, lock, setKey, unlock } from "../shared/keystore";
 import { BUILTIN_PROVIDERS, OLLAMA_ID, customProvider, hostPatternFor, normalizeOllamaBaseUrl, type ProviderDef } from "../shared/providers";
@@ -23,6 +24,8 @@ import { fmtMB, fmtTime, h, send } from "./dom";
 
 const app = document.getElementById("app")!;
 let settings: Settings;
+/** Model lists fetched from the built-in providers (router: `models:refresh`). */
+let modelLists: ProviderModelLists = {};
 
 const section = (id: string, title: string, ...body: Array<Node | string | null>) =>
   h("section", { id, class: "card" }, h("h2", {}, title), ...body);
@@ -282,13 +285,49 @@ type ProviderConfig = Settings["providers"][string];
 const CUSTOM_MODEL = "__custom";
 
 const cloudModelLabel = (m: CloudModel) =>
-  `${m.name} · ${cloudIoLabel(m)} · ${m.tools === "native" ? "tools" : "prompted tools"}${m.reasoning ? " · reasoning" : ""} · ${priceLabel(m)}`;
+  m.discovered
+    ? `${m.name === m.id ? m.id : `${m.name} (${m.id})`}${m.price ? ` · ${priceLabel(m)}` : ""}`
+    : `${m.name} · ${cloudIoLabel(m)} · ${m.tools === "native" ? "tools" : "prompted tools"}${m.reasoning ? " · reasoning" : ""} · ${priceLabel(m)}${m.offered === false ? " · not in provider's list" : ""}`;
+
+/** Curated models plus the ones the provider's fetched list adds. */
+const providerModels = (providerId: string) => mergedCloudModels(providerId, modelLists[providerId]);
+
+/** "5 min ago", "3 h ago", or the date. */
+function ago(t: number): string {
+  const min = Math.round((Date.now() - t) / 60_000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 24 * 60) return `${Math.round(min / 60)} h ago`;
+  return new Date(t).toLocaleDateString();
+}
+
+/** Outcome of the last refresh, shown once next to the Refresh button after the redraw. */
+let refreshNotice = "";
+
+/** Asks the providers for their current model lists, then redraws. */
+async function refreshModelLists(only?: string[]): Promise<void> {
+  try {
+    const { lists, skipped } = await send<{ lists: ProviderModelLists; skipped: Record<string, string> }>({ type: "models:refresh", ...(only ? { providers: only } : {}) });
+    const name = (id: string) => BUILTIN_PROVIDERS.find((p) => p.id === id)?.name ?? id;
+    const asked = BUILTIN_PROVIDERS.filter((p) => (!only || only.includes(p.id)) && !skipped[p.id]).map((p) => p.id);
+    const failed = asked.filter((id) => lists[id]?.error).map((id) => name(id));
+    // Without a key a provider was never set up; only say so when it was asked for or is enabled.
+    const notes = Object.entries(skipped).filter(([id]) => only || settings.providers[id]?.enabled).map(([id, why]) => `${name(id)}: ${why}`);
+    refreshNotice = [
+      asked.length ? `Updated ${asked.length - failed.length} of ${asked.length}${failed.length ? ` (failed: ${failed.join(", ")})` : ""}.` : "No provider has a key and access yet.",
+      notes.length ? `Skipped ${notes.join("; ")}.` : "",
+    ].filter(Boolean).join(" ");
+  } catch (e) {
+    refreshNotice = String((e as Error).message);
+  }
+  await render();
+}
 
 /** Curated models grouped Current / Legacy, plus a free-text id. A discovered server list becomes a dropdown. */
 function modelPicker(providerId: string, cfg: ProviderConfig, discovered: string[] = []): HTMLElement {
   const setModel = (model: string) => save((s) => (s.providers[providerId] = { ...(s.providers[providerId] ?? cfg), model }));
   const text = h("input", { value: cfg.model, size: 20, placeholder: "model id", onchange: (e) => setModel((e.target as HTMLInputElement).value.trim()) });
-  const models = cloudModels(providerId);
+  const models = providerModels(providerId);
   if (!models.length) {
     if (!discovered.length) return text;
     const names = cfg.model && !discovered.includes(cfg.model) ? [cfg.model, ...discovered] : discovered;
@@ -314,24 +353,33 @@ function modelPicker(providerId: string, cfg: ProviderConfig, discovered: string
       render();
     },
   },
-    group("Current", models.filter((m) => !m.legacy)),
+    group("Current", models.filter((m) => !m.legacy && !m.discovered)),
     group("Legacy", models.filter((m) => m.legacy)),
+    ...(models.some((m) => m.discovered) ? [group("More from the provider's list", models.filter((m) => m.discovered))] : []),
     h("option", { value: CUSTOM_MODEL, selected: !known }, "Custom model ID…"));
   return h("div", { class: "stack" }, sel, text);
 }
 
 function modelTable(providerId: string, name: string, cfg: ProviderConfig | undefined): HTMLElement {
-  const rows = cloudModels(providerId).map((m) => h("tr", {},
-    h("td", {}, m.id === cfg?.model ? h("strong", {}, m.name) : m.name, m.legacy ? h("span", { class: "muted" }, " (legacy)") : null, h("div", {}, h("code", {}, m.id))),
+  const models = providerModels(providerId);
+  const list = modelLists[providerId];
+  const extra = models.filter((m) => m.discovered).length;
+  const tag = (m: CloudModel) =>
+    m.legacy ? " (legacy)" : m.discovered ? " (from provider's list)" : m.offered === false ? " (not in provider's list)" : "";
+  const rows = models.map((m) => h("tr", {},
+    h("td", {}, m.id === cfg?.model ? h("strong", {}, m.name) : m.name, tag(m) ? h("span", { class: "muted" }, tag(m)) : null, h("div", {}, h("code", {}, m.id))),
     h("td", {}, cloudIoLabel(m)),
     h("td", {}, fmtTokens(m.contextWindow), m.maxOutput ? h("div", { class: "small muted" }, `${fmtTokens(m.maxOutput)} out`) : null),
     h("td", {}, m.reasoning ?? "—"),
     h("td", {}, m.tools),
-    h("td", { style: "white-space:nowrap" }, priceLabel(m)),
-    h("td", { class: "small muted" }, priceNotes(m)),
+    h("td", { style: "white-space:nowrap" }, m.discovered && !m.price ? "—" : priceLabel(m)),
+    h("td", { class: "small muted" }, m.discovered ? (m.price ? "list price from the provider" : "not in the curated list: limits and price unknown") : priceNotes(m)),
   ));
+  const fetched = !list
+    ? "provider's list not fetched yet"
+    : [list.okAt ? `provider's list fetched ${ago(list.okAt)}${extra ? `, ${extra} more` : ""}` : "", list.error ? `last fetch failed: ${list.error}` : ""].filter(Boolean).join(" · ");
   return h("details", { open: !!cfg?.enabled, style: "margin-top:8px" },
-    h("summary", {}, `${name} — ${rows.length} models`),
+    h("summary", {}, `${name} — ${rows.length} models `, h("span", { class: `small ${list?.error ? "warn" : "muted"}` }, `(${fetched})`)),
     h("div", { class: "table-wrap" }, h("table", {},
       h("thead", {}, h("tr", {}, ...["Model", "Input → output", "Context", "Reasoning", "Tools", "$ in / out", "Notes"].map((t) => h("th", {}, t)))),
       h("tbody", {}, ...rows))));
@@ -496,11 +544,23 @@ function providerTable(providers: ProviderDef[], ks: KeyStatus, discovered: Map<
             return;
           }
           await save((s) => (s.providers[p.id] = { ...cfg, enabled: box.checked }));
+          if (box.checked && builtin && ks.providers.includes(p.id) && !modelLists[p.id]?.okAt) void refreshModelLists([p.id]);
         },
       })),
       h("td", {}, modelPicker(p.id, cfg, discovered.get(p.id) ?? [])),
       h("td", {}, h("div", { class: "row" }, keyInput,
-        h("button", { disabled: !ks.unlocked, onclick: async () => { if (!keyInput.value) return; await setKey(p.id, keyInput.value.trim()); keyInput.value = ""; toast(msg, "Saved"); render(); } }, "Save"),
+        h("button", {
+          disabled: !ks.unlocked,
+          onclick: async () => {
+            if (!keyInput.value) return;
+            await setKey(p.id, keyInput.value.trim());
+            keyInput.value = "";
+            toast(msg, "Saved");
+            await render();
+            // A new key may see different models; a provider without permission yet is skipped.
+            if (builtin) void refreshModelLists([p.id]);
+          },
+        }, "Save"),
         ks.providers.includes(p.id) ? h("button", { class: "danger", onclick: async () => { await deleteKey(p.id); render(); } }, "Delete") : null,
         msg)),
       h("td", {}, h("input", {
@@ -514,11 +574,27 @@ function providerTable(providers: ProviderDef[], ks: KeyStatus, discovered: Map<
     h("tbody", {}, ...rows)));
 }
 
+/** Fetches what each provider with a key offers now; also done at browser start. */
+function refreshRow(): HTMLElement {
+  const msg = h("span", { class: "small" }, refreshNotice);
+  refreshNotice = "";
+  const button = h("button", {
+    onclick: async () => {
+      button.disabled = true;
+      msg.textContent = "Asking the providers…";
+      await refreshModelLists();
+    },
+  }, "Refresh model lists");
+  return h("div", { class: "row" }, button, msg,
+    h("span", { class: "small muted" }, "Asks each provider with a saved key for the models it offers. Runs on its own when the browser starts."));
+}
+
 function cloudPanel(ks: KeyStatus, discovered: Map<string, string[]>): HTMLElement {
   return h("div", { id: "cloud" },
     h("p", { class: "small muted" }, "Your own API keys, stored only in this browser and never shared with websites. A site uses a cloud provider only if you allow it for that site."),
     providerTable(BUILTIN_PROVIDERS, ks, discovered),
     h("h2", { style: "margin-top:16px" }, "Models"),
+    refreshRow(),
     h("p", { class: "small muted" },
       `List prices in USD per million input / output tokens, standard tier, as of ${PRICES_AS_OF}; check the provider's pricing page before relying on them. `,
       "Tools: native uses the provider's tool calling; prompted describes tools in the prompt (OpenAI's newest models can't call tools over Chat Completions). ",
@@ -743,7 +819,7 @@ function limitsSection(): HTMLElement {
       num("Concurrent sessions per site", settings.limits.maxSessions, (s, v) => (s.limits.maxSessions = v)),
       num("Tokens per minute per site", settings.limits.tokensPerMinute, (s, v) => (s.limits.tokensPerMinute = v)),
       ...capped(
-        "Max context tokens",
+        "Local model max context tokens",
         settings.limits.maxContext,
         !!settings.limits.maxContextUnlimited,
         "Use each model's own context window",
@@ -751,13 +827,14 @@ function limitsSection(): HTMLElement {
         (s, on) => (s.limits.maxContextUnlimited = on),
       ),
       ...capped(
-        "Max output tokens",
+        "Local model max output tokens",
         settings.limits.maxOutputTokens,
         !!settings.limits.maxOutputUnlimited,
         "Let a reply use whatever context is still free",
         (s, v) => (s.limits.maxOutputTokens = v),
         (s, on) => (s.limits.maxOutputUnlimited = on),
       )),
+    h("p", { class: "small muted" }, "The token limits apply to local models only. Cloud API calls use each model's own context window and output limit."),
     h("div", { class: "row", style: "margin-top:12px" }, h("label", {}, h("input", {
       type: "checkbox", checked: settings.overrideNative,
       onchange: (e) => save((s) => (s.overrideNative = (e.target as HTMLInputElement).checked)),
@@ -792,6 +869,7 @@ async function usageSection(): Promise<HTMLElement> {
 
 async function render() {
   settings = await getSettings();
+  modelLists = await getProviderModelLists();
   const parts = await Promise.all([sitesSection(), backendsSection(), toolsSection(), Promise.resolve(limitsSection()), usageSection()]);
   app.replaceChildren(
     h("header", {},
@@ -800,6 +878,7 @@ async function render() {
       h("nav", {},
         ...[["sites", "Sites"], ["backends", "Backends"], ["tools", "Tools"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
         h("a", { href: "playground.html" }, "Playground →"),
+        h("a", { href: "workflows.html" }, "Workflows →"),
         h("a", { href: "privacy.html" }, "Privacy"))),
     ...parts,
   );

@@ -2,7 +2,7 @@
 // Prompt API to extension pages. Lets users route sites to the native model via this extension.
 
 import { abortError } from "../../shared/errors";
-import type { ChatMessage, ImageInput, Usage } from "../../shared/protocol";
+import { estimateMessageTokens, type ChatMessage, type ImageInput, type Usage } from "../../shared/protocol";
 import type { GenerateOptions } from "../backend";
 import type { LocalEngine } from "./types";
 
@@ -46,7 +46,8 @@ export class NanoEngine implements LocalEngine {
   async unload() {}
 
   async countTokens(messages: ChatMessage[]) {
-    return messages.reduce((n, m) => n + Math.ceil(m.content.length / 4) + 4, 0);
+    // Tool calls count too: in the workflow chat their arguments hold whole scripts and apps.
+    return estimateMessageTokens(messages);
   }
 
   async *generate(messages: ChatMessage[], opts: GenerateOptions, signal: AbortSignal): AsyncGenerator<string, Usage> {

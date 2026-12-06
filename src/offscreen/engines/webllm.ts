@@ -4,7 +4,7 @@
 
 import { abortError } from "../../shared/errors";
 import type { CatalogModel, DeviceCaps } from "../../shared/catalog";
-import type { ChatMessage, Usage } from "../../shared/protocol";
+import { estimateMessageTokens, type ChatMessage, type Usage } from "../../shared/protocol";
 import type { GenerateOptions } from "../backend";
 import { ThinkSplitter } from "./think-splitter";
 import { vendorUrl, type LocalEngine } from "./types";
@@ -68,7 +68,8 @@ export class WebLLMEngine implements LocalEngine {
 
   async countTokens(messages: ChatMessage[]) {
     // WebLLM exposes no public tokenizer; approximate from text length.
-    return messages.reduce((n, m) => n + Math.ceil(m.content.length / 4) + 4, 0);
+    // Tool calls count too: in the workflow chat their arguments hold whole scripts and apps.
+    return estimateMessageTokens(messages);
   }
 
   async *generate(messages: ChatMessage[], opts: GenerateOptions, signal: AbortSignal): AsyncGenerator<string, Usage> {

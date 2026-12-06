@@ -1,0 +1,184 @@
+import { describe, expect, it } from "vitest";
+import {
+  addEdge,
+  addStep,
+  autoRuns,
+  deleteComponent,
+  emptyWorkflow,
+  GLOBAL,
+  moveComponent,
+  removeStep,
+  renameComponent,
+  resolveBackend,
+  resolveComponent,
+  runOrder,
+  scopeChain,
+  visibleComponents,
+  writeComponent,
+} from "../src/ui/workflow/model";
+import { backendsUsed, exportWorkflow, importWorkflow, summarize, toolsUsed } from "../src/ui/workflow/portable";
+
+function sample() {
+  const wf = emptyWorkflow("News digest");
+  const a = addStep(wf, { title: "Log in", instruction: "Open site A and log in" });
+  const b = addStep(wf, { title: "Extract", instruction: "Get the latest news from B" });
+  writeComponent(wf, GLOBAL, "style.css", "css", "body{color:red}");
+  writeComponent(wf, GLOBAL, "config", "dataset", '{"site":"https://a.example"}');
+  writeComponent(wf, a.id, "main", "script", 'await api.tool("navigate", { url: "https://a.example" }); return 1;');
+  writeComponent(wf, b.id, "main", "script", 'return await api.llm("summarize " + api.input);');
+  writeComponent(wf, b.id, "config", "dataset", '{"site":"https://b.example"}');
+  a.entry = "main";
+  b.entry = "main";
+  b.backend = "anthropic";
+  return { wf, a, b };
+}
+
+describe("workflow model", () => {
+  it("chains new steps and orders them", () => {
+    const { wf, a, b } = sample();
+    expect(wf.edges).toEqual([{ from: a.id, to: b.id }]);
+    expect(runOrder(wf).map((s) => s.id)).toEqual([a.id, b.id]);
+  });
+
+  it("resolves private components before global ones", () => {
+    const { wf, a, b } = sample();
+    expect(resolveComponent(wf, b.id, "config")?.scope).toBe(b.id);
+    expect(resolveComponent(wf, a.id, "config")?.scope).toBe(GLOBAL);
+    expect(resolveComponent(wf, a.id, "style.css")?.component.kind).toBe("css");
+    expect(resolveComponent(wf, GLOBAL, "main")).toBeUndefined();
+    expect(visibleComponents(wf, b.id).map((v) => v.component.name).sort()).toEqual(["config", "main", "style.css"]);
+    expect(scopeChain(wf, b.id)).toEqual([b.id, GLOBAL]);
+  });
+
+  it("walks parents in the scope chain (reserved for sub-steps)", () => {
+    const { wf, a, b } = sample();
+    b.parentId = a.id;
+    expect(scopeChain(wf, b.id)).toEqual([b.id, a.id, GLOBAL]);
+    a.backend = "openai";
+    b.backend = undefined;
+    expect(resolveBackend(wf, b.id, "local")).toBe("openai");
+  });
+
+  it("inherits backends: step, then workflow default, then fallback", () => {
+    const { wf, a, b } = sample();
+    expect(resolveBackend(wf, b.id, "local")).toBe("anthropic");
+    expect(resolveBackend(wf, a.id, "local")).toBe("local");
+    wf.defaultBackend = "gemini";
+    expect(resolveBackend(wf, a.id, "local")).toBe("gemini");
+  });
+
+  it("validates names and datasets", () => {
+    const { wf } = sample();
+    expect(() => writeComponent(wf, GLOBAL, "bad name", "text", "")).toThrow(/Names/);
+    expect(() => writeComponent(wf, GLOBAL, "d", "dataset", "{nope")).toThrow(/JSON/);
+    expect(() => writeComponent(wf, GLOBAL, "big", "text", "x".repeat(1_000_001))).toThrow(/1 MB/);
+    expect(() => writeComponent(wf, GLOBAL, "x", "exe" as never, "")).toThrow(/Kind/);
+  });
+
+  it("replaces, renames, moves and deletes components", () => {
+    const { wf, a } = sample();
+    writeComponent(wf, a.id, "main", "script", "return 2;");
+    expect(wf.steps[0].components).toHaveLength(1);
+    renameComponent(wf, a.id, "main", "run.js");
+    expect(a.entry).toBe("run.js");
+    moveComponent(wf, a.id, GLOBAL, "run.js");
+    expect(resolveComponent(wf, a.id, "run.js")?.scope).toBe(GLOBAL);
+    expect(() => moveComponent(wf, GLOBAL, a.id, "config")).not.toThrow();
+    deleteComponent(wf, GLOBAL, "run.js");
+    expect(() => deleteComponent(wf, GLOBAL, "run.js")).toThrow(/No component/);
+  });
+
+  it("refuses loops and reconnects around removed steps", () => {
+    const { wf, a, b } = sample();
+    const c = addStep(wf, { title: "Show" });
+    expect(() => addEdge(wf, c.id, a.id)).toThrow(/loop/);
+    expect(() => addEdge(wf, a.id, a.id)).toThrow();
+    removeStep(wf, b.id);
+    expect(wf.edges).toEqual([{ from: a.id, to: c.id }]);
+    expect(runOrder(wf).map((s) => s.title)).toEqual(["Log in", "Show"]);
+  });
+
+  it("keeps list order for unconnected steps", () => {
+    const wf = emptyWorkflow();
+    const x = addStep(wf, { title: "x" });
+    wf.edges = [];
+    const y = addStep(wf, { title: "y" });
+    wf.edges = [];
+    expect(runOrder(wf).map((s) => s.id)).toEqual([x.id, y.id]);
+    wf.edges = [{ from: y.id, to: x.id }];
+    expect(runOrder(wf).map((s) => s.id)).toEqual([y.id, x.id]);
+    wf.edges.push({ from: x.id, to: y.id });
+    expect(() => runOrder(wf)).toThrow(/loop/);
+  });
+});
+
+describe("workflow file", () => {
+  it("never exports or imports auto-run, and it needs allowed scripts", () => {
+    const { wf } = sample();
+    wf.autoRun = true;
+    expect(autoRuns(wf)).toBe(true);
+    const file = exportWorkflow(wf);
+    expect(JSON.stringify(file)).not.toContain("autoRun");
+    const back = importWorkflow(JSON.stringify(file));
+    expect(back.autoRun).toBeUndefined();
+    expect(() => importWorkflow(JSON.stringify({ ...file, workflow: { ...file.workflow, autoRun: true } }))).toThrow();
+    back.autoRun = true;
+    expect(autoRuns(back)).toBe(false);
+    delete back.untrusted;
+    expect(autoRuns(back)).toBe(true);
+  });
+
+  it("round-trips without ids, runs or trust", () => {
+    const { wf, a } = sample();
+    a.lastRun = { status: "ok", startedAt: 1, ms: 2, logs: ["secret log"], output: 1 };
+    a.startUrl = "https://a.example/login";
+    const file = exportWorkflow(wf);
+    const text = JSON.stringify(file);
+    expect(text).not.toContain("secret log");
+    expect(text).not.toContain(wf.id);
+    expect(file.requires).toEqual({ backends: ["anthropic"], tools: ["navigate", "open_tab"] });
+    const back = importWorkflow(text);
+    expect(back.untrusted).toBe(true);
+    expect(back.id).not.toBe(wf.id);
+    expect(back.steps.map((s) => s.title)).toEqual(["Log in", "Extract"]);
+    expect(back.steps[0].id).not.toBe(a.id);
+    expect(back.edges).toEqual([{ from: back.steps[0].id, to: back.steps[1].id }]);
+    expect(back.steps[0].startUrl).toBe("https://a.example/login");
+    expect(back.steps[1].backend).toBe("anthropic");
+    expect(back.globals.map((c) => c.name)).toEqual(["style.css", "config"]);
+    expect(back.steps[0].lastRun).toBeUndefined();
+  });
+
+  it("summarizes steps, components and requirements", () => {
+    const { wf } = sample();
+    const md = summarize(wf);
+    expect(md).toContain("# News digest");
+    expect(md).toContain("### 1. Log in");
+    expect(md).toContain("### 2. Extract");
+    expect(md).toContain("LLM backend: anthropic");
+    expect(md).toContain("Tools: navigate");
+    expect(toolsUsed(wf)).toEqual(["navigate"]);
+    expect(backendsUsed(wf)).toEqual(["anthropic"]);
+  });
+
+  it("rejects files that are not strict", () => {
+    const { wf } = sample();
+    const good = exportWorkflow(wf);
+    const bad = (mutate: (f: Record<string, any>) => void) => {
+      const f = structuredClone(good) as Record<string, any>;
+      mutate(f);
+      return () => importWorkflow(JSON.stringify(f));
+    };
+    expect(() => importWorkflow("not json")).toThrow(/JSON/);
+    expect(bad((f) => (f.format = "other"))).toThrow(/not a workflow/);
+    expect(bad((f) => (f.version = 2))).toThrow(/version/);
+    expect(bad((f) => (f.apiKey = "sk-1"))).toThrow(/Unknown field/);
+    expect(bad((f) => (f.workflow.steps[0].lastRun = {}))).toThrow(/Unknown field/);
+    expect(bad((f) => (f.workflow.steps[0].components[0].kind = "exe"))).toThrow(/kind/);
+    expect(bad((f) => (f.workflow.steps[0].startUrl = "javascript:alert(1)"))).toThrow(/http/);
+    expect(bad((f) => (f.workflow.steps[0].entry = "missing"))).toThrow(/entry/);
+    expect(bad((f) => (f.workflow.edges = [{ from: "x", to: "y" }]))).toThrow(/isn't in the file/);
+    expect(bad((f) => f.workflow.edges.push({ from: f.workflow.steps[1].id, to: f.workflow.steps[0].id }))).toThrow(/loop/);
+    expect(bad((f) => (f.workflow.globals[1].content = "{bad"))).toThrow(/JSON/);
+  });
+});

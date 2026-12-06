@@ -1,0 +1,358 @@
+// The workflow canvas tab (ui/workflow.html?id=…): one workflow on an infinite canvas, with the
+// side panel (chat, components, data, run, app, tools). Talks to the router over the same port as the
+// playground; tools and step scripts run from this page.
+
+import { h, send as uiSend } from "../dom";
+import { backendOptions, LlmClient } from "../llm-client";
+import { modeTabs } from "../modes";
+import { ToolsPanel } from "../playground/tools-panel";
+import { registryEvents, seedBuiltins } from "../tools/registry";
+import type { RunOptions } from "../tools/run";
+import { describeWorkflow, type WorkflowHost } from "../tools/workflow";
+import { Canvas } from "./canvas";
+import { WorkflowChat } from "./chat";
+import { deleteFile } from "./data-files";
+import { downloadWorkflow } from "./files";
+import { addEdge, addStep, allFiles, autoRuns, GLOBAL, removeEdge, removeStep, resolveBackend, scopeLabel, type Scope, type Workflow } from "./model";
+import { SidePanel } from "./panel";
+import { Runtime } from "./runtime";
+import { deleteFileBlobs, getFileBlob, getWorkflow, onWorkflowChange, saveWorkflow, TAB_ID } from "./store";
+
+const app = document.getElementById("app")!;
+const id = new URLSearchParams(location.search).get("id") ?? "";
+
+let wf: Workflow;
+let scope: Scope = GLOBAL;
+let backends: Array<[string, string]> = [];
+const states = new Map<string, "running" | "idle">();
+const liveLogs = new Map<string, string[]>();
+const client = new LlmClient();
+
+// ---- Saving ---------------------------------------------------------------------
+
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+/** When the oldest unsaved edit happened (0: nothing pending). */
+let pendingSince = 0;
+const saveState = h("span", { class: "small muted", role: "status" });
+/** Saves wait for a 300 ms pause in edits, but never longer than this after the first one. */
+const SAVE_MAX_WAIT_MS = 1500;
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveState.textContent = "Saving…";
+  const now = Date.now();
+  pendingSince ||= now;
+  // Without the cap, edits arriving faster than the pause (a busy step, the model's tool calls)
+  // would postpone the save indefinitely.
+  saveTimer = setTimeout(flushSave, Math.max(0, Math.min(300, pendingSince + SAVE_MAX_WAIT_MS - now)));
+}
+
+function flushSave() {
+  clearTimeout(saveTimer);
+  if (!pendingSince) return;
+  pendingSince = 0;
+  saveWorkflow(wf).then(
+    () => {
+      if (!pendingSince) saveState.textContent = "Saved";
+      saveState.classList.remove("warn-text");
+    },
+    (e: Error) => {
+      saveState.textContent = `Not saved: ${e.message}`;
+      saveState.classList.add("warn-text");
+    },
+  );
+}
+
+// Save what's pending when the tab is hidden or closed.
+addEventListener("pagehide", flushSave);
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && flushSave());
+
+/** File ids at the last commit: bytes of files that disappear (a step deleted, say) are deleted too. */
+let fileIds = new Set<string>();
+
+function dropOrphanBlobs() {
+  const now = new Set(allFiles(wf).map(({ file }) => file.id));
+  const gone = [...fileIds].filter((id) => !now.has(id));
+  fileIds = now;
+  if (gone.length) void deleteFileBlobs(wf.id, gone).catch(() => {});
+}
+
+/** After any edit: save, redraw the canvas, refresh the panel. */
+function commit() {
+  if (!wf.steps.some((s) => s.id === scope)) scope = GLOBAL;
+  document.title = `${wf.name} · Workflow`;
+  nameInput.value = wf.name;
+  dropOrphanBlobs();
+  scheduleSave();
+  canvas.render(wf, scope, states);
+  panel.render();
+  chat.show();
+}
+
+function select(next: Scope) {
+  if (next === scope) return;
+  scope = next;
+  canvas.setSelected(scope);
+  panel.scopeChanged();
+  chat.show();
+}
+
+// ---- Backends -------------------------------------------------------------------
+
+function fallbackBackend(): string {
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem("playground.backend");
+  } catch {
+    /* storage unavailable */
+  }
+  return backends.some(([b]) => b === saved) ? saved! : (backends[0]?.[0] ?? "local");
+}
+
+const backendFor = (s: Scope) => resolveBackend(wf, s, fallbackBackend());
+
+// ---- Runtime --------------------------------------------------------------------
+
+const runtime = new Runtime({
+  get: () => wf,
+  commit,
+  client,
+  fallbackBackend,
+  confirmTool: (rec, args, stepId) => autoRuns(wf) ? Promise.resolve(true) : panel.confirmTool(rec.name, args, wf.steps.find((s) => s.id === stepId)?.title ?? "a step"),
+  onLog: (stepId, line) => {
+    const logs = liveLogs.get(stepId) ?? [];
+    logs.push(line);
+    liveLogs.set(stepId, logs.slice(-500));
+    if (panel.currentTab === "run") panel.render();
+  },
+  onState: (stepId, state) => {
+    states.set(stepId, state);
+    if (state === "running") liveLogs.set(stepId, []);
+    canvas.render(wf, scope, states);
+    panel.render();
+  },
+});
+
+async function runStep(stepId: string) {
+  try {
+    const r = await runtime.runStep(stepId);
+    liveLogs.delete(stepId);
+    panel.flash(r.status === "ok" ? "Step finished." : `Step ${r.status}: ${r.error ?? ""}`, r.status === "error");
+  } catch (e) {
+    panel.flash((e as Error).message, true);
+  }
+  panel.render();
+}
+
+async function runAll() {
+  try {
+    panel.setTab("run");
+    await runtime.runAll((step) => liveLogs.delete(step.id));
+    panel.flash("Workflow run finished.");
+  } catch (e) {
+    panel.flash((e as Error).message, true);
+  }
+  panel.render();
+}
+
+async function openStepTab(stepId: string, url?: string) {
+  const step = wf.steps.find((s) => s.id === stepId);
+  const target = url ?? step?.startUrl;
+  if (!target) throw new Error("This step has no start URL");
+  const r = await runtime.openTab(target, { active: true });
+  panel.flash(`Opened tab ${r.tabId}; browser tools in this workflow now act on it.`);
+  return r;
+}
+
+// ---- Tools ----------------------------------------------------------------------
+
+const workflowHost: WorkflowHost = {
+  get: () => wf,
+  scope: () => scope,
+  commit,
+  runStep: async (stepId) => {
+    const r = await runtime.runStep(stepId);
+    liveLogs.delete(stepId);
+    return r;
+  },
+  openTab: (stepId, url) => openStepTab(stepId, url),
+  previewApp: (s) => panel.preview(s),
+  backends: async () => backends.map(([b]) => b),
+  fileBlob: (fileId) => getFileBlob(wf.id, fileId),
+  deleteFile: (s, name) => deleteFile(wf, s, name, commit),
+};
+
+function toolOptions(confirm: RunOptions["confirm"]): RunOptions {
+  return {
+    // Auto-run lets the chat run steps without asking; other workflow tools (step_delete, …) still ask.
+    confirm: (rec, args) => (rec.name === "step_run" && autoRuns(wf) ? Promise.resolve(true) : confirm(rec, args)),
+    webSearch: (args) => uiSend({ type: "tool:web_search", args }),
+    defaultTabId: () => runtime.ctx.current,
+    workflow: workflowHost,
+  };
+}
+
+const SCRIPT_API = `Step scripts are the body of an async function; \`return\` the step's output. They run in a sandbox and reach the browser only through \`api\`:
+- api.input: the previous step's output (a list when several steps feed this one); api.step: { id, title }
+- await api.llm("prompt") or api.llm({ system, messages, prompt, images, temperature }) → reply text, on the step's backend. images: up to 8 PNG/JPEG/WebP/GIF, each a file name (api.files / Data tab), a data: URL, a Blob or bytes; e.g. api.llm({ prompt: "Describe this", images: ["shot.png"] }). Text-only backends refuse images.
+- await api.tool(name, args) → a registry tool's result (browser tools such as navigate, read_page, get_links, click, type_text, browser_snapshot, browser_click, execute_script; web_search). Browser tools act on the current tab unless args.tabId is given.
+- await api.tabs.open(url, { active }) → { tabId, url } (becomes the current tab); api.tabs.use(tabId); api.tabs.current(); api.tabs.list(); api.tabs.close(tabId)
+- await api.data.get(name) / api.data.set(name, value): JSON datasets (private first, then global)
+- Variables (small named JSON values the user watches live in the Data tab and on the canvas: key URLs, ids, counters, progress/status, key inputs/outputs): await api.vars.get(name) → value or null; await api.vars.set(name, value) (an unknown name becomes a new dynamic private variable); api.vars.define(name, { kind: "dynamic" | "persistent", initial, description, global }); api.vars.list(); api.vars.delete(name). Dynamic variables reset to their initial value when their step runs (global ones: when the whole workflow runs); persistent ones keep their value across runs. Prefer variables for monitoring and run state, datasets for collected data.
+- Files (images, audio, PDFs, any binary): await api.files.save(name, data, mime?) where data is a Blob, bytes, a data: URL or base64; api.files.get(name) → Blob; api.files.dataUrl(name) → "data:…" string; api.files.list(); api.files.delete(name). The user sees them in the Data tab. Name them with an extension (shot.png, report.pdf).
+- await api.read(name) → a component's text; await api.lib(name) → what a library script returns (e.g. \`return { parse }\`)
+- api.log(...values)
+A step may also have a start URL: it opens in a new tab (the current tab) before the script runs; the user can log in there first.
+Apps: an html component named index.html, with <link rel="stylesheet" href="style.css"> and <script src="app.js"></script> naming other components; app code calls window.workflowApi.llm / data.get / data.set / vars.get / vars.set / vars.list / read / log / files.list / files.get / files.dataUrl / files.save (e.g. img.src = await workflowApi.files.dataUrl("shot.png")).`;
+
+function systemPrompt(s: Scope): string {
+  const summary = JSON.stringify(describeWorkflow(wf, s));
+  return `You help the user build a workflow in a browser extension. A workflow is a canvas of steps that run in order; each step has private components, and global components are shared by every step. Components are scripts, html, css, datasets (JSON) and text.
+Use the workflow tools (workflow_get, step_create, step_update, step_open_tab, component_write, component_read, component_list, dataset_append, step_run, app_preview) to make changes instead of only describing them. Keep scripts small and focused; put shared helpers, styles and configuration in the global scope.
+This chat is on ${s === GLOBAL ? "the whole workflow (global scope)" : scopeLabel(wf, s)}: components you write without a scope go there.
+
+${SCRIPT_API}
+
+The workflow now: ${summary.length > 6000 ? `${summary.slice(0, 6000)}… (call workflow_get for the rest)` : summary}`;
+}
+
+// ---- Page -----------------------------------------------------------------------
+
+const canvas = new Canvas({
+  select,
+  moveStep: () => scheduleSave(),
+  addStep: (position) => {
+    const step = addStep(wf, { position });
+    scope = step.id;
+    commit();
+    panel.scopeChanged();
+    chat.show();
+  },
+  connect: (from, to) => {
+    try {
+      addEdge(wf, from, to);
+      commit();
+    } catch (e) {
+      panel.flash((e as Error).message, true);
+    }
+  },
+  disconnect: (from, to) => {
+    removeEdge(wf, from, to);
+    commit();
+  },
+  runStep: (stepId) => {
+    select(stepId);
+    panel.setTab("run");
+    void runStep(stepId);
+  },
+  openTab: (stepId) => void openStepTab(stepId).catch((e: Error) => panel.flash(e.message, true)),
+  preview: (s) => {
+    select(s);
+    void panel.preview(s);
+  },
+  viewChanged: () => scheduleSave(),
+});
+
+const chat = new WorkflowChat({
+  client,
+  scope: () => scope,
+  label: (s) => (s === GLOBAL ? "Workflow" : (wf.steps.find((x) => x.id === s)?.title ?? "Step")),
+  backend: backendFor,
+  systemPrompt,
+  toolOptions,
+});
+client.onDisconnect = () => chat.forgetSessions();
+
+const tools = new ToolsPanel({ workflow: true });
+const panel = new SidePanel(
+  {
+    wf: () => wf,
+    scope: () => scope,
+    select,
+    commit,
+    backends: () => backends,
+    fallbackBackend,
+    runtime,
+    runStep: (stepId) => void runStep(stepId),
+    runAll: () => void runAll(),
+    stop: () => runtime.stop(),
+    removeStep: (stepId) => {
+      removeStep(wf, stepId);
+      scope = GLOBAL;
+      commit();
+      panel.scopeChanged();
+    },
+    logs: (stepId) => liveLogs.get(stepId) ?? [],
+    running: () => runtime.busy,
+    allowScripts: () => {
+      delete wf.untrusted;
+      commit();
+      panel.flash("Scripts allowed for this workflow.");
+    },
+    setAutoRun: (on) => {
+      if (on) wf.autoRun = true;
+      else delete wf.autoRun;
+      commit();
+    },
+  },
+  chat,
+  tools,
+);
+
+const nameInput = h("input", { class: "wf-name", "aria-label": "Workflow name", onchange: () => {
+  wf.name = nameInput.value.trim() || "Untitled workflow";
+  commit();
+} });
+
+async function main() {
+  if (!id) throw new Error("No workflow id in the address");
+  const loaded = await getWorkflow(id);
+  if (!loaded) throw new Error("This workflow doesn't exist (it may have been deleted)");
+  wf = loaded;
+  // Listen first: the Tools panel rendered before the built-ins were seeded.
+  registryEvents.addEventListener("change", () => {
+    chat.markToolsStale();
+    void tools.render();
+  });
+  await seedBuiltins();
+  backends = await backendOptions(client);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !("settings" in changes)) return;
+    void backendOptions(client).then((b) => {
+      backends = b;
+      panel.render();
+      chat.show();
+    });
+  });
+  // Another tab (the list, or this workflow open twice) changed it.
+  onWorkflowChange(async (c) => {
+    if (c.id !== wf.id || c.source === TAB_ID) return;
+    if (c.deleted) {
+      app.replaceChildren(h("p", { class: "warn" }, "This workflow was deleted in another tab."));
+      return;
+    }
+    if (runtime.busy) return;
+    const fresh = await getWorkflow(wf.id);
+    if (!fresh) return;
+    wf = fresh;
+    commit();
+  });
+
+  app.append(
+    h("header", { class: "wf-head row" },
+      modeTabs("workflows"),
+      h("a", { href: "workflows.html", class: "small" }, "All workflows"),
+      nameInput,
+      saveState,
+      h("span", { class: "pg-spacer" }),
+      h("button", { type: "button", onclick: () => downloadWorkflow(wf) }, "Export"),
+      h("button", { type: "button", class: "primary", onclick: () => void runAll() }, "Run workflow"),
+      h("a", { href: "options.html", class: "small" }, "Settings")),
+    h("div", { class: "wf-main" }, canvas.element, panel.element),
+  );
+  commit();
+  saveState.textContent = "";
+  if (wf.view.x === 0 && wf.view.y === 0 && wf.view.zoom === 1 && wf.steps.length) canvas.fit();
+}
+
+main().catch((e) => app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, String((e as Error).message ?? e)), h("a", { href: "workflows.html" }, "← All workflows"))));

@@ -17,10 +17,11 @@ export interface OllamaSettings {
 export interface Limits {
   maxSessions: number;
   tokensPerMinute: number;
+  /** Context cap for local models only (it also sizes the loaded model's KV cache). Cloud API calls use each model's own window. */
   maxContext: number;
-  /** When set, `maxContext` is kept but ignored: a session uses the model's own context window. */
+  /** When set, `maxContext` is kept but ignored: a local session uses the model's own context window. */
   maxContextUnlimited?: boolean;
-  /** Cap on generated tokens per prompt (max_tokens); also bounded by the context left. */
+  /** Cap on generated tokens per prompt (max_tokens) for local models only; also bounded by the context left. Cloud API calls use each model's own output cap. */
   maxOutputTokens: number;
   /** When set, `maxOutputTokens` is kept but ignored: a reply may use the context still free. */
   maxOutputUnlimited?: boolean;

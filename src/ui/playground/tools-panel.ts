@@ -12,6 +12,7 @@ const GROUPS: Array<{ id: ToolGroup; label: string; hint: string }> = [
   { id: "web", label: "Web", hint: "Needs a Tavily API key (options → Tools)." },
   { id: "browser", label: "Browser", hint: "Acts on your open tabs. Enabling asks Chrome for access to pages." },
   { id: "registry", label: "Tool registry", hint: "Lets the model list, create, edit and delete tools here." },
+  { id: "workflow", label: "Workflow", hint: "Build and run the open workflow: steps, global and private components. Offered on the workflow canvas only." },
   { id: "custom", label: "Your tools", hint: "Code runs in a sandbox without extension or page access; api.callTool() reaches other enabled tools." },
 ];
 
@@ -42,8 +43,13 @@ export class ToolsPanel {
   private note = h("p", { class: "small", role: "status" });
   private editing: string | null = null;
 
-  constructor() {
+  /** `workflow`: on the canvas, where the Workflow group's tools are offered. */
+  constructor(private opts: { workflow?: boolean } = {}) {
     void this.render();
+  }
+
+  private groups() {
+    return GROUPS.filter((g) => this.opts.workflow || g.id !== "workflow");
   }
 
   private flash(text: string) {
@@ -51,7 +57,8 @@ export class ToolsPanel {
   }
 
   async render() {
-    const tools = await listTools();
+    const shown = new Set(this.groups().map((g) => g.id));
+    const tools = (await listTools()).filter((t) => shown.has(t.group));
     const enabled = tools.filter((t) => t.enabled).length;
     this.element.replaceChildren(
       h("div", { class: "row" },
@@ -61,7 +68,7 @@ export class ToolsPanel {
       enabled > MAX_TOOLS ? h("p", { class: "small warn-text" }, `Only the first ${MAX_TOOLS} enabled tools are offered to the model.`) : "",
       this.note,
       ...(this.editing === "" ? [this.editor(null)] : []),
-      ...GROUPS.map((g) => this.group(g, tools.filter((t) => t.group === g.id))),
+      ...this.groups().map((g) => this.group(g, tools.filter((t) => t.group === g.id))),
     );
   }
 

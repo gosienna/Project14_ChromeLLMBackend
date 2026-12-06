@@ -137,6 +137,7 @@ Cloud providers plug in as backend adapters behind the same `LanguageModel` API,
 
 - Keys live in `chrome.storage.local`, never cross to pages and never appear in logs; optional passphrase lock (WebCrypto AES-GCM, PBKDF2-derived key) with the unlocked key held in `chrome.storage.session`
 - Each provider's domain sits in `optional_host_permissions` and is requested only when the user enables that provider
+- Model lists: a curated list per provider (`shared/cloud-models.ts`) holds prices, limits and tool modes. Each provider's own list endpoint (`GET …/models`) adds the models the curated list lacks; it is fetched at install, update and browser start for providers with a key, and from a "Refresh model lists" button. The router reads the key and the offscreen host makes the call
 - The user maps each approved site to allowed backends; new sites default to local only
 - When a site would use a cloud backend, the consent dialog says so plainly: prompts leave the device and usage is billed to the user's key
 - Spend caps per site (daily tokens) and per provider (monthly estimate), shown in the usage log with estimated cost
@@ -147,6 +148,8 @@ Cloud providers plug in as backend adapters behind the same `LanguageModel` API,
 &#91;embedded content: roadmap · 4 phases, 4 gates\]
 
 Phase 1 proves the relay chain with a dummy engine before any model work; most of the existing extension's offscreen and backend code lands in Phase 2. Phase 3 must finish before any public build, because consent and permissions shape the store submission.
+
+After the phases: **Workflow mode** (plan: `docs/2026-12-06-1413-workflow-mode.md`). It is a second extension-UI mode next to the playground: one infinite canvas per workflow, made of steps with private components plus global components (scripts, HTML, CSS, datasets, text). The model builds it through workflow tools in the same registry as the other tools. Step scripts run in the sandbox page with `api.llm`, `api.tool`, `api.tabs` and `api.data`. A workflow exports as a portable `.workflow.json`. Sub-steps come later; the data model already allows them (`parentId`, scope chain).
 
 ## Chrome Web Store readiness
 

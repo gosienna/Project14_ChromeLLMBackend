@@ -209,7 +209,7 @@ await session.measureInputUsage("How long is this?"); // count tokens without se
 await session.append([{ role: "user", content: "Context: the user is vegetarian." }]); // add without generating
 ```
 
-When a conversation outgrows `inputQuota`, the oldest non-system turns are dropped. If a single prompt is larger than the quota by itself, it rejects with `QuotaExceededError`. The quota is the smaller of the model's context window and the user's **Max context tokens** setting (default 8192).
+When a conversation outgrows `inputQuota`, the oldest non-system turns are dropped. If a single prompt is larger than the quota by itself, it rejects with `QuotaExceededError`. The quota is the smaller of the model's context window and the user's **Local model max context tokens** setting (default 8192) for local models. Cloud models use their own context window, and their replies their own output limit.
 
 Token counts come from the model's tokenizer with Transformers.js. For other backends they are estimates (about 4 characters per token).
 
@@ -389,7 +389,9 @@ The user can change all of these in the extension's options; the defaults are:
 | Open sessions per site | 2 | `QuotaExceededError` on `create()`/`clone()` |
 | Tokens per minute per site | 20,000 | `QuotaExceededError` on `prompt()` |
 | Tokens per day per site | 200,000 | `QuotaExceededError` |
-| Max context per session | 8,192 tokens | Oldest turns dropped; `QuotaExceededError` if one prompt is too large |
+| Max context per session (local models) | 8,192 tokens; can be set to unlimited | Oldest turns dropped; `QuotaExceededError` if one prompt is too large |
+| Max output per reply (local models) | 16,384 tokens; can be set to unlimited | Reply stops at the cap |
+| Context and output for cloud models | The model's own limits | Not configurable |
 | Monthly tokens per cloud provider | 2,000,000 | `QuotaExceededError` |
 | Web searches per minute per site | 10 (fixed) | `QuotaExceededError` on `localLLM.search()` |
 

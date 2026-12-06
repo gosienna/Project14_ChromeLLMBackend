@@ -3,31 +3,25 @@
 // response (playground/raw.ts). Talks to the router over its own port; the router skips site
 // consent here since this is extension UI, but keys still never reach this page.
 
-import { findModel } from "../shared/catalog";
-import { findCloudModel } from "../shared/cloud-models";
 import {
   IMAGE_MIME_TYPES,
   MAX_IMAGE_BASE64,
   MAX_IMAGES_PER_MESSAGE,
-  randomId,
   type Availability,
   type ChatMessage,
-  type DistributiveOmit,
   type ImageInput,
   type ImageMime,
-  type ModelInfo,
-  type PageRequest,
   type PageResponse,
-  type PlaygroundEnvelope,
   type SessionInfo,
   type ToolDecl,
 } from "../shared/protocol";
-import { allProviders, getSettings } from "../shared/settings";
 import { h, send as uiSend } from "./dom";
+import { backendOptions, LlmClient, type Handlers, type Request } from "./llm-client";
+import { modeTabs } from "./modes";
 import { renderMarkdown } from "./markdown";
 import { hydrateImages, revokeImages } from "./remote-image";
 import type { Payload } from "./playground/payload";
-import { PendingRaw, replyRaw, type TraceEntry } from "./playground/raw";
+import { PendingRaw, replyRaw } from "./playground/raw";
 import { ToolsPanel } from "./playground/tools-panel";
 import { declarations, listTools, registryEvents, seedBuiltins, type ToolRecord } from "./tools/registry";
 import { runToolWithValue } from "./tools/run";
@@ -36,75 +30,13 @@ const app = document.getElementById("app")!;
 
 // ---- Port to the router -------------------------------------------------------
 
-interface Pending {
-  resolve: (value: unknown) => void;
-  reject: (e: Error) => void;
-  onChunk?: (text: string) => void;
-  onReasoning?: (text: string) => void;
-  onProgress?: (loaded: number) => void;
-  onTrace?: (t: TraceEntry) => void;
-  onToolCall?: (call: Extract<PageResponse, { kind: "tool-call" }>) => void;
-}
-
-let port: chrome.runtime.Port | null = null;
-const pending = new Map<string, Pending>();
-
-function connect(): chrome.runtime.Port {
-  if (port) return port;
-  const p = chrome.runtime.connect({ name: "llm-playground" });
-  p.onMessage.addListener((res: PageResponse) => {
-    const w = pending.get(res.id);
-    if (!w) return;
-    switch (res.kind) {
-      case "chunk":
-        return w.onChunk?.(res.text);
-      case "reasoning":
-        return w.onReasoning?.(res.text);
-      case "trace":
-        return w.onTrace?.({ round: res.round, trace: res.trace });
-      case "tool-call":
-        return w.onToolCall?.(res);
-      case "progress":
-        return w.onProgress?.(res.loaded);
-      case "result":
-        pending.delete(res.id);
-        return w.resolve(res.value);
-      case "done":
-        pending.delete(res.id);
-        return w.resolve(res.inputUsage);
-      case "error":
-        pending.delete(res.id);
-        return w.reject(Object.assign(new Error(res.message), { name: res.name }));
-    }
-  });
-  p.onDisconnect.addListener(() => {
-    // The router releases this port's sessions when it goes away.
-    port = null;
-    session = null;
-    for (const w of pending.values()) w.reject(Object.assign(new Error("The extension restarted; the conversation was reset"), { name: "OperationError" }));
-    pending.clear();
-  });
-  return (port = p);
-}
-
-function request<T>(req: DistributiveOmit<PageRequest, "id">, handlers: Omit<Pending, "resolve" | "reject"> = {}): { id: string; promise: Promise<T> } {
-  const id = randomId();
-  const promise = new Promise<T>((resolve, reject) => {
-    pending.set(id, { resolve: resolve as (v: unknown) => void, reject, ...handlers });
-    const env: PlaygroundEnvelope = { backend: backendId, req: { ...req, id } as PageRequest };
-    connect().postMessage(env);
-  });
-  return { id, promise };
-}
-
-const send = (req: DistributiveOmit<PageRequest, "id">) => connect().postMessage({ backend: backendId, req: { ...req, id: randomId() } } satisfies PlaygroundEnvelope);
-
-/** The router drops replies to aborted requests, so settle the request here. */
-function abort(target: string) {
-  send({ kind: "abort", target });
-  pending.get(target)?.reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
-  pending.delete(target);
-}
+const client = new LlmClient();
+client.onDisconnect = () => {
+  session = null;
+};
+const request = <T,>(req: Request, handlers: Handlers = {}) => client.request<T>(req, handlers, backendId);
+const send = (req: Request) => client.send(req, backendId);
+const abort = (target: string) => client.abort(target);
 
 // ---- State --------------------------------------------------------------------
 
@@ -187,20 +119,7 @@ function flash(text: string) {
 // ---- Backends -----------------------------------------------------------------
 
 async function loadBackends() {
-  const settings = await getSettings();
-  // Every downloaded local model ("local:<catalog id>"); the configured one is first.
-  const local = await request<ModelInfo[]>({ kind: "models" }).promise.catch(() => [] as ModelInfo[]);
-  const options: Array<[string, string]> = local.map((m) => [m.id, `Local · ${m.name}`]);
-  if (!local.some((m) => m.id === `local:${settings.local.modelId}`)) {
-    // Not downloaded yet: "local" runs the configured model, which downloads on first message.
-    const model = findModel(settings.local.modelId);
-    options.unshift(["local", `Local · ${model?.name ?? settings.local.modelId}`]);
-  }
-  for (const p of allProviders(settings)) {
-    const cfg = settings.providers[p.id];
-    const id = cfg?.model || p.defaultModel;
-    if (cfg?.enabled) options.push([p.id, `${p.name} · ${findCloudModel(p.id, id)?.name ?? id}`]);
-  }
+  const options = await backendOptions(client);
   let saved: string | null = null;
   try {
     saved = localStorage.getItem(BACKEND_KEY);
@@ -409,7 +328,7 @@ async function handleToolCall(target: string, call: Extract<PageResponse, { kind
     text = (e as Error).message;
   }
   card.done(text, isError, value);
-  if (pending.has(target)) send({ kind: "tool-result", target, callId: call.callId, result: text, isError });
+  if (client.isPending(target)) send({ kind: "tool-result", target, callId: call.callId, result: text, isError });
 }
 
 // ---- Sending ------------------------------------------------------------------
@@ -590,12 +509,13 @@ function renderTray() {
 // ---- Page ---------------------------------------------------------------------
 
 async function main() {
-  await Promise.all([loadBackends(), seedBuiltins()]);
+  // Listen first: the Tools panel rendered before the built-ins were seeded.
   registryEvents.addEventListener("change", () => {
     toolsStale = true;
     void toolsPanel.render();
     void pendingRaw.refresh();
   });
+  await Promise.all([loadBackends(), seedBuiltins()]);
   const form = h("form", { class: "pg-composer", onsubmit: (e) => {
     e.preventDefault();
     void submit();
@@ -644,9 +564,10 @@ async function main() {
   app.append(
     h("header", { class: "pg-head" },
       h("div", { class: "row" },
-        h("h1", {}, "Playground"),
+        modeTabs("playground"),
         h("span", { class: "pg-spacer" }),
         h("a", { href: "options.html", class: "small" }, "Settings")),
+      h("h1", {}, "Playground"),
       h("div", { class: "row" }, backendSel, status, h("span", { class: "pg-spacer" }), h("button", { type: "button", onclick: () => newChat() }, "New chat")),
       h("details", {},
         h("summary", { class: "small muted" }, "Session options"),

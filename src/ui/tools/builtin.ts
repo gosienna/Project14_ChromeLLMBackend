@@ -4,8 +4,9 @@
 
 import * as browser from "./browser";
 import * as consoleTools from "./console";
+import { WORKFLOW_TOOLS, type WorkflowHost } from "./workflow";
 
-export type ToolGroup = "browser" | "web" | "registry" | "custom";
+export type ToolGroup = "browser" | "web" | "registry" | "workflow" | "custom";
 
 type Args = Record<string, unknown>;
 
@@ -20,6 +21,8 @@ export interface ToolContext {
     update(args: Args): Promise<unknown>;
     remove(args: Args): Promise<unknown>;
   };
+  /** The open workflow (workflow canvas only). */
+  workflow?: WorkflowHost;
 }
 
 export interface BuiltinTool {
@@ -31,6 +34,8 @@ export interface BuiltinTool {
   confirm: boolean;
   /** Optional permissions the tool needs, requested when the user enables it. */
   needs?: { permissions?: chrome.runtime.ManifestPermission[]; origins?: string[] };
+  /** Enabled when first seeded (workflow tools only act on the open workflow). */
+  defaultEnabled?: boolean;
   run(args: Args, ctx: ToolContext): Promise<unknown> | unknown;
 }
 
@@ -336,5 +341,7 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     run: (args, ctx) => ctx.registry.remove(args),
   },
 ];
+
+BUILTIN_TOOLS.push(...WORKFLOW_TOOLS);
 
 export const findBuiltin = (name: string) => BUILTIN_TOOLS.find((t) => t.name === name);

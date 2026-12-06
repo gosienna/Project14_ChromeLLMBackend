@@ -43,6 +43,7 @@ const iife = [
   // Injected into pages by the playground's browser tools, and the custom-tool sandbox page.
   { in: "src/ui/tools/a11y-injected.ts", out: "ui/a11y-injected", define: {} },
   { in: "src/ui/tool-sandbox.ts", out: "ui/tool-sandbox", define: {} },
+  { in: "src/ui/app-sandbox.ts", out: "ui/app-sandbox", define: {} },
 ].map((e) => ({
   ...common,
   entryPoints: [e.in],
@@ -61,6 +62,8 @@ const esm = {
     "ui/popup": "src/ui/popup.ts",
     "ui/consent": "src/ui/consent.ts",
     "ui/playground": "src/ui/playground.ts",
+    "ui/workflows": "src/ui/workflows.ts",
+    "ui/workflow": "src/ui/workflow/page.ts",
   },
   outdir: out,
   format: "esm",
@@ -81,7 +84,7 @@ function copyStatic() {
   writeFileSync(join(out, "manifest.json"), JSON.stringify(m, null, 2));
   cpSync(join(root, "src/icons"), join(out, "icons"), { recursive: true });
   cpSync(join(root, "src/offscreen/host.html"), join(out, "offscreen/host.html"));
-  for (const page of ["options", "popup", "consent", "playground", "tool-sandbox"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
+  for (const page of ["options", "popup", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
   cpSync(join(root, "docs/privacy.html"), join(out, "ui/privacy.html"));
   cpSync(join(root, "src/ui/style.css"), join(out, "ui/style.css"));
   // KaTeX for math in playground replies: its stylesheet (unminified) and the woff2 fonts it uses first.
