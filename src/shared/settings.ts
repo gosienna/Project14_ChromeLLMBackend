@@ -1,10 +1,18 @@
 // Persistent extension state in chrome.storage.local, and helpers to read it with defaults.
 
 import type { EngineId } from "./catalog";
-import { BUILTIN_PROVIDERS, type ProviderDef } from "./providers";
+import { BUILTIN_PROVIDERS, ollamaProvider, type ProviderDef } from "./providers";
 
 /** "local" or a provider id. */
 export type BackendId = string;
+
+export interface OllamaSettings {
+  /** Normalized OpenAI base (`http://host:11434/v1`), or "" when disconnected. */
+  url: string;
+  model: string;
+  /** Names from the server's `/api/tags`. */
+  models: string[];
+}
 
 export interface Limits {
   maxSessions: number;
@@ -29,6 +37,8 @@ export interface Settings {
   };
   providers: Record<string, { enabled: boolean; model: string; monthlyTokenCap: number }>;
   customProviders: ProviderDef[];
+  /** User's own Ollama server. `url` is empty until they connect. */
+  ollama: OllamaSettings;
   idleUnloadMinutes: number;
   limits: Limits;
 }
@@ -68,6 +78,7 @@ export const DEFAULT_SETTINGS: Settings = {
     BUILTIN_PROVIDERS.map((p) => [p.id, { enabled: false, model: p.defaultModel, monthlyTokenCap: 2_000_000 }]),
   ),
   customProviders: [],
+  ollama: { url: "", model: "", models: [] },
   idleUnloadMinutes: 10,
   limits: { maxSessions: 2, tokensPerMinute: 20_000, maxContext: 8192, maxContextUnlimited: false, maxOutputTokens: 16384, maxOutputUnlimited: false },
 };
@@ -102,11 +113,24 @@ const local = (): Area => chrome.storage.local;
 export async function getSettings(area: Area = local()): Promise<Settings> {
   const { settings } = await area.get("settings");
   const s = (settings ?? {}) as Partial<Settings>;
+  const ollama: OllamaSettings = {
+    ...DEFAULT_SETTINGS.ollama,
+    ...s.ollama,
+    models: s.ollama?.models ?? [],
+  };
+  const providers = migrateModels({ ...DEFAULT_SETTINGS.providers, ...s.providers });
+  if (ollama.url) {
+    const prev = providers.ollama;
+    const model = ollama.model || prev?.model || ollama.models[0] || "";
+    ollama.model = model;
+    providers.ollama = { enabled: true, model, monthlyTokenCap: prev?.monthlyTokenCap ?? 0 };
+  }
   return {
     ...DEFAULT_SETTINGS,
     ...s,
     local: { ...DEFAULT_SETTINGS.local, ...s.local },
-    providers: migrateModels({ ...DEFAULT_SETTINGS.providers, ...s.providers }),
+    providers,
+    ollama,
     limits: { ...DEFAULT_SETTINGS.limits, ...s.limits },
   };
 }
@@ -163,7 +187,10 @@ export async function appendUsage(entry: UsageEntry, area: Area = local()): Prom
 }
 
 export function allProviders(settings: Settings): ProviderDef[] {
-  return [...BUILTIN_PROVIDERS, ...settings.customProviders];
+  const ollama = settings.ollama?.url
+    ? [ollamaProvider(settings.ollama.url, settings.providers.ollama?.model || settings.ollama.model)]
+    : [];
+  return [...BUILTIN_PROVIDERS, ...ollama, ...settings.customProviders];
 }
 
 export function findProvider(settings: Settings, id: string): ProviderDef | undefined {

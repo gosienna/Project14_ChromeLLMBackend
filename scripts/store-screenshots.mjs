@@ -64,11 +64,12 @@ try {
   await page.waitForSelector("#sites", { timeout: 20_000 });
   await page.screenshot({ path: join(out, "01-sites.png") });
 
-  for (const [id, file] of [
-    ["local", "02-local-model.png"],
-    ["cloud", "03-cloud-providers.png"],
+  for (const [id, file, tab] of [
+    ["backends", "02-local-model.png", "local"],
+    ["backends", "03-cloud-providers.png", "cloud"],
     ["tools", "04-tools.png"],
   ]) {
+    if (tab) await page.locator(`#tab-${tab}`).click();
     await page.locator(`#${id}`).evaluate((el) => el.scrollIntoView({ block: "start" }));
     await page.waitForTimeout(150);
     await page.screenshot({ path: join(out, file) });

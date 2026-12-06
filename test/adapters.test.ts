@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { anthropicAdapter, anthropicMaxTokens, takesTemperature } from "../src/offscreen/adapters/anthropic";
 import { geminiAdapter } from "../src/offscreen/adapters/gemini";
-import { openAICompatAdapter, openAIParams } from "../src/offscreen/adapters/openai-compat";
+import { openAICompatAdapter, openAIParams, chatCompletionsUrl } from "../src/offscreen/adapters/openai-compat";
 import type { Adapter } from "../src/offscreen/adapters/types";
 import type { ChatMessage } from "../src/shared/protocol";
 import { BUILTIN_PROVIDERS } from "../src/shared/providers";
@@ -103,6 +103,14 @@ describe("openAICompatAdapter", () => {
     expect(r).toEqual({ text: "AB", usage: { inputTokens: 7, outputTokens: 2 } });
     expect(calls[0].url).toBe("https://api.x.ai/v1/chat/completions");
     expect((calls[0].init.headers as Record<string, string>).authorization).toBe("Bearer KEY");
+  });
+
+  it("sends Ollama's root URL to /v1/chat/completions", () => {
+    const root = "http://s-macbook-pro.tail83e352.ts.net:11434";
+    expect(chatCompletionsUrl("ollama", root)).toBe(`${root}/v1/chat/completions`);
+    expect(chatCompletionsUrl("custom-1", root)).toBe(`${root}/v1/chat/completions`);
+    expect(chatCompletionsUrl("ollama", `${root}/v1`)).toBe(`${root}/v1/chat/completions`);
+    expect(chatCompletionsUrl("deepseek", "https://api.deepseek.com")).toBe("https://api.deepseek.com/chat/completions");
   });
 
   it("surfaces aborts as AbortError", async () => {

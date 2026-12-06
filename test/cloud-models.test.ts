@@ -3,7 +3,7 @@ import { estimateCost } from "../src/background/limits";
 import { CloudBackend } from "../src/offscreen/cloud-backend";
 import { CLOUD_MODELS, cloudCost, cloudIoLabel, findCloudModel, fmtTokens, priceLabel, priceNotes } from "../src/shared/cloud-models";
 import { BUILTIN_PROVIDERS, customProvider } from "../src/shared/providers";
-import { getSettings, saveSettings, DEFAULT_SETTINGS } from "../src/shared/settings";
+import { allProviders, getSettings, saveSettings, DEFAULT_SETTINGS } from "../src/shared/settings";
 import { fakeArea } from "./fake-storage";
 
 const provider = (id: string) => BUILTIN_PROVIDERS.find((p) => p.id === id)!;
@@ -89,5 +89,28 @@ describe("settings migration", () => {
     expect(s.providers.xai).toEqual({ enabled: true, model: "grok-4.3", monthlyTokenCap: 5 });
     expect(s.providers.deepseek.model).toBe("deepseek-flash");
     expect(s.providers.openai.model).toBe("gpt-4o-mini");
+  });
+  it("enables ollama when a server URL is saved", async () => {
+    const area = fakeArea();
+    const url = "http://s-macbook-pro.tail83e352.ts.net:11434/v1";
+    await saveSettings({
+      ...DEFAULT_SETTINGS,
+      ollama: { url, model: "qwen3.8-flash-next:125b-mlx", models: ["qwen3.8-flash-next:125b-mlx"] },
+    }, area);
+    const s = await getSettings(area);
+    expect(s.providers.ollama).toEqual({ enabled: true, model: "qwen3.8-flash-next:125b-mlx", monthlyTokenCap: 0 });
+    expect(allProviders(s).some((p) => p.id === "ollama")).toBe(true);
+    expect(allProviders({ ...s, ollama: { url: "", model: "", models: [] } }).some((p) => p.id === "ollama")).toBe(false);
+  });
+  it("uses the first Ollama tag when no model is chosen", async () => {
+    const area = fakeArea();
+    const url = "http://s-macbook-pro.tail83e352.ts.net:11434/v1";
+    await saveSettings({
+      ...DEFAULT_SETTINGS,
+      ollama: { url, model: "", models: ["qwen3.8-flash-next:125b-mlx", "llama3:latest"] },
+    }, area);
+    const s = await getSettings(area);
+    expect(s.providers.ollama.model).toBe("qwen3.8-flash-next:125b-mlx");
+    expect(s.ollama.model).toBe("qwen3.8-flash-next:125b-mlx");
   });
 });

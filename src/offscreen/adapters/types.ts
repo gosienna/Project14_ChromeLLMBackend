@@ -18,7 +18,7 @@ export type Adapter = (
   fetchImpl?: typeof fetch,
 ) => AsyncGenerator<string, GenerateResult>;
 
-export async function post(fetchImpl: typeof fetch, url: string, headers: Record<string, string>, body: unknown, signal: AbortSignal): Promise<Response> {
+export async function post(fetchImpl: typeof fetch, url: string, headers: Record<string, string>, body: unknown, signal: AbortSignal, keyless = false): Promise<Response> {
   let res: Response;
   try {
     res = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal });
@@ -26,7 +26,7 @@ export async function post(fetchImpl: typeof fetch, url: string, headers: Record
     if (signal.aborted) throw abortError();
     throw new LLMError("NetworkError", `Could not reach ${new URL(url).host}: ${e instanceof Error ? e.message : e}`);
   }
-  if (!res.ok) throw httpError(res.status, await res.text().catch(() => ""));
+  if (!res.ok) throw httpError(res.status, await res.text().catch(() => ""), keyless);
   if (!res.body) throw new LLMError("NetworkError", "Empty response body");
   return res;
 }

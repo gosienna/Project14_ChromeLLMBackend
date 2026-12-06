@@ -24,8 +24,15 @@ export function toWireError(e: unknown): { name: string; message: string } {
 }
 
 /** Map an HTTP status from a cloud provider to a Prompt API error. */
-export function httpError(status: number, body: string): LLMError {
+export function httpError(status: number, body: string, keyless = false): LLMError {
   const detail = body.slice(0, 300);
+  // A server that takes no API key (Ollama, LM Studio) never means "bad key": 403 is usually its origin or host check.
+  if (keyless && (status === 401 || status === 403)) {
+    return new LLMError(
+      "NotAllowedError",
+      `The server refused the request (${status})${detail ? `: ${detail}` : ""}. For Ollama, start it with OLLAMA_ORIGINS=chrome-extension://* and connect by Tailscale IP, not a .ts.net name.`,
+    );
+  }
   if (status === 401 || status === 403) return new LLMError("NotAllowedError", `Provider rejected the API key (${status}): ${detail}`);
   if (status === 429) return new LLMError("QuotaExceededError", `Provider rate limit or quota exceeded: ${detail}`);
   if (status === 400 || status === 413 || status === 422) return new LLMError("DataError", `Provider rejected the request (${status}): ${detail}`);
