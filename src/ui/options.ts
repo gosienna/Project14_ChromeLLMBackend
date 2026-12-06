@@ -5,7 +5,7 @@ import { ALL_CAPS, CATALOG, autoSelectEngine, canRun, findModel, ioLabel, toolMo
 import { PRICES_AS_OF, cloudIoLabel, cloudModels, fmtTokens, priceLabel, priceNotes, type CloudModel } from "../shared/cloud-models";
 import type { HostStatus } from "../shared/host-protocol";
 import { deleteKey, disableLock, enableLock, keystoreStatus, lock, setKey, unlock } from "../shared/keystore";
-import { BUILTIN_PROVIDERS, OLLAMA_ID, customProvider, hostPatternFor, normalizeOllamaBaseUrl } from "../shared/providers";
+import { BUILTIN_PROVIDERS, OLLAMA_ID, customProvider, hostPatternFor, normalizeOllamaBaseUrl, type ProviderDef } from "../shared/providers";
 import {
   allProviders,
   effectiveMaxContext,
@@ -255,7 +255,7 @@ async function localSection(): Promise<HTMLElement> {
     onchange: (e) => save((s) => (s.idleUnloadMinutes = Number((e.target as HTMLInputElement).value))),
   });
 
-  return section("local", "Local model",
+  return h("div", { id: "local" },
     h("p", { class: "small muted" },
       `WebGPU: ${caps.webgpu ? `yes (max buffer ${caps.maxBufferMB} MB)` : "no — WebLLM unavailable; Transformers.js runs on WASM, wllama on CPU"} · `,
       `large GGUF streaming (JSPI + Memory64): ${caps.jspi && caps.mem64 ? "yes" : "no"} · `,
@@ -337,13 +337,27 @@ function modelTable(providerId: string, name: string, cfg: ProviderConfig | unde
       h("tbody", {}, ...rows))));
 }
 
+const MAGIC_DNS_ADVICE = "This is a Tailscale MagicDNS name (.ts.net). Ollama rejects requests addressed that way (HTTP 403), so use the machine's Tailscale IP instead (run `tailscale ip -4` on it), e.g. http://100.x.y.z:11434.";
+
+/** True for a Tailscale MagicDNS host such as `machine.tailnet.ts.net`, typed with or without a scheme. */
+function isMagicDnsHost(input: string): boolean {
+  try {
+    const t = input.trim();
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `http://${t}`).hostname.toLowerCase().endsWith(".ts.net");
+  } catch {
+    return false;
+  }
+}
+
 function ollamaBlock(): HTMLElement {
   const saved = settings.ollama;
-  const url = h("input", {
+  const magicWarn = h("p", { class: "warn small", hidden: !isMagicDnsHost(saved.url) }, MAGIC_DNS_ADVICE);
+  const url: HTMLInputElement = h("input", {
     value: saved.url,
     size: 42,
-    placeholder: "http://s-macbook-pro.tail83e352.ts.net:11434",
+    placeholder: "http://100.x.y.z:11434",
     spellcheck: "false",
+    oninput: () => { magicWarn.hidden = !isMagicDnsHost(url.value); },
   });
   const model = h("input", {
     value: saved.model,
@@ -401,6 +415,7 @@ function ollamaBlock(): HTMLElement {
       s.providers[OLLAMA_ID] = { enabled: true, model: chosen, monthlyTokenCap: s.providers[OLLAMA_ID]?.monthlyTokenCap ?? 0 };
     });
     ollamaNotice = tagError || "Connected";
+    if (isMagicDnsHost(baseUrl)) ollamaNotice = `${ollamaNotice}. Use the Tailscale IP, not the .ts.net name.`;
     render();
   };
   const disconnect = async () => {
@@ -411,11 +426,12 @@ function ollamaBlock(): HTMLElement {
     ollamaNotice = "";
     render();
   };
-  return h("div", {},
-    h("h2", {}, "Ollama"),
+  return h("div", { id: "ollama" },
     h("p", { class: "small muted" },
-      "Your own Ollama server, including a Tailscale host. This browser must be on that tailnet, and Ollama must listen beyond localhost (OLLAMA_HOST=0.0.0.0:11434). ",
+      "Your own Ollama server, including one on Tailscale. For a Tailscale machine, enter its Tailscale IP (run `tailscale ip -4` on it), not its MagicDNS name. ",
+      "This browser must be on that tailnet. Ollama must listen beyond localhost (OLLAMA_HOST=<that IP>:11434) and allow the extension (OLLAMA_ORIGINS=chrome-extension://*). ",
       "A site uses it only if you allow Ollama for that site. No API key."),
+    magicWarn,
     h("div", { class: "row" },
       url,
       h("button", { onclick: connect }, "Connect"),
@@ -425,8 +441,10 @@ function ollamaBlock(): HTMLElement {
   );
 }
 
-async function cloudSection(): Promise<HTMLElement> {
-  const ks = await keystoreStatus();
+type KeyStatus = Awaited<ReturnType<typeof keystoreStatus>>;
+
+/** Asks each reachable user-run server (Ollama, custom endpoints) for its models, and keeps the saved choices in step. */
+async function discoverModels(): Promise<Map<string, string[]>> {
   const discovered = new Map<string, string[]>();
   for (const p of allProviders(settings)) {
     if (BUILTIN_PROVIDERS.some((b) => b.id === p.id) || !p.baseUrl) continue;
@@ -453,7 +471,12 @@ async function cloudSection(): Promise<HTMLElement> {
     const cfg = settings.providers[id];
     if (cfg && !cfg.model.trim()) await save((s) => { s.providers[id] = { ...cfg, model: names[0] }; });
   }
-  const rows = allProviders(settings).filter((p) => p.id !== OLLAMA_ID).map((p) => {
+  return discovered;
+}
+
+/** One table row per provider: enable, model, API key, monthly cap. */
+function providerTable(providers: ProviderDef[], ks: KeyStatus, discovered: Map<string, string[]>): HTMLElement {
+  const rows = providers.map((p) => {
     const cfg = settings.providers[p.id] ?? { enabled: false, model: p.defaultModel, monthlyTokenCap: 2_000_000 };
     const keyInput = h("input", { type: "password", placeholder: ks.providers.includes(p.id) ? "•••••••• (saved)" : "API key", size: 22, autocomplete: "off" });
     const msg = h("span", { class: "small muted" });
@@ -486,8 +509,26 @@ async function cloudSection(): Promise<HTMLElement> {
       })),
     );
   });
+  return h("div", { class: "table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, ...["Provider", "Enabled", "Model", "API key", "Monthly token cap"].map((t) => h("th", {}, t)))),
+    h("tbody", {}, ...rows)));
+}
 
-  const name = h("input", { placeholder: "Ollama", size: 12 });
+function cloudPanel(ks: KeyStatus, discovered: Map<string, string[]>): HTMLElement {
+  return h("div", { id: "cloud" },
+    h("p", { class: "small muted" }, "Your own API keys, stored only in this browser and never shared with websites. A site uses a cloud provider only if you allow it for that site."),
+    providerTable(BUILTIN_PROVIDERS, ks, discovered),
+    h("h2", { style: "margin-top:16px" }, "Models"),
+    h("p", { class: "small muted" },
+      `List prices in USD per million input / output tokens, standard tier, as of ${PRICES_AS_OF}; check the provider's pricing page before relying on them. `,
+      "Tools: native uses the provider's tool calling; prompted describes tools in the prompt (OpenAI's newest models can't call tools over Chat Completions). ",
+      "Reasoning: hybrid models can skip thinking, the others always think. Any other model id can be entered under Custom."),
+    ...BUILTIN_PROVIDERS.map((p) => modelTable(p.id, p.name, settings.providers[p.id])),
+  );
+}
+
+function customPanel(ks: KeyStatus, discovered: Map<string, string[]>): HTMLElement {
+  const name = h("input", { placeholder: "LM Studio", size: 12 });
   const url = h("input", { placeholder: "http://localhost:11434/v1", size: 28 });
   const model = h("input", { placeholder: "llama3.2", size: 14 });
   const msg = h("span", { class: "small muted" });
@@ -507,20 +548,84 @@ async function cloudSection(): Promise<HTMLElement> {
     }
   };
 
-  return section("cloud", "Cloud providers",
-    h("p", { class: "small muted" }, "Your own API keys, stored only in this browser and never shared with websites. A site uses a cloud provider only if you allow it for that site."),
-    ollamaBlock(),
-    h("div", { class: "table-wrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, ...["Provider", "Enabled", "Model", "API key", "Monthly token cap"].map((t) => h("th", {}, t)))),
-      h("tbody", {}, ...rows))),
-    h("h2", { style: "margin-top:16px" }, "Models"),
+  const custom = settings.customProviders;
+  return h("div", { id: "custom" },
     h("p", { class: "small muted" },
-      `List prices in USD per million input / output tokens, standard tier, as of ${PRICES_AS_OF}; check the provider's pricing page before relying on them. `,
-      "Tools: native uses the provider's tool calling; prompted describes tools in the prompt (OpenAI's newest models can't call tools over Chat Completions). ",
-      "Reasoning: hybrid models can skip thinking, the others always think. Any other model id can be entered under Custom."),
-    ...BUILTIN_PROVIDERS.map((p) => modelTable(p.id, p.name, settings.providers[p.id])),
+      "Any server that speaks the OpenAI chat API, such as LM Studio, llama.cpp, vLLM, Groq or Mistral. The key is optional for servers on your own machine. ",
+      "A site uses an endpoint only if you allow it for that site."),
+    custom.length ? providerTable(custom, ks, discovered) : h("p", { class: "muted" }, "No custom endpoints yet."),
     h("h2", { style: "margin-top:16px" }, "Add an OpenAI-compatible endpoint"),
     h("div", { class: "row" }, name, url, model, h("button", { onclick: addCustom }, "Add"), msg),
+  );
+}
+
+// ---- Backends (tabs) ------------------------------------------------------------
+
+const BACKEND_TABS = [
+  { id: "local", label: "Local model" },
+  { id: "ollama", label: "Ollama" },
+  { id: "cloud", label: "Cloud providers" },
+  { id: "custom", label: "Custom endpoints" },
+] as const;
+type BackendTab = (typeof BACKEND_TABS)[number]["id"];
+
+const TAB_KEY = "options-backend-tab";
+const isTab = (v: unknown): v is BackendTab => BACKEND_TABS.some((t) => t.id === v);
+let backendTab: BackendTab = (() => {
+  const saved = sessionStorage.getItem(TAB_KEY);
+  return isTab(saved) ? saved : "local";
+})();
+
+async function backendsSection(): Promise<HTMLElement> {
+  const ks = await keystoreStatus();
+  const discovered = await discoverModels();
+  const panels: Record<BackendTab, HTMLElement> = {
+    local: await localSection(),
+    ollama: ollamaBlock(),
+    cloud: cloudPanel(ks, discovered),
+    custom: customPanel(ks, discovered),
+  };
+
+  const buttons = new Map<BackendTab, HTMLElement>();
+  const show = (id: BackendTab) => {
+    backendTab = id;
+    sessionStorage.setItem(TAB_KEY, id);
+    for (const [tab, panel] of Object.entries(panels) as Array<[BackendTab, HTMLElement]>) {
+      panel.hidden = tab !== id;
+      const btn = buttons.get(tab)!;
+      btn.setAttribute("aria-selected", String(tab === id));
+      btn.tabIndex = tab === id ? 0 : -1;
+    }
+  };
+  const tabs = h("div", { class: "tabs", role: "tablist", "aria-label": "Backends" },
+    ...BACKEND_TABS.map((t) => {
+      const btn = h("button", {
+        type: "button", role: "tab", id: `tab-${t.id}`, "aria-controls": t.id,
+        onclick: () => show(t.id),
+        onkeydown: (ev: Event) => {
+          const e = ev as KeyboardEvent;
+          const dir = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+          if (!dir) return;
+          const i = BACKEND_TABS.findIndex((x) => x.id === t.id);
+          const next = BACKEND_TABS[(i + dir + BACKEND_TABS.length) % BACKEND_TABS.length]!.id;
+          show(next);
+          buttons.get(next)!.focus();
+        },
+      }, t.label);
+      buttons.set(t.id, btn);
+      return btn;
+    }));
+  for (const [tab, panel] of Object.entries(panels) as Array<[BackendTab, HTMLElement]>) {
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", `tab-${tab}`);
+    panel.classList.add("tab-panel");
+  }
+  show(backendTab);
+
+  return section("backends", "Backends",
+    h("p", { class: "small muted" }, "Where answers come from. A site can use a backend only after you allow it under Sites."),
+    tabs,
+    ...Object.values(panels),
     await lockPanel(ks),
   );
 }
@@ -687,13 +792,13 @@ async function usageSection(): Promise<HTMLElement> {
 
 async function render() {
   settings = await getSettings();
-  const parts = await Promise.all([sitesSection(), localSection(), cloudSection(), toolsSection(), Promise.resolve(limitsSection()), usageSection()]);
+  const parts = await Promise.all([sitesSection(), backendsSection(), toolsSection(), Promise.resolve(limitsSection()), usageSection()]);
   app.replaceChildren(
     h("header", {},
       h("h1", {}, "Local LLM"),
       h("p", { class: "muted" }, "Serves a language model to the websites you approve through the standard window.LanguageModel API."),
       h("nav", {},
-        ...[["sites", "Sites"], ["local", "Local model"], ["cloud", "Cloud providers"], ["tools", "Tools"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
+        ...[["sites", "Sites"], ["backends", "Backends"], ["tools", "Tools"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
         h("a", { href: "playground.html" }, "Playground →"),
         h("a", { href: "privacy.html" }, "Privacy"))),
     ...parts,

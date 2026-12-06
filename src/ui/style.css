@@ -59,6 +59,13 @@ progress { width: 200px; }
 .options nav { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
 .options nav a { color: var(--accent); text-decoration: none; font-size: 13px; }
 .table-wrap { overflow-x: auto; }
+.tabs { display: flex; gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+.tabs button {
+  border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; background: none;
+  color: var(--muted); margin-bottom: -1px;
+}
+.tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.tab-panel[hidden] { display: none; }
 
 /* Popup */
 .popup { width: 320px; padding: 14px; }

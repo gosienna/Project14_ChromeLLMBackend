@@ -70,6 +70,7 @@ export const openAICompatAdapter: Adapter = (cfg, messages, opts, signal, fetchI
         })),
       },
       signal,
+      !cfg.provider.keyRequired,
     );
     let usage: Usage | null = null;
     let out = "";
