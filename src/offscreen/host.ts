@@ -34,6 +34,8 @@ interface Session {
   temperature: number;
   topK: number;
   quota: number;
+  /** Longest single reply, as reported to the extension UI; each prompt applies the current limits again. */
+  maxOutput: number;
   /** Tokens the tool declarations take, which no engine's count includes; kept out of the history's share of the quota. */
   toolTokens: number;
   usage: number;
@@ -49,6 +51,8 @@ const sessions = new Map<string, Session>();
 const toolWaiters = new Map<string, { origin: string; resolve: (r: { result: string; isError: boolean }) => void }>();
 /** Rounds of tool calls per prompt; the round after the last gets no tools, so the model answers. */
 const MAX_TOOL_ROUNDS = 8;
+/** At most one live token-count update per this long while a reply streams. */
+const LIVE_USAGE_MS = 250;
 /**
  * A generation round with no output for this long is taken to be stuck (a wedged engine, a
  * stalled provider stream) and fails with an error instead of leaving the page waiting forever.
@@ -114,7 +118,7 @@ function checkImages(s: Session, input: ChatMessage[]) {
   }
 }
 
-const info = (s: Session): SessionInfo => ({ sessionId: s.id, temperature: s.temperature, topK: s.topK, inputUsage: s.usage, inputQuota: s.quota });
+const info = (s: Session): SessionInfo => ({ sessionId: s.id, temperature: s.temperature, topK: s.topK, inputUsage: s.usage, inputQuota: s.quota, maxOutputTokens: s.maxOutput });
 
 function runningCounts(): Record<string, number> {
   const counts: Record<string, number> = {};
@@ -266,6 +270,7 @@ async function handle(req: HostRequest): Promise<void> {
         temperature: r.options.temperature ?? p.defaultTemperature,
         topK: Math.min(r.options.topK ?? p.defaultTopK, p.maxTopK),
         quota,
+        maxOutput: Math.min(ready.kind === "local" ? receivedCap(req.limits.maxOutputTokens) : Number.MAX_SAFE_INTEGER, ready.maxOutput?.() ?? Number.MAX_SAFE_INTEGER, quota),
         toolTokens,
         usage: fitted.tokens,
         running: new Set(),
@@ -298,11 +303,26 @@ async function handle(req: HostRequest): Promise<void> {
         let keepFrom = working.length - 1;
         const usage: Usage = { inputTokens: 0, outputTokens: 0 };
         let used = 0;
+        const reportUsage = (inputUsage: number) => {
+          if (req.trace) respond(rid, { kind: "usage", inputUsage });
+        };
         // Generate; while the model calls tools, have the page run them and generate again.
         for (let round = 0; ; round++) {
           const before = working.length;
           const { messages, tokens } = await fitToQuota(s, working, keepFrom);
           keepFrom -= before - messages.length;
+          // The extension UI's token meter: exact at the start of a round and at its end, estimated in between.
+          reportUsage(tokens);
+          let writtenChars = 0;
+          let lastLive = 0;
+          const writing = (chars: number) => {
+            writtenChars += chars;
+            const now = Date.now();
+            if (now - lastLive >= LIVE_USAGE_MS) {
+              lastLive = now;
+              reportUsage(tokens + Math.ceil(writtenChars / 4));
+            }
+          };
           const offered = s.tools && round < MAX_TOOL_ROUNDS ? s.tools : undefined;
           const reserved = offered ? s.toolTokens : 0;
           // This round's own signal: the prompt's abort, or the stall watchdog.
@@ -336,7 +356,14 @@ async function handle(req: HostRequest): Promise<void> {
                 ),
                 onReasoning: (text) => {
                   alive();
+                  writing(text.length);
                   respond(rid, { kind: "reasoning", text });
+                },
+                // A long tool call is output too: it keeps the round alive and shows in the extension UI.
+                onToolInput: (index, name, text) => {
+                  alive();
+                  writing(text.length);
+                  respond(rid, { kind: "tool-input", round, index, name, text });
                 },
                 tools: offered,
                 ...(req.trace ? { onTrace: (t) => respond(rid, { kind: "trace", round, trace: sanitizeTrace(t) as typeof t }) } : {}),
@@ -347,6 +374,7 @@ async function handle(req: HostRequest): Promise<void> {
             while (!step.done) {
               alive();
               out += step.value;
+              writing(step.value.length);
               respond(rid, { kind: "chunk", text: step.value });
               step = await gen.next();
             }
@@ -363,11 +391,13 @@ async function handle(req: HostRequest): Promise<void> {
           usage.inputTokens += result.inputTokens;
           usage.outputTokens += result.outputTokens;
           used = tokens + result.outputTokens;
+          reportUsage(used);
           const calls = offered ? (result.toolCalls ?? []) : [];
           working = [...messages, { role: "assistant", content: out, ...(calls.length ? { toolCalls: calls } : {}) }];
           if (!calls.length) break;
           const results = await Promise.all(calls.map((c) => callTool(rid, s.origin, c, controller.signal)));
           working.push(...calls.map((c, i): ChatMessage => ({ role: "tool", toolCallId: c.id, name: c.name, content: results[i] })));
+          reportUsage(used + estimateTokens(results.join("")));
         }
         s.history = working;
         s.usage = used;

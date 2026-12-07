@@ -53,6 +53,9 @@ describe("raw traces", () => {
   it("reach the playground only", () => {
     expect(deliversTo("trace", false)).toBe(false);
     expect(deliversTo("trace", true)).toBe(true);
+    expect(deliversTo("tool-input", false)).toBe(false);
+    expect(deliversTo("tool-input", false, true)).toBe(false);
+    expect(deliversTo("tool-input", true)).toBe(true);
   });
 });
 

@@ -53,6 +53,23 @@ test("playground shows a reasoning model's thinking apart from the answer", asyn
   await expect(reply.locator(".pg-thinking .pg-text")).toHaveText("Thinking about: /think hard");
 });
 
+test("playground shows what a streaming reply is doing until it ends", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extId}/ui/playground.html`);
+  await expect(page.locator(".pg-head")).toContainText("on dummy");
+  const message = page.getByLabel("Message", { exact: true });
+  // The echo engine's "/hang" never answers: the status row stays up until Stop.
+  await message.fill("/hang");
+  await message.press("Enter");
+  const reply = page.locator(".pg-assistant").last();
+  await expect(reply.locator(".pg-status")).toContainText("Waiting for the model");
+  await page.getByRole("button", { name: "Stop" }).click();
+  await expect(reply).toContainText("Stopped");
+  await expect(reply.locator(".pg-status")).toHaveCount(0);
+  await expect(reply).not.toHaveClass(/pg-pending/);
+});
+
 test("only the playground page may open a playground port", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();

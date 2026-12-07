@@ -73,6 +73,8 @@ export const geminiAdapter: Adapter = (cfg, messages, opts, signal, fetchImpl = 
         if (typeof p.text === "string" && p.text && !p.thought) yield p.text;
         // Gemini calls carry no id; the signature must be sent back with the call.
         if (p.functionCall?.name) {
+          // Calls arrive whole; report them once so the UI shows what is coming.
+          opts.onToolInput?.(toolCalls.length, p.functionCall.name, JSON.stringify(p.functionCall.args ?? {}));
           toolCalls.push({ id: randomId(), name: p.functionCall.name, arguments: p.functionCall.args ?? {}, ...(p.thoughtSignature ? { signature: p.thoughtSignature } : {}) });
         }
       }

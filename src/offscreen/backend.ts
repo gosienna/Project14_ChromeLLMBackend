@@ -14,7 +14,14 @@ export interface GenerateOptions {
   tools?: ToolDecl[];
   /** Playground only: receives what was sent to the model and what came back, once per generation. */
   onTrace?: (trace: Trace) => void;
+  /**
+   * Receives a tool call's arguments as the model writes them, before the call is complete.
+   * `index` tells calls of one generation apart; `name` is "" until it is known.
+   */
+  onToolInput?: ToolInputHandler;
 }
+
+export type ToolInputHandler = (index: number, name: string, delta: string) => void;
 
 /** One generation as the model saw it: the exact request payload and the raw response. */
 export interface Trace {

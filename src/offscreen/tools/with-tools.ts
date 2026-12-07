@@ -65,7 +65,7 @@ class PromptedTools implements Backend {
     const { tools, ...rest } = opts;
     // History may hold tool turns even when tools are withheld (the host's last round).
     const gen = this.inner.generate(promptedMessages(messages, tools), rest, signal);
-    const parser = tools?.length ? new ToolCallParser(tools) : null;
+    const parser = tools?.length ? new ToolCallParser(tools, opts.onToolInput) : null;
     let step = await gen.next();
     while (!step.done) {
       const text = parser ? parser.push(step.value) : step.value;

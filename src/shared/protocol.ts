@@ -161,6 +161,8 @@ export interface SessionInfo {
   topK: number;
   inputUsage: number;
   inputQuota: number;
+  /** Longest single reply this session allows (the user's limit for local models, the model's own for APIs), at most inputQuota. */
+  maxOutputTokens: number;
 }
 
 export type PageResponse =
@@ -173,6 +175,10 @@ export type PageResponse =
   | { kind: "progress"; id: string; loaded: number }
   /** Playground only: one generation's request and response, for the raw view. `round` counts tool rounds. */
   | { kind: "trace"; id: string; round: number; trace: { engine: string; request: unknown; prompt?: string; response?: unknown } }
+  /** Playground only: a tool call's arguments as the model writes them (`index` within the round; `name` "" until known). */
+  | { kind: "tool-input"; id: string; round: number; index: number; name: string; text: string }
+  /** Playground only: tokens the conversation takes right now, sent while a prompt runs (an estimate until each round ends). */
+  | { kind: "usage"; id: string; inputUsage: number }
   /** The model wants the page to run a tool; the page answers with a tool-result request. */
   | { kind: "tool-call"; id: string; callId: string; name: string; arguments: Record<string, unknown> };
 
@@ -341,6 +347,8 @@ export function parsePageResponse(v: unknown): PageResponse | null {
     case "chunk":
     case "reasoning":
       return typeof v.text === "string" ? (v as PageResponse) : null;
+    case "usage":
+      return typeof v.inputUsage === "number" ? (v as PageResponse) : null;
     case "done":
       return v.inputUsage === undefined || typeof v.inputUsage === "number" ? (v as PageResponse) : null;
     case "progress":

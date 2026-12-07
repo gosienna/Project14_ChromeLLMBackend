@@ -219,6 +219,37 @@ test("the chat keeps answering after tool calls, a tools change and scope switch
   await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("four");
 });
 
+test("the canvas chat streams reasoning and tool calls like the playground", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  await say(canvas, "/think it over");
+  const reply = canvas.locator(".wf-log .pg-assistant").last();
+  await expect(reply.locator(":scope > .pg-text")).toHaveText("Echo #1: /think it over");
+  await expect(reply.locator(".pg-thinking summary")).toHaveText("Thought");
+  await expect(reply.locator(".pg-thinking .pg-text")).toHaveText("Thinking about: /think it over");
+  await expect(reply.getByRole("button", { name: "Raw" })).toBeVisible();
+  await expect(canvas.locator(".wf-chat")).toContainText(/Context \d+ \/ \d+ tokens/);
+
+  // The call's arguments stream into a draft card, which then becomes the call's card.
+  await canvas.evaluate(() => {
+    const w = window as unknown as { sawDraft: string[] };
+    w.sawDraft = [];
+    new MutationObserver(() => {
+      const pre = document.querySelector(".pg-draft .pg-tool-args");
+      if (pre) w.sawDraft.push(pre.textContent ?? "");
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  const args = { name: "notes.txt", kind: "text", content: "streamed in pieces" };
+  await say(canvas, `/tool component_write ${JSON.stringify(args)}`);
+  const card = canvas.locator(".wf-log .pg-assistant").last().locator(".pg-toolcall");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("done");
+  await expect(card).not.toHaveClass(/pg-draft/);
+  const seen = await canvas.evaluate(() => (window as unknown as { sawDraft: string[] }).sawDraft);
+  expect(seen.length).toBeGreaterThan(1);
+  expect(seen.at(-1)).toBe(JSON.stringify(args));
+});
+
 test("a model that stops responding fails with an error, and the chat goes on", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);

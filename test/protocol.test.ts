@@ -117,6 +117,8 @@ describe("parsePageResponse", () => {
     expect(parsePageResponse({ kind: "chunk", id: "r1", text: 1 })).toBeNull();
     expect(parsePageResponse({ kind: "reasoning", id: "r1", text: "hm" })).toBeTruthy();
     expect(parsePageResponse({ kind: "error", id: "r1", name: "AbortError", message: "x" })).toBeTruthy();
+    expect(parsePageResponse({ kind: "usage", id: "r1", inputUsage: 12 })).toBeTruthy();
+    expect(parsePageResponse({ kind: "usage", id: "r1", inputUsage: "12" })).toBeNull();
     expect(parsePageResponse({ kind: "bogus", id: "r1" })).toBeNull();
   });
 });

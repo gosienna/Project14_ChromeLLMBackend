@@ -51,11 +51,12 @@ export function consentAvailability(site: SiteConfig | undefined, permitted: boo
 
 /**
  * Pages get the model's answer, as the Prompt API defines it, plus a reasoning model's thinking
- * when the page opted in with create({ reasoning: true }). Raw request/response traces go to the
- * extension's own playground and nowhere else.
+ * when the page opted in with create({ reasoning: true }). Raw request/response traces and tool
+ * calls in progress (`tool-input`) and live token counts (`usage`) go to the extension's own UI
+ * and nowhere else.
  */
 export function deliversTo(kind: PageResponseKind, toPlayground: boolean, wantsReasoning = false): boolean {
   if (toPlayground) return true;
-  if (kind === "trace") return false;
+  if (kind === "trace" || kind === "tool-input" || kind === "usage") return false;
   return kind !== "reasoning" || wantsReasoning;
 }

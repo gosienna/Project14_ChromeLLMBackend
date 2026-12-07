@@ -1,0 +1,228 @@
+// One assistant turn, streamed into a bubble in the order the model produces it: reasoning (open
+// while it streams), answer text, tool calls while the model writes them (`tool-input` events) and
+// their results. A status row under the reply says what is happening until it finishes.
+
+import type { ChatMessage, PageResponse, SessionInfo } from "../../shared/protocol";
+import { h } from "../dom";
+import type { LlmClient } from "../llm-client";
+import { renderMarkdown } from "../markdown";
+import { hydrateImages } from "../remote-image";
+import { replyRaw } from "../playground/raw";
+import type { ChatLog } from "./log";
+import { toolCard, type ToolCard } from "./tool-card";
+
+export type ToolCallEvent = Extract<PageResponse, { kind: "tool-call" }>;
+
+export interface ToolOutcome {
+  text: string;
+  isError: boolean;
+  value?: unknown;
+}
+
+export interface ReplyOptions {
+  client: LlmClient;
+  backend: string;
+  log: ChatLog;
+  /** The session to prompt (creating it if needed); reports model download progress. */
+  session(onProgress: (fraction: number) => void): Promise<SessionInfo>;
+  /** The user turn to send. */
+  input: ChatMessage;
+  /** Run a tool the model called; `card.ask` asks the user first where the tool requires it. */
+  runTool(call: ToolCallEvent, card: ToolCard): Promise<ToolOutcome>;
+  /** Render answers as Markdown (default true). */
+  markdown?: () => boolean;
+  /** The prompt request was sent: its id, for Stop. */
+  onStart?(id: string): void;
+  /** Tokens the conversation takes now: after each round and tool result, and while the model writes. */
+  onUsage?(used: number): void;
+}
+
+export interface ReplyResult {
+  /** The answer text, every round's text joined. */
+  answer: string;
+  /** Set when the reply finished. */
+  inputUsage?: number;
+  session?: SessionInfo;
+  error?: Error;
+}
+
+/**
+ * The host fails a generation that goes silent (5 min at most), so a reply silent for longer
+ * means the port itself died without telling this page: fail the request here instead of waiting.
+ */
+const SILENT_PORT_MS = 6 * 60_000;
+/** After this long with no output, the status row shows how long it has waited. */
+const SHOW_WAIT_MS = 10_000;
+
+/** Show reply text: rendered Markdown and math, or plain text. The source stays in data-md. */
+export function showAnswer(el: HTMLElement, text: string, markdown = true) {
+  el.dataset.md = text;
+  el.classList.toggle("pg-md", markdown);
+  if (markdown) {
+    el.innerHTML = renderMarkdown(text);
+    hydrateImages(el);
+  } else el.textContent = text;
+}
+
+export async function streamReply(o: ReplyOptions): Promise<ReplyResult> {
+  const markdown = o.markdown ?? (() => true);
+  const raw = replyRaw();
+  const label = h("span", {});
+  const status = h("div", { class: "pg-status small muted", role: "status" }, h("span", { class: "pg-dots", "aria-hidden": "true" }, h("i"), h("i"), h("i")), label);
+  const reply = o.log.bubble("assistant", status, h("div", { class: "row pg-reply-meta" }, raw.toggle), raw.panel);
+  reply.classList.add("pg-pending");
+
+  let answer = "";
+  // The block being written now; a new one starts whenever the kind of output changes.
+  let text: { el: HTMLElement; source: string } | null = null;
+  let thinking: { box: HTMLDetailsElement; el: HTMLElement } | null = null;
+  // Tool calls the model is still writing, by `${round}:${index}`; matched to tool-call events in order.
+  const drafts = new Map<string, { card: ToolCard; round: number; name: string; matched: boolean }>();
+  let frame = 0;
+  let toolsRunning = 0;
+  let phase = "Starting";
+  let lastEvent = Date.now();
+  let silent = false;
+  let id: string | null = null;
+
+  const setPhase = (p: string) => {
+    phase = p;
+    lastEvent = Date.now();
+    label.textContent = `${phase}…`;
+  };
+  const add = (el: Element) => status.before(el);
+  const paint = () => {
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      if (text) showAnswer(text.el, text.source, markdown());
+    });
+  };
+  /** Close the current text and thinking blocks: what comes next goes below them. */
+  const endText = () => {
+    if (text) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      showAnswer(text.el, text.source, markdown());
+      text.el.classList.remove("pg-live");
+      text = null;
+    }
+  };
+  const endThinking = () => {
+    if (!thinking) return;
+    thinking.box.open = false;
+    thinking.box.querySelector("summary")!.textContent = "Thought";
+    thinking = null;
+  };
+  /** Drafts that never became calls (malformed, or a round that ended) disappear. */
+  const dropDrafts = (beforeRound = Infinity) => {
+    for (const [key, d] of drafts) {
+      if (d.matched || d.round >= beforeRound) continue;
+      d.card.el.remove();
+      drafts.delete(key);
+    }
+  };
+
+  const watchdog = setInterval(() => {
+    const idle = Date.now() - lastEvent;
+    label.textContent = idle >= SHOW_WAIT_MS && toolsRunning === 0 ? `${phase}… ${Math.round(idle / 1000)} s` : `${phase}…`;
+    if (id && toolsRunning === 0 && idle > SILENT_PORT_MS) {
+      silent = true;
+      o.client.reconnect();
+    }
+  }, 1000);
+  setPhase("Starting");
+
+  try {
+    const session = await o.session((f) => setPhase(f < 1 ? `Loading model ${Math.round(f * 100)}%` : "Loading model"));
+    setPhase("Waiting for the model");
+    const req = o.client.request<number | undefined>(
+      { kind: "prompt", sessionId: session.sessionId, stream: true, input: [o.input] },
+      {
+        onReasoning: (t) => {
+          if (!thinking) {
+            endText();
+            const el = h("div", { class: "pg-text small muted" });
+            thinking = { box: h("details", { class: "pg-thinking", open: true }, h("summary", { class: "small muted" }, "Thinking…"), el), el };
+            add(thinking.box);
+          }
+          thinking.el.textContent += t;
+          thinking.el.scrollTop = thinking.el.scrollHeight;
+          setPhase("Thinking");
+        },
+        onChunk: (t) => {
+          endThinking();
+          if (!text) {
+            text = { el: h("div", { class: "pg-text pg-live" }), source: "" };
+            add(text.el);
+          }
+          answer += t;
+          text.source += t;
+          paint();
+          setPhase("Writing");
+        },
+        onToolInput: (r) => {
+          endThinking();
+          endText();
+          dropDrafts(r.round);
+          const key = `${r.round}:${r.index}`;
+          let d = drafts.get(key);
+          if (!d) {
+            d = { card: toolCard(r.name), round: r.round, name: r.name, matched: false };
+            drafts.set(key, d);
+            add(d.card.el);
+          }
+          if (r.name) d.name = r.name;
+          d.card.append(r.text, r.name);
+          setPhase(d.name ? `Writing a call to ${d.name}` : "Writing a tool call");
+        },
+        onToolCall: (call) => {
+          endThinking();
+          endText();
+          const d = [...drafts.values()].find((x) => !x.matched && (x.name === call.name || !x.name));
+          let card: ToolCard;
+          if (d) {
+            d.matched = true;
+            card = d.card;
+            card.start(call.name, call.arguments);
+          } else {
+            card = toolCard(call.name, call.arguments);
+            add(card.el);
+          }
+          toolsRunning++;
+          setPhase(`Running ${call.name}`);
+          void o.runTool(call, card)
+            .catch((e: Error): ToolOutcome => ({ text: e.message, isError: true }))
+            .then((out) => {
+              card.done(out.text, out.isError, out.value);
+              if (o.client.isPending(req.id)) o.client.send({ kind: "tool-result", target: req.id, callId: call.callId, result: out.text, isError: out.isError }, o.backend);
+            })
+            .finally(() => {
+              toolsRunning--;
+              if (!toolsRunning) setPhase("Waiting for the model");
+            });
+        },
+        onTrace: (t) => raw.add(t),
+        onUsage: (n) => o.onUsage?.(n),
+      },
+      o.backend,
+    );
+    id = req.id;
+    o.onStart?.(req.id);
+    const inputUsage = await req.promise;
+    return { answer, session, ...(typeof inputUsage === "number" ? { inputUsage } : {}) };
+  } catch (e) {
+    const err = silent
+      ? Object.assign(new Error(`No response for ${SILENT_PORT_MS / 60_000} minutes; the connection to the extension was probably lost. Send again or start a New chat.`), { name: "OperationError" })
+      : (e as Error);
+    endText();
+    add(err.name === "AbortError" ? h("div", { class: "small muted" }, "Stopped") : h("div", { class: "warn small" }, `${err.name}: ${err.message}`));
+    return { answer, error: err };
+  } finally {
+    clearInterval(watchdog);
+    endThinking();
+    endText();
+    dropDrafts();
+    status.remove();
+    reply.classList.remove("pg-pending");
+  }
+}

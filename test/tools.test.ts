@@ -56,6 +56,25 @@ function parse(chunks: string[]) {
 
 describe("ToolCallParser", () => {
   const call = '{"name": "getWeather", "arguments": {"city": "Paris"}}';
+  it("reports call text as it streams, never as answer text", () => {
+    const seen: Array<[number, string, string]> = [];
+    const p = new ToolCallParser(tools, (i, name, delta) => seen.push([i, name, delta]));
+    const shown = ["Sure. <tool_call>", call.slice(0, 10), call.slice(10), "</tool_call><tool_call>", call, "</tool_call>"].map((c) => p.push(c)).join("");
+    expect(shown + p.finish().text).toBe("Sure. ");
+    expect(seen.filter(([i]) => i === 0).map(([, , d]) => d).join("")).toBe(call);
+    expect(seen.filter(([i]) => i === 1).map(([, , d]) => d).join("")).toBe(call);
+    // The name is "" until the streamed text shows it.
+    expect(seen[0][1]).toBe("");
+    expect(seen.at(-1)![1]).toBe("getWeather");
+  });
+  it("reports a bare JSON call too", () => {
+    const seen: string[] = [];
+    const p = new ToolCallParser(tools, (i, _name, delta) => seen.push(`${i}:${delta}`));
+    p.push(call.slice(0, 5));
+    p.push(call.slice(5));
+    expect(p.finish().toolCalls).toHaveLength(1);
+    expect(seen).toEqual([`0:${call.slice(0, 5)}`, `0:${call.slice(5)}`]);
+  });
   it("passes plain answers through", () => expect(parse(["It is ", "sunny."])).toEqual({ text: "It is sunny.", calls: [] }));
   it("parses a tagged call split across chunks", () =>
     expect(parse(["Let me check. <tool_", "call>", call.slice(0, 20), call.slice(20), "</tool_ca", "ll>"])).toEqual({
@@ -177,25 +196,28 @@ async function callAdapter(adapter: Adapter, id: string, events: object[], messa
     calls.push(init);
     return new Response(streamOf(sse(events)));
   }) as unknown as typeof fetch;
-  const { text, result } = await drain(adapter({ provider: provider(id), model: "m", apiKey: "K" }, messages, { temperature: 0.5, topK: 3, tools }, new AbortController().signal, f));
-  return { text, result, body: JSON.parse(calls[0].body as string) };
+  const inputs: string[] = [];
+  const onToolInput = (i: number, name: string, delta: string) => inputs.push(`${i}:${name}:${delta}`);
+  const { text, result } = await drain(adapter({ provider: provider(id), model: "m", apiKey: "K" }, messages, { temperature: 0.5, topK: 3, tools, onToolInput }, new AbortController().signal, f));
+  return { text, result, inputs, body: JSON.parse(calls[0].body as string) };
 }
 
 describe("native tool calling in cloud adapters", () => {
   it("OpenAI-compatible: sends tools, assembles streamed calls, maps tool turns", async () => {
-    const { result, body } = await callAdapter(openAICompatAdapter, "openai", [
+    const { result, body, inputs } = await callAdapter(openAICompatAdapter, "openai", [
       { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", function: { name: "getWeather", arguments: '{"ci' } }] } }] },
       { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'ty":"Paris"}' } }] } }] },
     ]);
     expect(body.tools).toEqual([{ type: "function", function: { name: "getWeather", description: weather.description, parameters: weather.inputSchema } }]);
     expect(result.toolCalls).toEqual([{ id: "call_1", name: "getWeather", arguments: { city: "Paris" } }]);
+    expect(inputs).toEqual(['0:getWeather:{"ci', '0:getWeather:ty":"Paris"}']);
     const turns = (await callAdapter(openAICompatAdapter, "openai", [], history)).body.messages;
     expect(turns[2]).toMatchObject({ role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: { name: "getWeather", arguments: '{"city":"Paris"}' } }, { id: "b" }] });
     expect(turns[3]).toEqual({ role: "tool", tool_call_id: "a", content: "sunny" });
   });
 
   it("Anthropic: sends tools, assembles tool_use blocks, groups tool results", async () => {
-    const { text, result, body } = await callAdapter(anthropicAdapter, "anthropic", [
+    const { text, result, body, inputs } = await callAdapter(anthropicAdapter, "anthropic", [
       { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Checking." } },
       { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_1", name: "getWeather" } },
       { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"city":' } },
@@ -205,6 +227,7 @@ describe("native tool calling in cloud adapters", () => {
     expect(text).toBe("Checking.");
     expect(body.tools).toEqual([{ name: "getWeather", description: weather.description, input_schema: weather.inputSchema }]);
     expect(result.toolCalls).toEqual([{ id: "toolu_1", name: "getWeather", arguments: { city: "Paris" } }]);
+    expect(inputs).toEqual(["1:getWeather:", '1:getWeather:{"city":', '1:getWeather:"Paris"}']);
     const turns = (await callAdapter(anthropicAdapter, "anthropic", [], history)).body.messages;
     expect(turns.map((t: { role: string }) => t.role)).toEqual(["user", "assistant", "user"]);
     expect(turns[1].content[0]).toEqual({ type: "tool_use", id: "a", name: "getWeather", input: { city: "Paris" } });

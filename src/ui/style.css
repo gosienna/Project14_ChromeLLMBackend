@@ -93,9 +93,21 @@ textarea { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; bo
 .pg-text { white-space: pre-wrap; }
 .pg-thinking summary { cursor: pointer; }
 .pg-thinking .pg-text { margin-top: 6px; padding-left: 10px; border-left: 2px solid currentColor; opacity: 0.85; }
-.pg-pending > .pg-text::after { content: "▍"; opacity: 0.6; animation: pg-blink 1s steps(2) infinite; }
+/* While a reply streams: a caret at the end of the text being written (inside its last Markdown block). */
+.pg-pending .pg-live:not(.pg-md)::after, .pg-pending .pg-live.pg-md > :last-child::after { content: "▍"; opacity: 0.6; animation: pg-blink 1s steps(2) infinite; }
 @keyframes pg-blink { to { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .pg-pending > .pg-text::after { animation: none; } }
+/* ...and a status row saying what the model is doing. */
+.pg-status { display: flex; align-items: center; gap: 8px; }
+.pg-dots { display: inline-flex; gap: 3px; }
+.pg-dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; animation: pg-dot 1.2s ease-in-out infinite; }
+.pg-dots i:nth-child(2) { animation-delay: 0.15s; }
+.pg-dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes pg-dot { 0%, 80%, 100% { opacity: 0.25; transform: none; } 40% { opacity: 1; transform: translateY(-2px); } }
+.pg-thinking[open] > .pg-text { max-height: 240px; overflow: auto; }
+.pg-draft .pg-tool-args { opacity: 0.75; }
+@media (prefers-reduced-motion: reduce) {
+  .pg-pending .pg-live::after, .pg-pending .pg-live.pg-md > :last-child::after, .pg-dots i { animation: none; }
+}
 .pg-images { display: flex; flex-wrap: wrap; gap: 6px; }
 .pg-images img { max-width: 220px; max-height: 220px; border-radius: 8px; display: block; }
 .pg-composer { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: var(--panel); }

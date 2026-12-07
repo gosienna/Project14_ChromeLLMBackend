@@ -79,4 +79,9 @@ describe("deliversTo", () => {
     expect(deliversTo("trace", false, true)).toBe(false);
     expect(deliversTo("trace", true)).toBe(true);
   });
+  it("sends live token counts only to the playground", () => {
+    expect(deliversTo("usage", false)).toBe(false);
+    expect(deliversTo("usage", false, true)).toBe(false);
+    expect(deliversTo("usage", true)).toBe(true);
+  });
 });

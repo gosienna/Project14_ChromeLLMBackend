@@ -161,3 +161,32 @@ Still open: richer `window.localLLM` in v1, default model and ~1 GB first downlo
 - The curated list stays authoritative. Fetched models are appended (`mergedCloudModels`); a curated model missing from the provider's list is marked "not in provider's list" but kept. `localLLM.models()` and `create({ model })` include fetched models, and the router passes a fetched model's limits to `CloudBackend` (`BackendSpec.info`)
 - Options → Backends → Cloud: "Refresh model lists" button with a per-provider result; the model picker has a "More from the provider's list" group; each provider's model table shows when its list was fetched or why it failed. Saving a key, or enabling a provider that has one, refreshes that provider
 - Not yet: usage-log cost for fetched models (it uses curated prices only); a real check of each provider's response against the parsers
+
+## Shared chat UI and live streaming — done (unit + e2e tested; not yet tried against a live cloud provider)
+
+Plan: `docs/2026-12-07-0252-shared-chat-streaming.md`.
+
+- **One chat component.** `src/ui/chat/` holds what the playground and the workflow canvas chat used to build separately:
+  - `log.ts` (`ChatLog`): bubbles, notices, and keeping the view pinned to the newest reply;
+  - `composer.ts` (`Composer`): Enter sends, Send turns into Stop;
+  - `tool-card.ts`: tool cards with an "Ask first" prompt and a thumbnail grid for image results;
+  - `reply.ts` (`streamReply`): one streamed assistant turn.
+  
+  The workflow chat now also gets a thinking box, the per-reply Raw view, tool-result images and "Context N / quota" tokens. The playground gets the dead-connection watchdog that only the workflow chat had.
+- **Streaming UI.** A reply shows its output in the order the model produces it:
+  - reasoning, in a box that stays open while it streams and collapses to "Thought" once the answer starts;
+  - answer text, with a caret at the end, also inside rendered Markdown;
+  - tool calls while they are being written, then their results.
+  
+  A status row with animated dots says what is happening: loading model %, waiting (with seconds after 10 s), thinking, writing, writing a call to X, running X.
+- **`tool-input` event.** `GenerateOptions.onToolInput(index, name, delta)` reports a tool call's arguments as the model writes them:
+  - prompted backends: `ToolCallParser`;
+  - OpenAI-compatible and wllama: `ToolCallAccumulator`;
+  - Anthropic: `input_json_delta`;
+  - Gemini: whole calls, so one report per call;
+  - echo engine: `/tool` streams its arguments in pieces.
+  
+  The host sends these as `{ kind: "tool-input", round, index, name, text }` and counts them as output for the stall timer, so a long native tool call no longer looks like a silent model. Like `trace`, `deliversTo` sends this event only to extension UI ports, never to web pages. In the UI, a draft card fills in from these events and becomes the call's card when the `tool-call` event arrives; drafts that never became calls are removed.
+- **Tests.**
+  - Unit: parser deltas (tag and bare JSON), OpenAI and Anthropic adapter callbacks, `deliversTo("tool-input")`.
+  - E2E: the playground status row through Stop; the canvas chat's thinking box, Raw toggle, context usage, and a draft card that streams and turns into the finished card.

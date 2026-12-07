@@ -6,6 +6,7 @@
 // <tool_response> user turns, so any chat template only ever sees system, user and assistant.
 
 import { randomId, type ChatMessage, type ToolCall, type ToolDecl } from "../../shared/protocol";
+import type { ToolInputHandler } from "../backend";
 import { partialTag } from "../engines/think-splitter";
 
 const OPEN = "<tool_call>";
@@ -84,8 +85,20 @@ export class ToolCallParser {
   private inCall = false;
   private call = "";
   private calls: ToolCall[] = [];
+  /** Calls started so far: the index reported to onInput. */
+  private started = 0;
 
-  constructor(private tools: ToolDecl[]) {}
+  /** `onInput` sees the text of each call as the model writes it (GenerateOptions.onToolInput). */
+  constructor(
+    private tools: ToolDecl[],
+    private onInput?: ToolInputHandler,
+  ) {}
+
+  /** Report call text as it grows; the name once the JSON so far shows it. */
+  private report(whole: string, delta: string) {
+    if (!delta || !this.onInput) return;
+    this.onInput(this.started - 1, /"name"\s*:\s*"([^"\\]+)"/.exec(whole)?.[1] ?? "", delta);
+  }
 
   /** Answer text to show now. */
   push(text: string): string {
@@ -94,11 +107,13 @@ export class ToolCallParser {
       const start = this.lead.trimStart();
       if (!start) return "";
       this.mode = start.startsWith("{") ? "json" : "tags";
+      if (this.mode === "json") this.started = 1;
       text = this.lead;
       this.lead = "";
     }
     if (this.mode === "json") {
       this.json += text;
+      this.report(this.json, text);
       return "";
     }
     return this.scan(text);
@@ -131,8 +146,10 @@ export class ToolCallParser {
       const tag = this.inCall ? CLOSE : OPEN;
       const i = buf.indexOf(tag);
       const end = i >= 0 ? i : buf.length - partialTag(buf, tag);
-      if (this.inCall) this.call += buf.slice(0, end);
-      else out += buf.slice(0, end);
+      if (this.inCall) {
+        this.call += buf.slice(0, end);
+        this.report(this.call, buf.slice(0, end));
+      } else out += buf.slice(0, end);
       if (i < 0) {
         this.held = buf.slice(end);
         break;
@@ -144,6 +161,7 @@ export class ToolCallParser {
         this.call = "";
       }
       this.inCall = !this.inCall;
+      if (this.inCall) this.started++;
       buf = buf.slice(i + tag.length);
     }
     return out;

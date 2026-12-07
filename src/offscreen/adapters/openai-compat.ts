@@ -74,7 +74,7 @@ export const openAICompatAdapter: Adapter = (cfg, messages, opts, signal, fetchI
     );
     let usage: Usage | null = null;
     let out = "";
-    const calls = new ToolCallAccumulator();
+    const calls = new ToolCallAccumulator(opts.onToolInput);
     for await (const ev of parseSSE(res.body!)) {
       if (ev.data === "[DONE]") break;
       const data = JSON.parse(ev.data);

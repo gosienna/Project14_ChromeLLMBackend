@@ -96,13 +96,19 @@ export const anthropicAdapter: Adapter = (cfg, messages, opts, signal, fetchImpl
           usage.inputTokens = data.message?.usage?.input_tokens ?? usage.inputTokens;
           break;
         case "content_block_start":
-          if (data.content_block?.type === "tool_use") tools.set(data.index, { id: data.content_block.id, name: data.content_block.name, json: "" });
+          if (data.content_block?.type === "tool_use") {
+            tools.set(data.index, { id: data.content_block.id, name: data.content_block.name, json: "" });
+            opts.onToolInput?.(data.index, data.content_block.name, "");
+          }
           break;
         case "content_block_delta":
           if (data.delta?.type === "text_delta" && data.delta.text) yield data.delta.text;
           if (data.delta?.type === "input_json_delta") {
             const t = tools.get(data.index);
-            if (t) t.json += data.delta.partial_json ?? "";
+            if (t) {
+              t.json += data.delta.partial_json ?? "";
+              if (data.delta.partial_json) opts.onToolInput?.(data.index, t.name, data.delta.partial_json);
+            }
           }
           break;
         case "message_delta":

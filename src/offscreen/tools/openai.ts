@@ -2,6 +2,7 @@
 // (llama.cpp's chat API follows OpenAI's).
 
 import { randomId, type ChatMessage, type ToolCall, type ToolDecl } from "../../shared/protocol";
+import type { ToolInputHandler } from "../backend";
 
 export const openAITools = (tools: ToolDecl[]) =>
   tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
@@ -27,6 +28,9 @@ interface ToolCallDelta {
 export class ToolCallAccumulator {
   private parts = new Map<number, { id: string; name: string; args: string }>();
 
+  /** `onInput` sees each call's arguments as they stream (GenerateOptions.onToolInput). */
+  constructor(private onInput?: ToolInputHandler) {}
+
   add(deltas: ToolCallDelta[] | undefined) {
     for (const d of deltas ?? []) {
       const i = d.index ?? 0;
@@ -35,6 +39,7 @@ export class ToolCallAccumulator {
       if (d.function?.name) p.name += d.function.name;
       if (d.function?.arguments) p.args += d.function.arguments;
       this.parts.set(i, p);
+      if (d.function?.name || d.function?.arguments) this.onInput?.(i, p.name, d.function?.arguments ?? "");
     }
   }
 

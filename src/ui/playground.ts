@@ -11,19 +11,22 @@ import {
   type ChatMessage,
   type ImageInput,
   type ImageMime,
-  type PageResponse,
   type SessionInfo,
   type ToolDecl,
 } from "../shared/protocol";
+import { Composer } from "./chat/composer";
+import { ChatLog } from "./chat/log";
+import { showAnswer as renderAnswer, streamReply, type ToolCallEvent } from "./chat/reply";
+import type { ToolCard } from "./chat/tool-card";
+import { showUsage } from "./chat/usage";
 import { h, send as uiSend } from "./dom";
 import { backendOptions, LlmClient, type Handlers, type Request } from "./llm-client";
 import { modeTabs } from "./modes";
-import { renderMarkdown } from "./markdown";
-import { hydrateImages, revokeImages } from "./remote-image";
+import { revokeImages } from "./remote-image";
 import type { Payload } from "./playground/payload";
-import { PendingRaw, replyRaw } from "./playground/raw";
+import { PendingRaw } from "./playground/raw";
 import { ToolsPanel } from "./playground/tools-panel";
-import { declarations, listTools, registryEvents, seedBuiltins, type ToolRecord } from "./tools/registry";
+import { declarations, listTools, registryEvents, seedBuiltins } from "./tools/registry";
 import { runToolWithValue } from "./tools/run";
 
 const app = document.getElementById("app")!;
@@ -81,35 +84,32 @@ const markdownToggle = h("input", { type: "checkbox", checked: renderMd, onchang
   } catch {
     /* storage unavailable */
   }
-  for (const el of log.querySelectorAll<HTMLElement>("[data-md]")) showAnswer(el, el.dataset.md ?? "");
+  for (const el of chatLog.element.querySelectorAll<HTMLElement>("[data-md]")) showAnswer(el, el.dataset.md ?? "");
 } });
 
-/** Show reply text: rendered Markdown and math, or plain text. The source stays in data-md. */
-function showAnswer(el: HTMLElement, text: string) {
-  el.dataset.md = text;
-  el.classList.toggle("pg-md", renderMd);
-  if (renderMd) {
-    el.innerHTML = renderMarkdown(text);
-    hydrateImages(el);
-  } else el.textContent = text;
-}
+const showAnswer = (el: HTMLElement, text: string) => renderAnswer(el, text, renderMd);
 
 const tempInput = h("input", { type: "number", min: 0, max: 2, step: 0.1, placeholder: "default", "aria-label": "Temperature", onchange: () => newChat() });
-const log = h("div", { class: "pg-log", "aria-live": "polite" });
-const empty = h("p", { class: "pg-empty muted" }, "Send a message to start a conversation. Attach, paste or drop images to include them.");
+const chatLog = new ChatLog("Send a message to start a conversation. Attach, paste or drop images to include them.");
 const tray = h("div", { class: "pg-tray" });
 const fileInput = h("input", { type: "file", accept: IMAGE_MIME_TYPES.join(","), multiple: true, hidden: true, onchange: () => {
   void addFiles([...(fileInput.files ?? [])]);
   fileInput.value = "";
 } });
 const attachBtn = h("button", { type: "button", onclick: () => fileInput.click() }, "Add image");
-const input = h("textarea", { rows: 3, placeholder: "Message", "aria-label": "Message" });
-const sendBtn = h("button", { type: "submit", class: "primary" }, "Send");
 const usage = h("span", { class: "small muted" });
 const toolsPanel = new ToolsPanel();
 const toolsBox = h("details", { class: "pg-tools-box" }, h("summary", {}, "Tools"), toolsPanel.element);
 const pendingRaw = new PendingRaw(pendingPayload, async () => new Set((await listTools()).map((t) => t.name)));
 const note = h("span", { class: "small pg-note", role: "status" });
+const composer = new Composer({
+  placeholder: "Message",
+  onSubmit: () => void submit(),
+  above: [pendingRaw.panel, tray],
+  left: [attachBtn, fileInput, pendingRaw.toggle, note],
+  right: [usage],
+});
+const input = composer.input;
 
 function flash(text: string) {
   note.textContent = text;
@@ -168,8 +168,8 @@ function newChat() {
   urls = [];
   revokeImages();
   transcript = [];
-  log.replaceChildren(empty);
-  usage.textContent = "";
+  chatLog.clear();
+  showUsage(usage, null, undefined);
   void pendingRaw.refresh();
 }
 
@@ -209,41 +209,8 @@ async function ensureSession(onProgress: (f: number) => void, edited?: Payload):
     },
     { onProgress },
   ).promise;
+  showUsage(usage, session, session.inputUsage);
   return session;
-}
-
-function bubble(role: "user" | "assistant", ...children: Array<Node | string>): HTMLElement {
-  empty.remove();
-  const el = h("div", { class: `pg-msg pg-${role}` }, ...children);
-  log.append(el);
-  // A new message always brings the view to the bottom.
-  followLog = true;
-  scrollLog();
-  return el;
-}
-
-/** Keep the transcript pinned to its end while the user is there (replies grow after they arrive). */
-let followLog = true;
-/** The log's size when last measured: scroll events that come with a size change are layout, not the user. */
-let logSize = "";
-const sizeOf = () => `${log.clientHeight}:${log.scrollHeight}`;
-const scrollLog = () => {
-  if (followLog) log.scrollTop = log.scrollHeight;
-  logSize = sizeOf();
-};
-log.addEventListener("scroll", () => {
-  const size = sizeOf();
-  if (size !== logSize) return scrollLog();
-  followLog = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-});
-// Streaming text, tool cards, raw panels and collapsing details all change the content's height,
-// and opening panels elsewhere changes the log's own height.
-new MutationObserver(scrollLog).observe(log, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["open", "hidden", "class"] });
-new ResizeObserver(scrollLog).observe(log);
-
-function notice(text: string) {
-  empty.remove();
-  log.append(h("p", { class: "pg-notice small muted" }, text));
 }
 
 // ---- Tools --------------------------------------------------------------------
@@ -252,83 +219,14 @@ function notice(text: string) {
 const resultLimit = () => (backendId === "local" || backendId.startsWith("local:") ? 3000 : 8000);
 const capResult = (text: string) => (text.length > resultLimit() ? `${text.slice(0, resultLimit())}\n...[truncated, ${text.length} chars total]` : text);
 
-/** Thumbnails for a result with an images list (web_search with include_images); null otherwise. */
-function imageGrid(value: unknown): HTMLElement | null {
-  const images = (value as { images?: unknown } | null)?.images;
-  if (!Array.isArray(images)) return null;
-  const tiles = images.flatMap((img: { url?: unknown; sourceUrl?: unknown; description?: unknown }) => {
-    if (typeof img?.url !== "string" || !/^https?:/i.test(img.url)) return [];
-    const href = typeof img.sourceUrl === "string" && /^https?:/i.test(img.sourceUrl) ? img.sourceUrl : img.url;
-    const alt = typeof img.description === "string" ? img.description : "";
-    return [h("a", { href, target: "_blank", rel: "noopener noreferrer", title: alt || img.url }, h("img", { class: "pg-tool-img", "data-src": img.url, alt }))];
-  });
-  if (!tiles.length) return null;
-  const grid = h("div", { class: "pg-tool-images" }, ...tiles);
-  hydrateImages(grid);
-  return grid;
-}
-
-/** A tool call shown in the reply: arguments, then the result; asks first when the tool requires it. */
-function toolCard(name: string, args: Record<string, unknown>) {
-  const status = h("span", { class: "small muted" }, "running…");
-  const result = h("pre", { class: "pg-tool-result", hidden: true });
-  const actions = h("div", { class: "row", hidden: true });
-  const el = h("details", { class: "pg-toolcall", open: true },
-    h("summary", { class: "small" }, "Tool ", h("code", {}, name), " ", status),
-    h("pre", { class: "pg-tool-args" }, JSON.stringify(args, null, 2)),
-    actions,
-    result);
-  return {
-    el,
-    ask(rec: ToolRecord): Promise<boolean> {
-      status.textContent = "waiting for you";
-      return new Promise((resolve) => {
-        const answer = (ok: boolean) => {
-          actions.hidden = true;
-          status.textContent = ok ? "running…" : "declined";
-          resolve(ok);
-        };
-        actions.replaceChildren(
-          h("span", { class: "small" }, `Run ${rec.name}?`),
-          h("button", { type: "button", class: "primary", onclick: () => answer(true) }, "Run"),
-          h("button", { type: "button", onclick: () => answer(false) }, "Deny"));
-        actions.hidden = false;
-      });
-    },
-    done(text: string, isError: boolean, value?: unknown) {
-      status.textContent = isError ? "failed" : "done";
-      result.textContent = text;
-      result.hidden = false;
-      result.classList.toggle("warn-text", isError);
-      const grid = isError ? null : imageGrid(value);
-      if (grid) result.before(grid);
-      // Stay open when there are pictures to look at.
-      el.open = !!grid;
-    },
-  };
-}
-
 async function webSearch(args: Record<string, unknown>) {
   return uiSend({ type: "tool:web_search", args });
 }
 
-/** Run a tool the model called during prompt `target` and send the result back. */
-async function handleToolCall(target: string, call: Extract<PageResponse, { kind: "tool-call" }>, before: Element) {
-  const card = toolCard(call.name, call.arguments);
-  before.before(card.el);
-  let text: string;
-  let value: unknown;
-  let isError = false;
-  try {
-    const out = await runToolWithValue(call.name, call.arguments, { confirm: (rec) => card.ask(rec), webSearch });
-    text = capResult(out.text);
-    value = out.value;
-  } catch (e) {
-    isError = true;
-    text = (e as Error).message;
-  }
-  card.done(text, isError, value);
-  if (client.isPending(target)) send({ kind: "tool-result", target, callId: call.callId, result: text, isError });
+/** Run a tool the model called; the reply shows it in `card` and sends the result back. */
+async function runTool(call: ToolCallEvent, card: ToolCard) {
+  const out = await runToolWithValue(call.name, call.arguments, { confirm: (rec) => card.ask(rec), webSearch });
+  return { text: capResult(out.text), isError: false, value: out.value };
 }
 
 // ---- Sending ------------------------------------------------------------------
@@ -353,93 +251,53 @@ async function submit() {
     pendingRaw.clearOverride();
     if (generating) abort(generating);
     dropSession();
-    log.replaceChildren();
+    chatLog.element.replaceChildren();
     const history = edited.messages.slice(0, -1);
     const system = history[0]?.role === "system" ? history.shift()! : null;
     systemInput.value = system?.content ?? "";
     transcript = history;
-    notice("Sent an edited request: the conversation below starts from it.");
+    chatLog.notice("Sent an edited request: the conversation below starts from it.");
     for (const m of history) {
       const el = h("div", { class: "pg-text" });
       if (m.role === "assistant") showAnswer(el, m.content);
       else el.textContent = m.content;
-      bubble(m.role as "user" | "assistant", el);
+      chatLog.bubble(m.role as "user" | "assistant", el);
     }
   } else if (toolsStale && session) {
     // Tools are fixed per session; continue the conversation in one with the new tools.
     dropSession();
-    notice("Tools changed: continuing in a new session with the updated tools.");
+    chatLog.notice("Tools changed: continuing in a new session with the updated tools.");
   }
 
   urls.push(...images.map((i) => i.url));
-  bubble("user",
+  chatLog.bubble("user",
     ...(images.length ? [h("div", { class: "pg-images" }, ...images.map((i) => h("img", { src: i.url, alt: i.name })))] : []),
     ...(text ? [h("div", { class: "pg-text" }, text)] : []));
-  const out = h("div", { class: "pg-text" });
-  const raw = replyRaw();
-  const reply = bubble("assistant", out, h("div", { class: "row pg-reply-meta" }, raw.toggle), raw.panel);
-  reply.classList.add("pg-pending");
 
   setBusy(true);
-  let answer = "";
-  let thought = "";
-  // Created on the first reasoning chunk; collapsed so the answer stays in view.
-  let thinking: { box: HTMLDetailsElement; text: HTMLElement } | null = null;
-  // Markdown is re-rendered at most once per frame while the reply streams.
-  let frame = 0;
-  const paint = () => {
-    frame ||= requestAnimationFrame(() => {
-      frame = 0;
-      showAnswer(out, answer);
-    });
-  };
-  try {
-    const s = await ensureSession((f) => (out.textContent = f < 1 ? `Loading model… ${Math.round(f * 100)}%` : "Loading model…"), edited ?? undefined);
-    out.textContent = "";
-    const { id, promise } = request<number | undefined>(
-      { kind: "prompt", sessionId: s.sessionId, stream: true, input: [{ role: "user", content: text, ...(images.length ? { images: images.map(({ mimeType, data }) => ({ mimeType, data })) } : {}) }] },
-      {
-        onChunk: (t) => {
-          answer += t;
-          paint();
-          if (thinking) thinking.box.querySelector("summary")!.textContent = "Thought";
-        },
-        onReasoning: (t) => {
-          if (!thinking) {
-            const text = h("div", { class: "pg-text small muted" });
-            thinking = { box: h("details", { class: "pg-thinking" }, h("summary", { class: "small muted" }, "Thinking…"), text), text };
-            out.before(thinking.box);
-          }
-          thought += t;
-          thinking.text.textContent = thought;
-        },
-        onTrace: (t) => raw.add(t),
-        onToolCall: (call) => void handleToolCall(id, call, out),
-      },
-    );
-    generating = id;
-    const inputUsage = await promise;
-    if (typeof inputUsage === "number") usage.textContent = `Context ${inputUsage} / ${s.inputQuota} tokens`;
-    transcript.push({ role: "user", content: text }, { role: "assistant", content: answer });
-  } catch (e) {
-    const err = e as Error;
-    if (err.name === "AbortError") reply.append(h("div", { class: "small muted" }, "Stopped"));
-    else reply.append(h("div", { class: "warn small" }, `${err.name}: ${err.message}`));
-    if (!answer) out.remove();
-  } finally {
-    cancelAnimationFrame(frame);
-    if (answer) showAnswer(out, answer);
-    generating = null;
-    reply.classList.remove("pg-pending");
-    setBusy(false);
-    void pendingRaw.refresh();
+  const result = await streamReply({
+    client,
+    backend: backendId,
+    log: chatLog,
+    session: (onProgress) => ensureSession(onProgress, edited ?? undefined),
+    input: { role: "user", content: text, ...(images.length ? { images: images.map(({ mimeType, data }) => ({ mimeType, data })) } : {}) },
+    runTool,
+    markdown: () => renderMd,
+    onStart: (id) => (generating = id),
+    onUsage: (n) => showUsage(usage, session, n),
+  });
+  if (!result.error) {
+    if (result.session) showUsage(usage, result.session, result.inputUsage);
+    transcript.push({ role: "user", content: text }, { role: "assistant", content: result.answer });
   }
+  generating = null;
+  setBusy(false);
+  void pendingRaw.refresh();
 }
 
 function setBusy(on: boolean) {
   busy = on;
-  sendBtn.textContent = on ? "Stop" : "Send";
-  sendBtn.classList.toggle("primary", !on);
+  composer.setBusy(on);
   for (const el of [backendSel, systemInput, tempInput]) el.disabled = on;
 }
 
@@ -516,26 +374,10 @@ async function main() {
     void pendingRaw.refresh();
   });
   await Promise.all([loadBackends(), seedBuiltins()]);
-  const form = h("form", { class: "pg-composer", onsubmit: (e) => {
-    e.preventDefault();
-    void submit();
-  } },
-    pendingRaw.panel,
-    tray,
-    input,
-    h("div", { class: "row" }, attachBtn, fileInput, pendingRaw.toggle, note, h("span", { class: "pg-spacer" }), usage, sendBtn),
-  );
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   input.addEventListener("input", () => {
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => void pendingRaw.refresh(), 250);
-  });
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      // Enter never stops a reply; only the Stop button does.
-      if (!busy) form.requestSubmit();
-    }
   });
   input.addEventListener("paste", (e) => {
     const files = [...(e.clipboardData?.files ?? [])];
@@ -577,10 +419,9 @@ async function main() {
           h("label", { class: "small" }, markdownToggle, " Render Markdown and math in replies"),
           h("p", { class: "small muted" }, "Changing these starts a new chat. Conversations here are not tied to any website and are not saved."))),
       toolsBox),
-    log,
-    form,
+    chatLog.element,
+    composer.element,
   );
-  log.append(empty);
   renderTray();
   await describeBackend();
   input.focus();

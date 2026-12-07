@@ -14,6 +14,10 @@ export interface Handlers {
   onProgress?: (loaded: number) => void;
   onTrace?: (t: TraceEntry) => void;
   onToolCall?: (call: Extract<PageResponse, { kind: "tool-call" }>) => void;
+  /** A tool call's arguments while the model is still writing them. */
+  onToolInput?: (input: Extract<PageResponse, { kind: "tool-input" }>) => void;
+  /** Tokens the conversation takes right now, while a prompt runs. */
+  onUsage?: (inputUsage: number) => void;
 }
 
 interface Pending extends Handlers {
@@ -46,6 +50,10 @@ export class LlmClient {
           return w.onTrace?.({ round: res.round, trace: res.trace });
         case "tool-call":
           return w.onToolCall?.(res);
+        case "tool-input":
+          return w.onToolInput?.(res);
+        case "usage":
+          return w.onUsage?.(res.inputUsage);
         case "progress":
           return w.onProgress?.(res.loaded);
         case "result":

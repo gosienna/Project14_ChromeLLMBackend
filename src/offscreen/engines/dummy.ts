@@ -27,6 +27,12 @@ export class DummyEngine implements LocalEngine {
     // "/tool <name> <json args>" stands in for a model calling a tool it was offered.
     const ask = messages.at(-1) === last ? last?.content.match(/^\/tool (\S+) (.*)$/s) : null;
     if (ask && opts.tools?.some((t) => t.name === ask[1])) {
+      // Like a native tool API, the arguments stream in pieces before the call completes.
+      for (const piece of ask[2].match(/[\s\S]{1,8}/g) ?? []) {
+        if (signal.aborted) throw abortError();
+        await new Promise((r) => setTimeout(r, 5));
+        opts.onToolInput?.(0, ask[1], piece);
+      }
       return { ...usage(), toolCalls: [{ id: randomId(), name: ask[1], arguments: JSON.parse(ask[2]) }] };
     }
     // "/hang" stands in for a wedged engine: no output until aborted.

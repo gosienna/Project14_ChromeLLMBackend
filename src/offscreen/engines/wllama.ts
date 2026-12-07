@@ -153,7 +153,7 @@ export class WllamaEngine implements LocalEngine {
     opts.onTrace?.({ engine: this.id, request });
     const stream = await this.wllama.createChatCompletion({ ...request, abortSignal: signal });
     const splitter = new ThinkSplitter();
-    const calls = new ToolCallAccumulator();
+    const calls = new ToolCallAccumulator(opts.onToolInput);
     // DEBUG(wllama-stall): counts only, never text.
     const t0 = performance.now();
     let nChunks = 0, nThink = 0, nAnswer = 0, lastAt = t0;
