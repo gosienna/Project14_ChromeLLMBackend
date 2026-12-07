@@ -295,6 +295,44 @@ export function addStep(wf: Workflow, init: { title?: string; instruction?: stri
   return step;
 }
 
+/**
+ * Adds a step from a step file: after the last step (not linked to it), plus the globals and
+ * global variables it carried whose names are free; existing ones are kept. The imported scripts
+ * haven't been reviewed, so the whole workflow is untrusted again until the user allows scripts.
+ */
+export function insertImportedStep(
+  wf: Workflow,
+  imported: { step: Step; globals: Component[]; vars: Variable[] },
+  position?: { x: number; y: number },
+): { step: Step; addedGlobals: string[]; skippedGlobals: string[]; addedVars: string[]; skippedVars: string[] } {
+  if (wf.steps.length >= LIMITS.steps) throw new Error(`A workflow holds at most ${LIMITS.steps} steps`);
+  const last = wf.steps.at(-1);
+  const step: Step = { ...imported.step, position: position ?? (last ? { x: last.position.x + 320, y: last.position.y } : { x: 360, y: 80 }) };
+  const addedGlobals: string[] = [];
+  const skippedGlobals: string[] = [];
+  for (const c of imported.globals) {
+    if (wf.globals.some((g) => g.name === c.name) || wf.globals.length >= LIMITS.componentsPerScope) skippedGlobals.push(c.name);
+    else {
+      wf.globals.push(c);
+      addedGlobals.push(c.name);
+    }
+  }
+  const addedVars: string[] = [];
+  const skippedVars: string[] = [];
+  for (const v of imported.vars) {
+    const vars = (wf.vars ??= []);
+    if (vars.some((x) => x.name === v.name) || vars.length >= LIMITS.varsPerScope) skippedVars.push(v.name);
+    else {
+      vars.push(v);
+      addedVars.push(v.name);
+    }
+  }
+  if (wf.vars && !wf.vars.length) delete wf.vars;
+  wf.steps.push(step);
+  wf.untrusted = true;
+  return { step, addedGlobals, skippedGlobals, addedVars, skippedVars };
+}
+
 export function removeStep(wf: Workflow, id: string): void {
   const step = requireStep(wf, id);
   // Keep the chain connected through the removed step.

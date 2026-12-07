@@ -3,9 +3,12 @@ import {
   addEdge,
   addStep,
   autoRuns,
+  defineVar,
   deleteComponent,
   emptyWorkflow,
   GLOBAL,
+  insertImportedStep,
+  LIMITS,
   moveComponent,
   removeStep,
   renameComponent,
@@ -13,10 +16,11 @@ import {
   resolveComponent,
   runOrder,
   scopeChain,
+  setVar,
   visibleComponents,
   writeComponent,
 } from "../src/ui/workflow/model";
-import { backendsUsed, exportWorkflow, importWorkflow, summarize, toolsUsed } from "../src/ui/workflow/portable";
+import { backendsUsed, exportStep, exportWorkflow, importStep, importWorkflow, stepFileName, summarize, toolsUsed } from "../src/ui/workflow/portable";
 
 function sample() {
   const wf = emptyWorkflow("News digest");
@@ -180,5 +184,77 @@ describe("workflow file", () => {
     expect(bad((f) => (f.workflow.edges = [{ from: "x", to: "y" }]))).toThrow(/isn't in the file/);
     expect(bad((f) => f.workflow.edges.push({ from: f.workflow.steps[1].id, to: f.workflow.steps[0].id }))).toThrow(/loop/);
     expect(bad((f) => (f.workflow.globals[1].content = "{bad"))).toThrow(/JSON/);
+  });
+});
+
+describe("step file", () => {
+  it("round-trips one step with the workflow's globals, without values, files or ids", () => {
+    const { wf, a, b } = sample();
+    b.startUrl = "https://b.example/news";
+    b.closeTabsAfter = true;
+    b.files = [{ id: "f_1", name: "logo.png", mime: "image/png", size: 10, updatedAt: 1 }];
+    defineVar(wf, b.id, "count", { kind: "persistent", initial: 0, description: "runs" });
+    setVar(wf, b.id, "count", 5);
+    defineVar(wf, GLOBAL, "site", { initial: "x" });
+    const file = exportStep(wf, b.id);
+    expect(file.format).toBe("agent-browser-toolkit/workflow-step");
+    expect(file.requires.backends).toEqual(["anthropic"]);
+    expect(file.summary).toContain("logo.png");
+    expect(JSON.stringify(file)).not.toContain('"value"');
+    expect(JSON.stringify(file)).not.toContain(a.title);
+    expect(stepFileName(b)).toBe("extract.step.json");
+
+    const back = importStep(JSON.stringify(file));
+    expect(back.step.id).not.toBe(b.id);
+    expect(back.step).toMatchObject({ title: "Extract", entry: "main", backend: "anthropic", startUrl: "https://b.example/news", closeTabsAfter: true });
+    expect(back.step.files).toBeUndefined();
+    expect(back.step.components.map((c) => c.name).sort()).toEqual(["config", "main"]);
+    expect(back.step.vars?.[0]).toMatchObject({ name: "count", value: 0, initial: 0, kind: "persistent" });
+    expect(back.globals.map((c) => c.name).sort()).toEqual(["config", "style.css"]);
+    expect(back.vars.map((v) => v.name)).toEqual(["site"]);
+  });
+
+  it("merges globals by name, keeps existing ones and locks the workflow", () => {
+    const { wf, b } = sample();
+    defineVar(wf, GLOBAL, "site", { initial: "x" });
+    const imported = importStep(JSON.stringify(exportStep(wf, b.id)));
+
+    const target = emptyWorkflow("Other");
+    writeComponent(target, GLOBAL, "style.css", "css", "body{color:blue}");
+    const first = addStep(target, { title: "First" });
+    target.autoRun = true;
+    expect(autoRuns(target)).toBe(true);
+
+    const r = insertImportedStep(target, imported);
+    expect(r.addedGlobals).toEqual(["config"]);
+    expect(r.skippedGlobals).toEqual(["style.css"]);
+    expect(r.addedVars).toEqual(["site"]);
+    expect(target.globals.find((c) => c.name === "style.css")?.content).toBe("body{color:blue}");
+    expect(target.steps.map((s) => s.title)).toEqual(["First", "Extract"]);
+    expect(r.step.position).toEqual({ x: first.position.x + 320, y: first.position.y });
+    expect(target.edges).toEqual([]);
+    expect(target.untrusted).toBe(true);
+    expect(autoRuns(target)).toBe(false);
+    expect(runOrder(target).length).toBe(2);
+  });
+
+  it("is strict and refuses the other format", () => {
+    const { wf, b } = sample();
+    const file = exportStep(wf, b.id);
+    expect(() => importStep(JSON.stringify({ ...file, extra: 1 }))).toThrow(/Unknown field/);
+    expect(() => importStep(JSON.stringify({ ...file, step: { ...file.step, lastRun: {} } }))).toThrow(/Unknown field/);
+    expect(() => importStep(JSON.stringify({ ...file, untrusted: false }))).toThrow(/Unknown field/);
+    expect(() => importStep(JSON.stringify({ ...file, version: 2 }))).toThrow(/version/);
+    expect(() => importStep(JSON.stringify(exportWorkflow(wf)))).toThrow(/whole workflow/);
+    expect(() => importWorkflow(JSON.stringify(file))).toThrow(/step file/);
+  });
+
+  it("enforces the step limit", () => {
+    const { wf, b } = sample();
+    const imported = importStep(JSON.stringify(exportStep(wf, b.id)));
+    const full = emptyWorkflow();
+    for (let i = 0; i < LIMITS.steps; i++) full.steps.push({ ...imported.step, id: `s_${i}` });
+    expect(() => insertImportedStep(full, imported)).toThrow(/at most/);
+    expect(full.untrusted).toBeUndefined();
   });
 });

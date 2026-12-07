@@ -118,6 +118,40 @@ test("build, run, preview, export and import a workflow", async ({ context, sw }
   await expect(copy.getByRole("button", { name: "Run step" })).toBeEnabled();
 });
 
+test("export one step and import it into another workflow", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { list, canvas } = await newWorkflow(context, extId);
+  await say(canvas, '/tool component_write {"name":"style.css","kind":"css","content":"h1 { color: red; }"}');
+  await expect(canvas.locator(".wf-global")).toContainText("style.css");
+  await canvas.getByRole("button", { name: "+ Step" }).click();
+  await addComponent(canvas, "main", "script", 'return "from the step";');
+
+  const [download] = await Promise.all([canvas.waitForEvent("download"), canvas.getByRole("button", { name: "Export step" }).click()]);
+  expect(download.suggestedFilename()).toBe("step-1.step.json");
+  const file = JSON.parse(await readFile((await download.path())!, "utf8"));
+  expect(file.format).toBe("agent-browser-toolkit/workflow-step");
+  expect(file.globals.map((c: { name: string }) => c.name)).toEqual(["style.css"]);
+
+  // A step file isn't a workflow file.
+  await list.locator('input[type="file"]').setInputFiles((await download.path())!);
+  await expect(list.locator('[role="status"]')).toContainText("step file");
+
+  // Import into a second workflow that already allows its scripts: it locks again.
+  const [other] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New workflow" }).click()]);
+  await other.setViewportSize({ width: 1400, height: 900 });
+  await other.getByRole("button", { name: "+ Step" }).click();
+  await expect(other.locator(".wf-step")).toHaveCount(1);
+  await other.locator(".wf-head input[type=file]").setInputFiles((await download.path())!);
+  await expect(other.locator(".wf-step")).toHaveCount(2);
+  await expect(other.locator(".wf-global")).toContainText("style.css");
+  await tab(other, "Run");
+  await expect(other.locator(".warn")).toContainText("Allow scripts");
+  await expect(other.getByRole("button", { name: "Run step" })).toBeDisabled();
+  await other.getByRole("button", { name: "Allow scripts" }).click();
+  await other.getByRole("button", { name: "Run step" }).click();
+  await expect(other.locator(".wf-run").first()).toContainText("from the step");
+});
+
 test("a step opens its start URL in a new tab and browser tools act on it", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
@@ -509,4 +543,74 @@ test("variables: the model defines them, scripts update them, dynamic ones reset
   await addComponent(canvas, "app.js", "script", 'workflowApi.vars.get("runs").then((v) => (document.getElementById("t").textContent = "runs " + v));');
   await canvas.locator(".wf-step").first().getByRole("button", { name: "App" }).click();
   await expect(canvas.frameLocator(".wf-app-frame").frameLocator("#app").locator("#t")).toHaveText("runs 101");
+});
+
+test("the chat's Context panel shows the system prompt, tools and last request, and flags an outdated prompt", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  const ctx = canvas.locator(".wf-ctx");
+  await canvas.getByRole("button", { name: "Context" }).click();
+  await expect(ctx).toBeVisible();
+  await expect(ctx.locator(".wf-ctx-status")).toContainText("no session yet");
+  // Before any message: what the next message would send.
+  await ctx.locator("summary", { hasText: "System prompt" }).click();
+  await expect(ctx.locator(".pg-prompt").first()).toContainText("You help the user build a workflow");
+  await ctx.locator("summary", { hasText: /^Tools \(\d+\)/ }).click();
+  await expect(ctx.locator(".wf-ctx-tools")).toContainText("workflow_get");
+  await expect(ctx.locator("summary", { hasText: "Last request" })).toHaveText("Last request");
+
+  // After a reply: the session's context and the engine's request.
+  await say(canvas, "hello");
+  await expect(ctx.locator(".wf-ctx-status")).toContainText("session started");
+  await expect(ctx.locator("summary", { hasText: "Last request" })).toContainText("(");
+  await ctx.locator("summary", { hasText: "Last request" }).click();
+  await expect(ctx.locator(".wf-ctx-body").last()).toContainText("hello");
+
+  // The chat adds a step: the session still has the old workflow summary.
+  await say(canvas, '/tool step_create {"title":"Added"}');
+  await expect(canvas.locator(".wf-step")).toHaveCount(1);
+  await expect(ctx.locator(".wf-ctx-status")).toContainText("The workflow changed");
+  await expect(ctx.locator("summary", { hasText: "System prompt" })).toContainText("outdated");
+  await ctx.getByRole("button", { name: "Refresh context" }).click();
+  await expect(ctx.locator(".wf-ctx-status")).toContainText("no session yet");
+  await expect(ctx.locator(".pg-prompt").first()).toContainText("Added");
+
+  // The next message starts a session with the current prompt and keeps the conversation.
+  await say(canvas, "again");
+  await expect(ctx.locator(".wf-ctx-status")).toContainText("4 earlier messages replayed");
+  await expect(ctx.locator("summary", { hasText: "System prompt" })).not.toContainText("outdated");
+});
+
+test("the side panel resizes by dragging its edge and widens to the full window", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  const panel = canvas.locator(".wf-panel");
+  const width = async () => (await panel.boundingBox())!.width;
+  const before = await width();
+
+  // Drag the left edge 300 px to the left.
+  const edge = (await canvas.locator(".wf-resizer").boundingBox())!;
+  await canvas.mouse.move(edge.x + edge.width / 2, edge.y + 200);
+  await canvas.mouse.down();
+  await canvas.mouse.move(edge.x + edge.width / 2 - 150, edge.y + 200);
+  await canvas.mouse.move(edge.x + edge.width / 2 - 300, edge.y + 200);
+  await canvas.mouse.up();
+  const dragged = await width();
+  expect(dragged).toBeGreaterThan(before + 250);
+  await expect(canvas.locator(".wf-canvas")).toBeVisible();
+
+  // Full width hides the canvas; the button brings it back at the dragged width.
+  await canvas.getByRole("button", { name: "Full width" }).click();
+  await expect(canvas.locator(".wf-canvas")).toBeHidden();
+  expect(await width()).toBeGreaterThan(1300);
+  await canvas.getByRole("button", { name: "Show canvas" }).click();
+  await expect(canvas.locator(".wf-canvas")).toBeVisible();
+  expect(Math.abs((await width()) - dragged)).toBeLessThan(2);
+
+  // The width is remembered across reloads; double-clicking the edge resets it.
+  await canvas.reload();
+  await expect(canvas.locator(".wf-canvas")).toBeVisible();
+  expect(Math.abs((await width()) - dragged)).toBeLessThan(2);
+  await canvas.locator(".wf-resizer").dblclick();
+  expect(Math.abs((await width()) - before)).toBeLessThan(2);
 });

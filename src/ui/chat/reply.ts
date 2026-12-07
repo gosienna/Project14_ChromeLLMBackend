@@ -7,7 +7,7 @@ import { h } from "../dom";
 import type { LlmClient } from "../llm-client";
 import { renderMarkdown } from "../markdown";
 import { hydrateImages } from "../remote-image";
-import { replyRaw } from "../playground/raw";
+import { replyRaw, type TraceEntry } from "../playground/raw";
 import type { ChatLog } from "./log";
 import { toolCard, type ToolCard } from "./tool-card";
 
@@ -35,6 +35,8 @@ export interface ReplyOptions {
   onStart?(id: string): void;
   /** Tokens the conversation takes now: after each round and tool result, and while the model writes. */
   onUsage?(used: number): void;
+  /** A generation round's raw request and response (also shown in the reply's Raw view). */
+  onTrace?(t: TraceEntry): void;
 }
 
 export interface ReplyResult {
@@ -201,7 +203,10 @@ export async function streamReply(o: ReplyOptions): Promise<ReplyResult> {
               if (!toolsRunning) setPhase("Waiting for the model");
             });
         },
-        onTrace: (t) => raw.add(t),
+        onTrace: (t) => {
+          raw.add(t);
+          o.onTrace?.(t);
+        },
         onUsage: (n) => o.onUsage?.(n),
       },
       o.backend,

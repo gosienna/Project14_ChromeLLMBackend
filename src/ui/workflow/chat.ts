@@ -9,8 +9,10 @@ import type { ToolCard } from "../chat/tool-card";
 import { showUsage } from "../chat/usage";
 import { h } from "../dom";
 import type { LlmClient } from "../llm-client";
+import type { TraceEntry } from "../playground/raw";
 import { declarations, listTools } from "../tools/registry";
 import { runToolWithValue, type RunOptions } from "../tools/run";
+import { ChatContext, type SentContext } from "./context";
 import { GLOBAL, type Scope } from "./model";
 
 interface ChatState {
@@ -20,6 +22,9 @@ interface ChatState {
   transcript: ChatMessage[];
   /** Tokens the conversation has used, as of the last reply. */
   used?: number;
+  /** What the open session was created with (the Context panel). */
+  sent: SentContext | null;
+  lastTrace: TraceEntry | null;
 }
 
 export interface ChatDeps {
@@ -43,12 +48,26 @@ export class WorkflowChat {
   private composer: Composer;
   private generating: string | null = null;
   private toolsStale = false;
+  private context: ChatContext;
 
   constructor(private deps: ChatDeps) {
+    this.context = new ChatContext(() => {
+      const scope = this.deps.scope();
+      const s = this.state(scope);
+      return {
+        label: this.deps.label(scope),
+        backend: this.deps.backend(scope),
+        sent: s.session ? s.sent : null,
+        lastTrace: s.lastTrace,
+        current: async () => ({ system: this.deps.systemPrompt(scope), tools: declarations(await listTools(), { workflow: true }) }),
+        renew: () => this.drop(s),
+      };
+    });
     this.composer = new Composer({
       placeholder: "Ask the model to build or change this scope…",
       onSubmit: () => void this.submit(),
-      left: [this.heading],
+      above: [this.context.panel],
+      left: [this.heading, this.context.toggle],
       right: [this.usage, h("button", { type: "button", onclick: () => this.reset() }, "New chat")],
     });
     // The page calls show() once the workflow is loaded.
@@ -58,6 +77,7 @@ export class WorkflowChat {
   /** The tool registry changed: sessions get the new tools on their next message. */
   markToolsStale() {
     this.toolsStale = true;
+    this.context.refresh();
   }
 
   private state(scope = this.deps.scope()): ChatState {
@@ -66,7 +86,7 @@ export class WorkflowChat {
       const log = new ChatLog(scope === GLOBAL
         ? "Chat about the whole workflow: plan steps, write global styles, datasets and helper scripts."
         : "Chat about this step: write its script, datasets and app. It can open tabs and use the browser tools.", "wf-log");
-      s = { log, session: null, backend: "", transcript: [] };
+      s = { log, session: null, backend: "", transcript: [], sent: null, lastTrace: null };
       this.chats.set(scope, s);
     }
     return s;
@@ -79,6 +99,7 @@ export class WorkflowChat {
     this.logBox.replaceChildren(s.log.element);
     this.heading.textContent = `${this.deps.label(scope)} · ${this.deps.backend(scope)}`;
     showUsage(this.usage, s.session, s.used);
+    this.context.refresh();
   }
 
   /** Start the selected scope's conversation over. */
@@ -92,12 +113,16 @@ export class WorkflowChat {
 
   /** Sessions are gone (extension restarted). */
   forgetSessions() {
-    for (const s of this.chats.values()) s.session = null;
+    for (const s of this.chats.values()) {
+      s.session = null;
+      s.sent = null;
+    }
   }
 
   private drop(s: ChatState) {
     if (s.session) this.deps.client.send({ kind: "destroy", sessionId: s.session.sessionId }, s.backend);
     s.session = null;
+    s.sent = null;
   }
 
   private async ensureSession(s: ChatState, scope: Scope, onProgress: (f: number) => void): Promise<SessionInfo> {
@@ -107,16 +132,19 @@ export class WorkflowChat {
     this.toolsStale = false;
     s.backend = backend;
     const tools = declarations(await listTools(), { workflow: true });
+    const system = this.deps.systemPrompt(scope);
     s.session = await this.deps.client.request<SessionInfo>(
       {
         kind: "create",
-        options: { initialPrompts: [{ role: "system", content: this.deps.systemPrompt(scope) }, ...s.transcript], ...(tools.length ? { tools } : {}) },
+        options: { initialPrompts: [{ role: "system", content: system }, ...s.transcript], ...(tools.length ? { tools } : {}) },
         monitor: true,
       },
       { onProgress },
       backend,
     ).promise;
+    s.sent = { system, tools, backend, history: s.transcript.length, at: Date.now() };
     s.used = s.session.inputUsage;
+    this.context.refresh();
     if (this.chats.get(this.deps.scope()) === s) showUsage(this.usage, s.session, s.used);
     return s.session;
   }
@@ -143,6 +171,10 @@ export class WorkflowChat {
       input: { role: "user", content: text },
       runTool: (call, card) => this.runTool(call, card, backend),
       onStart: (id) => (this.generating = id),
+      onTrace: (t) => {
+        s.lastTrace = t;
+        this.context.refresh();
+      },
       onUsage: (n) => {
         s.used = n;
         if (this.chats.get(this.deps.scope()) === s) showUsage(this.usage, s.session, n);

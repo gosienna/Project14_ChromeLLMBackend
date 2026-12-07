@@ -12,8 +12,8 @@ import { describeWorkflow, type WorkflowHost } from "../tools/workflow";
 import { Canvas } from "./canvas";
 import { WorkflowChat } from "./chat";
 import { deleteFile } from "./data-files";
-import { downloadWorkflow } from "./files";
-import { addEdge, addStep, allFiles, autoRuns, GLOBAL, removeEdge, removeStep, resolveBackend, scopeLabel, type Scope, type Workflow } from "./model";
+import { downloadStep, downloadWorkflow, readStepFile } from "./files";
+import { addEdge, addStep, allFiles, autoRuns, GLOBAL, insertImportedStep, removeEdge, removeStep, resolveBackend, scopeLabel, type Scope, type Workflow } from "./model";
 import { SidePanel } from "./panel";
 import { Runtime } from "./runtime";
 import { deleteFileBlobs, getFileBlob, getWorkflow, onWorkflowChange, saveWorkflow, TAB_ID } from "./store";
@@ -282,6 +282,13 @@ const panel = new SidePanel(
       commit();
       panel.scopeChanged();
     },
+    exportStep: (stepId) => {
+      try {
+        downloadStep(wf, stepId);
+      } catch (e) {
+        panel.flash((e as Error).message, true);
+      }
+    },
     logs: (stepId) => liveLogs.get(stepId) ?? [],
     running: () => runtime.busy,
     allowScripts: () => {
@@ -298,6 +305,28 @@ const panel = new SidePanel(
   chat,
   tools,
 );
+
+// Import a .step.json into this workflow. Its scripts are unreviewed, so the workflow locks again.
+const stepInput = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: async () => {
+  const file = stepInput.files?.[0];
+  stepInput.value = "";
+  if (!file) return;
+  try {
+    const imported = await readStepFile(file);
+    const r = insertImportedStep(wf, imported);
+    commit();
+    select(r.step.id);
+    const parts = [`Imported step "${r.step.title}".`];
+    if (r.addedGlobals.length) parts.push(`Added globals: ${r.addedGlobals.join(", ")}.`);
+    if (r.skippedGlobals.length) parts.push(`Kept existing globals: ${r.skippedGlobals.join(", ")}.`);
+    if (r.addedVars.length) parts.push(`Added variables: ${r.addedVars.join(", ")}.`);
+    if (r.skippedVars.length) parts.push(`Kept existing variables: ${r.skippedVars.join(", ")}.`);
+    parts.push("Review its scripts, then click Allow scripts on the Run tab.");
+    panel.flash(parts.join(" "));
+  } catch (e) {
+    panel.flash(`${file.name}: ${(e as Error).message}`, true);
+  }
+} }) as HTMLInputElement;
 
 const nameInput = h("input", { class: "wf-name", "aria-label": "Workflow name", onchange: () => {
   wf.name = nameInput.value.trim() || "Untitled workflow";
@@ -338,6 +367,7 @@ async function main() {
     commit();
   });
 
+  const main = h("div", { class: "wf-main" }, canvas.element, panel.element);
   app.append(
     h("header", { class: "wf-head row" },
       modeTabs("workflows"),
@@ -345,11 +375,14 @@ async function main() {
       nameInput,
       saveState,
       h("span", { class: "pg-spacer" }),
+      h("button", { type: "button", title: "Add a step from a .step.json file", onclick: () => stepInput.click() }, "Import step…"),
+      stepInput,
       h("button", { type: "button", onclick: () => downloadWorkflow(wf) }, "Export"),
       h("button", { type: "button", class: "primary", onclick: () => void runAll() }, "Run workflow"),
       h("a", { href: "options.html", class: "small" }, "Settings")),
-    h("div", { class: "wf-main" }, canvas.element, panel.element),
+    main,
   );
+  panel.attach(main);
   commit();
   saveState.textContent = "";
   if (wf.view.x === 0 && wf.view.y === 0 && wf.view.zoom === 1 && wf.steps.length) canvas.fit();

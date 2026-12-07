@@ -59,10 +59,35 @@ export interface PanelApi {
   runAll(): void;
   stop(): void;
   removeStep(id: string): void;
+  /** Download the step as a .step.json file (with the workflow's globals). */
+  exportStep(id: string): void;
   logs(stepId: string): string[];
   running(): boolean;
   allowScripts(): void;
   setAutoRun(on: boolean): void;
+}
+
+const WIDTH_KEY = "workflow.panelWidth";
+const WIDE_KEY = "workflow.panelWide";
+const MIN_PANEL = 320;
+/** Canvas left beside a dragged panel. */
+const MIN_CANVAS = 160;
+
+function readPref(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writePref(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 type Tab = "chat" | "components" | "data" | "run" | "app" | "tools";
@@ -82,6 +107,10 @@ export class SidePanel {
   private tab: Tab = "chat";
   private tabBar = h("div", { class: "tabs wf-tabs", role: "tablist" });
   private title = h("div", { class: "wf-panel-title" });
+  private wideBtn = h("button", { type: "button", class: "small wf-panel-wide-btn", "aria-pressed": "false", onclick: () => this.setWide(!this.wide) }, "Full width");
+  private resizer = h("div", { class: "wf-resizer", role: "separator", "aria-orientation": "vertical", "aria-label": "Resize the side panel", title: "Drag to resize; double-click to reset" });
+  private main: HTMLElement | null = null;
+  private wide = false;
   private body = h("div", { class: "wf-panel-body" });
   private sections: Record<Tab, HTMLElement>;
   /** The component being edited ("" = a new one), or null. */
@@ -111,9 +140,61 @@ export class SidePanel {
       app: h("div", { class: "wf-section wf-app" }),
       tools: h("div", { class: "wf-section" }, tools.element),
     };
-    this.element.append(this.title, this.tabBar, this.note, this.body);
+    this.element.append(this.resizer, h("div", { class: "row wf-panel-head" }, this.title, h("span", { class: "pg-spacer" }), this.wideBtn), this.tabBar, this.note, this.body);
+    this.resizer.addEventListener("pointerdown", (e) => this.startResize(e));
+    this.resizer.addEventListener("dblclick", () => this.setWidth(null));
     window.addEventListener("message", (ev) => this.onAppMessage(ev));
     // The page calls render() once the workflow is loaded.
+  }
+
+  /** Lay out in `main` (the canvas | panel grid): the saved width and full-width mode. */
+  attach(main: HTMLElement) {
+    this.main = main;
+    this.setWidth(readPref(WIDTH_KEY) ? Number(readPref(WIDTH_KEY)) : null);
+    this.setWide(readPref(WIDE_KEY) === "on");
+  }
+
+  /** The panel's width in px, kept within the window; null = the default (about a third). */
+  private setWidth(px: number | null) {
+    if (!this.main) return;
+    if (px === null || !Number.isFinite(px)) {
+      this.main.style.removeProperty("--wf-panel-w");
+      writePref(WIDTH_KEY, null);
+      return;
+    }
+    const w = Math.round(Math.min(Math.max(px, MIN_PANEL), Math.max(MIN_PANEL, this.main.clientWidth - MIN_CANVAS)));
+    this.main.style.setProperty("--wf-panel-w", `${w}px`);
+    writePref(WIDTH_KEY, String(w));
+  }
+
+  /** Full width: the panel covers the canvas. */
+  private setWide(on: boolean) {
+    this.wide = on;
+    this.main?.classList.toggle("wf-wide", on);
+    this.wideBtn.textContent = on ? "Show canvas" : "Full width";
+    this.wideBtn.setAttribute("aria-pressed", String(on));
+    this.wideBtn.title = on ? "Bring back the canvas beside the panel" : "Widen the panel to the whole window";
+    writePref(WIDE_KEY, on ? "on" : null);
+  }
+
+  private startResize(e: PointerEvent) {
+    if (!this.main || e.button !== 0) return;
+    e.preventDefault();
+    // Dragging out of full width starts from the full width.
+    if (this.wide) this.setWide(false);
+    const right = this.main.getBoundingClientRect().right;
+    this.resizer.setPointerCapture(e.pointerId);
+    this.main.classList.add("wf-resizing");
+    const move = (ev: PointerEvent) => this.setWidth(right - ev.clientX);
+    const end = () => {
+      this.resizer.removeEventListener("pointermove", move);
+      this.resizer.removeEventListener("pointerup", end);
+      this.resizer.removeEventListener("pointercancel", end);
+      this.main?.classList.remove("wf-resizing");
+    };
+    this.resizer.addEventListener("pointermove", move);
+    this.resizer.addEventListener("pointerup", end);
+    this.resizer.addEventListener("pointercancel", end);
   }
 
   flash(text: string, error = false) {
@@ -252,7 +333,9 @@ export class SidePanel {
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Entry script (what Run executes)"), entry),
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Start URL (opened in a new tab first)"), url),
       h("label", { class: "small" }, close, " Close the tabs this step opens when it finishes"),
-      h("div", { class: "row" }, del));
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "small", title: "Download this step, with the workflow's global components and variables, as a .step.json file", onclick: () => this.api.exportStep(step.id) }, "Export step"),
+        del));
   }
 
   private edit(name: string | null) {

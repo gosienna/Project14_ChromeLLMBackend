@@ -3,12 +3,16 @@
 // Never keys or settings: backends are named by id only. Files (binary data) are left out; the
 // summary lists them so the recipient knows what to add again. Variables travel as definitions
 // (name, kind, initial value, description), never their current values. Import is strict and always yields an
-// untrusted copy with fresh ids.
+// untrusted copy with fresh ids. A step file (`<title>.step.json`) carries one step plus the
+// workflow's globals; importing it into a workflow locks that workflow again (see insertImportedStep).
 
 import { checkVarValue, COMPONENT_KINDS, LIMITS, newId, runOrder, validateContent, validateName, VARIABLE_KINDS, type Component, type ComponentKind, type FileMeta, type Step, type Variable, type VariableKind, type Workflow } from "./model";
 
 export const FORMAT = "agent-browser-toolkit/workflow";
 export const VERSION = 1;
+/** One step on its own (`<title>.step.json`), with the source workflow's globals it may rely on. */
+export const STEP_FORMAT = "agent-browser-toolkit/workflow-step";
+export const STEP_VERSION = 1;
 
 export interface WorkflowFile {
   format: typeof FORMAT;
@@ -17,6 +21,24 @@ export interface WorkflowFile {
   summary: string;
   requires: { backends: string[]; tools: string[] };
   workflow: PortableWorkflow;
+}
+
+export interface StepFile {
+  format: typeof STEP_FORMAT;
+  version: typeof STEP_VERSION;
+  exportedAt: string;
+  summary: string;
+  requires: { backends: string[]; tools: string[] };
+  step: PortableStep;
+  globals: PortableComponent[];
+  vars?: PortableVar[];
+}
+
+/** A parsed step file: a step with a fresh id (the caller places it) and the globals it carried. */
+export interface ImportedStep {
+  step: Step;
+  globals: Component[];
+  vars: Variable[];
 }
 
 type PortableComponent = Omit<Component, "id" | "updatedAt">;
@@ -82,6 +104,21 @@ export function summarize(wf: Workflow): string {
   return lines.join("\n");
 }
 
+function portableStep({ id, title, instruction, position, backend, entry, startUrl, closeTabsAfter, components, vars }: Step): PortableStep {
+  return {
+    id,
+    title,
+    instruction,
+    position,
+    ...(backend ? { backend } : {}),
+    ...(entry ? { entry } : {}),
+    ...(startUrl ? { startUrl } : {}),
+    ...(closeTabsAfter ? { closeTabsAfter } : {}),
+    components: components.map(portableComponent),
+    ...portableVars(vars),
+  };
+}
+
 export function exportWorkflow(wf: Workflow): WorkflowFile {
   const workflow: PortableWorkflow = {
     name: wf.name,
@@ -91,26 +128,42 @@ export function exportWorkflow(wf: Workflow): WorkflowFile {
     ...(wf.defaultBackend ? { defaultBackend: wf.defaultBackend } : {}),
     globals: wf.globals.map(portableComponent),
     ...portableVars(wf.vars),
-    steps: wf.steps.map(({ id, title, instruction, position, backend, entry, startUrl, closeTabsAfter, components, vars }) => ({
-      id,
-      title,
-      instruction,
-      position,
-      ...(backend ? { backend } : {}),
-      ...(entry ? { entry } : {}),
-      ...(startUrl ? { startUrl } : {}),
-      ...(closeTabsAfter ? { closeTabsAfter } : {}),
-      components: components.map(portableComponent),
-      ...portableVars(vars),
-    })),
+    steps: wf.steps.map(portableStep),
     edges: wf.edges,
   };
   return { format: FORMAT, version: VERSION, exportedAt: new Date().toISOString(), summary: summarize(wf), requires: { backends: backendsUsed(wf), tools: toolsUsed(wf) }, workflow };
 }
 
+/** One step, plus the workflow's global components and variables (the step's scripts may use them). */
+export function exportStep(wf: Workflow, stepId: string): StepFile {
+  const step = wf.steps.find((s) => s.id === stepId);
+  if (!step) throw new Error("No such step");
+  // Summarize as a one-step workflow so tools, backends and globals are listed the same way.
+  const alone: Workflow = { ...wf, name: step.title, description: "", steps: [step], edges: [] };
+  const summary = summarize(alone).replace(
+    "Import this file in Agent Browser ToolKit → Workflows → Import.",
+    `A single step exported from the workflow "${wf.name}". Import it on a workflow canvas with Import step; globals are added only where the name is free.`,
+  );
+  return {
+    format: STEP_FORMAT,
+    version: STEP_VERSION,
+    exportedAt: new Date().toISOString(),
+    summary,
+    requires: { backends: backendsUsed(alone), tools: toolsUsed(alone) },
+    step: portableStep(step),
+    globals: wf.globals.map(portableComponent),
+    ...portableVars(wf.vars),
+  };
+}
+
+const slug = (name: string, fallback: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || fallback;
+
 export function fileName(wf: Workflow): string {
-  const slug = wf.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "workflow";
-  return `${slug}.workflow.json`;
+  return `${slug(wf.name, "workflow")}.workflow.json`;
+}
+
+export function stepFileName(step: Step): string {
+  return `${slug(step.title, "step")}.step.json`;
 }
 
 // ---- Import ---------------------------------------------------------------------
@@ -199,15 +252,60 @@ const backendId = (v: unknown, where: string) => {
   return s;
 };
 
-/** Parse a workflow file. Throws with a readable reason; the result is untrusted with new ids. */
-export function importWorkflow(text: string): Workflow {
+/** One step from a file, with a fresh id. Strict: unknown fields are refused. */
+function parseStep(s: unknown, at: string, index: number): { oldId: string; step: Step } {
+  if (!isObj(s)) throw new Error(`${at} must be an object`);
+  only(s, ["id", "title", "instruction", "position", "backend", "entry", "startUrl", "closeTabsAfter", "components", "vars"], at);
+  const oldId = str(s.id, `${at}.id`, 64)!;
+  const position = isObj(s.position) ? { x: num(s.position.x, `${at}.position.x`), y: num(s.position.y, `${at}.position.y`) } : { x: 360 + index * 320, y: 80 };
+  const comps = components(s.components ?? [], `${at}.components`);
+  const stepVars = variables(s.vars, `${at}.vars`);
+  const entry = str(s.entry, `${at}.entry`, LIMITS.nameLength, true);
+  if (entry !== undefined && !comps.some((c) => c.name === entry)) throw new Error(`${at}: entry "${entry}" is not one of its components`);
+  if (s.closeTabsAfter !== undefined && typeof s.closeTabsAfter !== "boolean") throw new Error(`${at}.closeTabsAfter must be true or false`);
+  const backend = backendId(s.backend, `${at}.backend`);
+  const startUrl = httpUrl(str(s.startUrl, `${at}.startUrl`, 2048, true), `${at}.startUrl`);
+  return {
+    oldId,
+    step: {
+      id: newId("s_"),
+      title: str(s.title, `${at}.title`, LIMITS.titleLength)!,
+      instruction: str(s.instruction ?? "", `${at}.instruction`, LIMITS.instructionLength)!,
+      position,
+      ...(backend ? { backend } : {}),
+      ...(entry ? { entry } : {}),
+      ...(startUrl ? { startUrl } : {}),
+      ...(s.closeTabsAfter ? { closeTabsAfter: true } : {}),
+      components: comps,
+      ...(stepVars.length ? { vars: stepVars } : {}),
+    },
+  };
+}
+
+function parseJson(text: string): unknown {
   if (text.length > LIMITS.workflowBytes * 1.5) throw new Error("The file is larger than 20 MB");
-  let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
     throw new Error("The file is not JSON");
   }
+}
+
+/** Parse a step file. Throws with a readable reason; the step has a new id and its scripts are untrusted. */
+export function importStep(text: string): ImportedStep {
+  const raw = parseJson(text);
+  if (isObj(raw) && raw.format === FORMAT) throw new Error("This is a whole workflow file: import it from the Workflows list");
+  if (!isObj(raw) || raw.format !== STEP_FORMAT) throw new Error("This is not a step file");
+  if (raw.version !== STEP_VERSION) throw new Error(`Step file version ${String(raw.version)} is not supported (expected ${STEP_VERSION})`);
+  only(raw, ["format", "version", "exportedAt", "summary", "requires", "step", "globals", "vars"], "the file");
+  const { step } = parseStep(raw.step, "step", 0);
+  return { step, globals: components(raw.globals ?? [], "globals"), vars: variables(raw.vars, "vars") };
+}
+
+/** Parse a workflow file. Throws with a readable reason; the result is untrusted with new ids. */
+export function importWorkflow(text: string): Workflow {
+  const raw = parseJson(text);
+  if (isObj(raw) && raw.format === STEP_FORMAT) throw new Error("This is a step file: open a workflow and use Import step");
   if (!isObj(raw) || raw.format !== FORMAT) throw new Error("This is not a workflow file");
   if (raw.version !== VERSION) throw new Error(`Workflow file version ${String(raw.version)} is not supported (expected ${VERSION})`);
   only(raw, ["format", "version", "exportedAt", "summary", "requires", "workflow"], "the file");
@@ -223,32 +321,10 @@ export function importWorkflow(text: string): Workflow {
   const ids = new Map<string, string>();
   const steps: Step[] = w.steps.map((s, i) => {
     const at = `steps[${i}]`;
-    if (!isObj(s)) throw new Error(`${at} must be an object`);
-    only(s, ["id", "title", "instruction", "position", "backend", "entry", "startUrl", "closeTabsAfter", "components", "vars"], at);
-    const oldId = str(s.id, `${at}.id`, 64)!;
+    const { oldId, step } = parseStep(s, at, i);
     if (ids.has(oldId)) throw new Error(`${at}: duplicate id`);
-    const id = newId("s_");
-    ids.set(oldId, id);
-    const position = isObj(s.position) ? { x: num(s.position.x, `${at}.position.x`), y: num(s.position.y, `${at}.position.y`) } : { x: 360 + i * 320, y: 80 };
-    const comps = components(s.components ?? [], `${at}.components`);
-    const stepVars = variables(s.vars, `${at}.vars`);
-    const entry = str(s.entry, `${at}.entry`, LIMITS.nameLength, true);
-    if (entry !== undefined && !comps.some((c) => c.name === entry)) throw new Error(`${at}: entry "${entry}" is not one of its components`);
-    if (s.closeTabsAfter !== undefined && typeof s.closeTabsAfter !== "boolean") throw new Error(`${at}.closeTabsAfter must be true or false`);
-    const backend = backendId(s.backend, `${at}.backend`);
-    const startUrl = httpUrl(str(s.startUrl, `${at}.startUrl`, 2048, true), `${at}.startUrl`);
-    return {
-      id,
-      title: str(s.title, `${at}.title`, LIMITS.titleLength)!,
-      instruction: str(s.instruction ?? "", `${at}.instruction`, LIMITS.instructionLength)!,
-      position,
-      ...(backend ? { backend } : {}),
-      ...(entry ? { entry } : {}),
-      ...(startUrl ? { startUrl } : {}),
-      ...(s.closeTabsAfter ? { closeTabsAfter: true } : {}),
-      components: comps,
-      ...(stepVars.length ? { vars: stepVars } : {}),
-    };
+    ids.set(oldId, step.id);
+    return step;
   });
 
   if (!Array.isArray(w.edges)) throw new Error("workflow.edges must be a list");
