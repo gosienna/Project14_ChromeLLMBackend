@@ -1,7 +1,9 @@
 // Compose a workflow app: the index.html visible from a scope, with the CSS and scripts it
 // references by component name inlined (private first, then global), unreferenced global CSS
-// added, and a `workflowApi` shim that reaches the canvas page through the app sandbox.
+// added, the workflow's active module-bank libraries (three.js, PDF.js…) preloaded as globals,
+// and a `workflowApi` shim that reaches the canvas page through the app sandbox.
 
+import type { BankModule } from "../../shared/modules";
 import { GLOBAL, resolveComponent, visibleComponents, type Scope, type Workflow } from "./model";
 
 export interface ComposedApp {
@@ -75,7 +77,8 @@ export function appEntry(wf: Workflow, scope: Scope): string | undefined {
   return visibleComponents(wf, scope).find((v) => v.component.kind === "html")?.component.name;
 }
 
-export function composeApp(wf: Workflow, scope: Scope): ComposedApp | null {
+/** `modules`: the active modules with their code, inlined in <head> before any app script. */
+export function composeApp(wf: Workflow, scope: Scope, modules: BankModule[] = []): ComposedApp | null {
   const entry = appEntry(wf, scope);
   if (!entry) return null;
   const missing: string[] = [];
@@ -107,7 +110,8 @@ export function composeApp(wf: Workflow, scope: Scope): ComposedApp | null {
 
   // Global styles apply to every app unless the page already pulled them in.
   const globalCss = wf.globals.filter((c) => c.kind === "css" && !used.has(c.id) && resolveComponent(wf, scope, c.name)?.scope === GLOBAL);
-  const head = `<script>${SHIM}</script>${globalCss.map((c) => `<style data-component="${c.name}">\n${escapeStyle(c.content)}\n</style>`).join("")}`;
+  const libs = modules.flatMap((m) => m.files.map((f) => `<script data-module="${m.name}" data-file="${f.name.replace(/[^\w.-]/g, "_")}">\n${escapeScript(f.code)}\n</script>`)).join("");
+  const head = `<script>${SHIM}</script>${libs}${globalCss.map((c) => `<style data-component="${c.name}">\n${escapeStyle(c.content)}\n</style>`).join("")}`;
   if (/<head\b[^>]*>/i.test(html)) html = html.replace(/<head\b[^>]*>/i, (m) => m + head);
   else if (/<html\b[^>]*>/i.test(html)) html = html.replace(/<html\b[^>]*>/i, (m) => `${m}<head>${head}</head>`);
   else html = `<!doctype html><html><head><meta charset="utf-8">${head}</head><body>${html}</body></html>`;
@@ -116,3 +120,7 @@ export function composeApp(wf: Workflow, scope: Scope): ComposedApp | null {
 
 /** True when any app is visible from `scope`. */
 export const hasApp = (wf: Workflow, scope: Scope) => !!appEntry(wf, scope);
+
+/** The URL of `scope`'s app in its own tab (ui/app.html). */
+export const appTabUrl = (wfId: string, scope: Scope) =>
+  chrome.runtime.getURL(`ui/app.html?id=${encodeURIComponent(wfId)}&scope=${encodeURIComponent(scope)}`);

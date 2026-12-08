@@ -34,6 +34,10 @@ import {
   type Workflow,
 } from "../workflow/model";
 import type { BuiltinTool, ToolContext } from "./builtin";
+import { getModule, listModules, updateModule } from "../../shared/module-store";
+import { moduleRef, moduleToolDecls, moduleSize, validateTool, type BankModule } from "../../shared/modules";
+import { addModuleFromUrls } from "../module-bank";
+import { activeModules, setModuleActive } from "../workflow/model";
 
 type Args = Record<string, unknown>;
 
@@ -48,12 +52,16 @@ export interface WorkflowHost {
   openTab(stepId: string, url: string): Promise<{ tabId: number; url: string }>;
   /** Render the app visible from `scope`; resolves "ok" or a description of what failed. */
   previewApp(scope: Scope): Promise<string>;
+  /** Open the app visible from `scope` in its own browser tab. */
+  openAppTab?(scope: Scope): Promise<{ tabId: number; url: string }>;
   /** Backend ids the user has configured. */
   backends(): Promise<string[]>;
   /** A file's bytes (only file_info's image size reads them; the model never gets bytes). */
   fileBlob(fileId: string): Promise<Blob | undefined>;
   /** Delete a visible file (metadata and bytes) and commit. */
   deleteFile(scope: Scope, name: string): Promise<void>;
+  /** The workflow's active modules changed: chat sessions pick up their tools. */
+  modulesChanged?(): void;
 }
 
 function host(ctx: ToolContext): WorkflowHost {
@@ -385,6 +393,19 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     },
   },
   {
+    name: "app_open_tab",
+    group: "workflow",
+    confirm: false,
+    defaultEnabled: true,
+    description: "Open the app visible from a scope full-window in its own browser tab (it keeps using this workflow's data, variables, files and the LLM). Use it when the user wants to use the app outside the canvas.",
+    inputSchema: obj({ scope: SCOPE }),
+    run: async (args, ctx) => {
+      const h = host(ctx);
+      if (!h.openAppTab) throw new Error("Apps can't be opened in a tab here");
+      return h.openAppTab(scopeOf(h, args.scope));
+    },
+  },
+  {
     name: "var_define",
     group: "workflow",
     confirm: false,
@@ -508,4 +529,133 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
       return { ok: true, name, scope: scopeLabel(h.get(), found.scope) };
     },
   },
+  ...moduleTools(),
 ];
+
+// ---- Module bank ------------------------------------------------------------------
+
+const moduleBrief = (m: BankModule, active: string[]) => ({
+  name: m.name,
+  version: m.version || null,
+  active: active.includes(m.name),
+  global: m.global ?? null,
+  description: m.description,
+  usage: m.usage,
+  kb: Math.round(moduleSize(m) / 1000),
+  tools: moduleToolDecls(m, { code: true }).map((t) => t.name),
+  codeTool: !!m.codeTool,
+});
+
+function moduleTools(): BuiltinTool[] {
+  return [
+    {
+      name: "module_list",
+      group: "workflow",
+      confirm: false,
+      defaultEnabled: true,
+      description:
+        "The module bank: JavaScript libraries (three.js, PDF.js, Chart.js…) stored in the extension, and which ones this workflow has active. An active module's global (THREE, pdfjsLib…) is preloaded in the workflow's apps, step scripts load it with `await api.module(name)`, and its tools are offered to you and to api.tool().",
+      inputSchema: obj({}),
+      run: async (_args, ctx) => {
+        const active = activeModules(host(ctx).get());
+        const bank = await listModules();
+        return { modules: bank.map((m) => moduleBrief(m, active)), missing: active.filter((n) => !bank.some((m) => m.name === n)) };
+      },
+    },
+    {
+      name: "module_activate",
+      group: "workflow",
+      confirm: false,
+      defaultEnabled: true,
+      description: "Use a module from the bank in this workflow: its global is preloaded in apps, step scripts get api.module(name), and its tools become available (from your next message).",
+      inputSchema: obj({ name: { type: "string" } }, ["name"]),
+      run: async (args, ctx) => {
+        const h = host(ctx);
+        const m = await getModule(String(args.name ?? ""));
+        if (!m) throw new Error(`No module "${args.name}" in the bank; module_list shows what's there, module_add downloads one`);
+        setModuleActive(h.get(), moduleRef(m), true);
+        h.commit();
+        h.modulesChanged?.();
+        return { ok: true, ...moduleBrief(m, activeModules(h.get())) };
+      },
+    },
+    {
+      name: "module_deactivate",
+      group: "workflow",
+      confirm: false,
+      defaultEnabled: true,
+      description: "Stop using a module in this workflow (it stays in the bank).",
+      inputSchema: obj({ name: { type: "string" } }, ["name"]),
+      run: async (args, ctx) => {
+        const h = host(ctx);
+        const name = String(args.name ?? "");
+        if (!activeModules(h.get()).includes(name)) throw new Error(`Module "${name}" is not active here`);
+        setModuleActive(h.get(), { name }, false);
+        h.commit();
+        h.modulesChanged?.();
+        return { ok: true, active: activeModules(h.get()) };
+      },
+    },
+    {
+      name: "module_add",
+      group: "workflow",
+      confirm: true,
+      defaultEnabled: true,
+      description:
+        "Download a JavaScript library into the module bank from https URLs (a CDN such as cdn.jsdelivr.net or unpkg.com), then activate it here. Classic/UMD builds only (e.g. …/dist/chart.umd.js, …/build/three.min.js); ES modules are refused. Give the global it defines. The user is asked first.",
+      inputSchema: obj(
+        {
+          name: { type: "string", description: "Short name: letters, digits, _ or - (e.g. lodash)" },
+          urls: { type: "array", items: { type: "string" }, description: "Script URLs, in load order" },
+          global: { type: "string", description: "The global the script defines (e.g. _ for lodash, THREE)" },
+          version: { type: "string" },
+          description: { type: "string" },
+          usage: { type: "string", description: "Short notes on how to use it" },
+        },
+        ["name", "urls"],
+      ),
+      run: async (args, ctx) => {
+        const h = host(ctx);
+        const urls = Array.isArray(args.urls) ? args.urls.map(String) : [];
+        const m = await addModuleFromUrls({ name: String(args.name ?? ""), version: str(args.version), description: str(args.description), usage: str(args.usage), global: str(args.global) }, urls);
+        setModuleActive(h.get(), moduleRef(m), true);
+        h.commit();
+        h.modulesChanged?.();
+        return { ok: true, ...moduleBrief(m, activeModules(h.get())) };
+      },
+    },
+    {
+      name: "module_tool_write",
+      group: "workflow",
+      confirm: true,
+      defaultEnabled: true,
+      description:
+        "Add or replace a task tool on a bank module (or delete one with delete: true). `code` is an async function body that gets `args`, `lib` (the module's global), fromBase64(s) and toBase64(bytes), and returns JSON or a canvas/Blob (sent back as a data: URL). The tool runs in a sandbox. The user is asked first; web sites get it only if the user enables the module for them.",
+      inputSchema: obj(
+        {
+          module: { type: "string" },
+          name: { type: "string", description: "Tool name: letters, digits, _ or -" },
+          description: { type: "string" },
+          parameters: { type: "object", description: "JSON Schema of the arguments" },
+          code: { type: "string" },
+          delete: { type: "boolean" },
+        },
+        ["module", "name"],
+      ),
+      run: async (args, ctx) => {
+        const h = host(ctx);
+        const name = String(args.name ?? "");
+        const m = await updateModule(String(args.module ?? ""), (m) => {
+          const rest = m.tools.filter((t) => t.name !== name);
+          if (args.delete === true) return { ...m, tools: rest };
+          const tool = { name, description: str(args.description) ?? "", parameters: (args.parameters && typeof args.parameters === "object" ? args.parameters : { type: "object", properties: {} }) as Record<string, unknown>, code: str(args.code) ?? "" };
+          const err = validateTool(tool);
+          if (err) throw new Error(err);
+          return { ...m, tools: [...rest, tool] };
+        });
+        h.modulesChanged?.();
+        return { ok: true, module: m.name, tools: m.tools.map((t) => t.name) };
+      },
+    },
+  ];
+}

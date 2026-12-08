@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-test/
+dist-live/
 release/
 test-results/
 playwright-report/

@@ -3,6 +3,7 @@
 //
 //   node scripts/build.mjs           -> dist/
 //   node scripts/build.mjs --test    -> dist-test/ (localhost host permissions + test hooks)
+//   node scripts/build.mjs --live    -> dist-live/ (as --test, with real timeouts and api.anthropic.com, for e2e/live.spec.ts)
 //   node scripts/build.mjs --watch
 
 import * as esbuild from "esbuild";
@@ -11,14 +12,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const test = process.argv.includes("--test");
+const live = process.argv.includes("--live");
+const test = live || process.argv.includes("--test");
 const watch = process.argv.includes("--watch");
-const out = join(root, test ? "dist-test" : "dist");
+const out = join(root, live ? "dist-live" : test ? "dist-test" : "dist");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const manifest = JSON.parse(readFileSync(join(root, "src/manifest.json"), "utf8"));
 
 const define = {
   __TEST__: String(test),
+  __LIVE__: String(live),
   __VERSION__: JSON.stringify(manifest.version),
 };
 
@@ -64,6 +67,7 @@ const esm = {
     "ui/playground": "src/ui/playground.ts",
     "ui/workflows": "src/ui/workflows.ts",
     "ui/workflow": "src/ui/workflow/page.ts",
+    "ui/app": "src/ui/app-tab.ts",
   },
   outdir: out,
   format: "esm",
@@ -79,12 +83,12 @@ function copyStatic() {
   m.version = manifest.version;
   if (test) {
     m.name += " (test)";
-    m.host_permissions = ["http://localhost/*", "http://127.0.0.1/*"];
+    m.host_permissions = ["http://localhost/*", "http://127.0.0.1/*", ...(live ? ["https://api.anthropic.com/*"] : [])];
   }
   writeFileSync(join(out, "manifest.json"), JSON.stringify(m, null, 2));
   cpSync(join(root, "src/icons"), join(out, "icons"), { recursive: true });
   cpSync(join(root, "src/offscreen/host.html"), join(out, "offscreen/host.html"));
-  for (const page of ["options", "popup", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
+  for (const page of ["options", "popup", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox", "app"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
   cpSync(join(root, "docs/privacy.html"), join(out, "ui/privacy.html"));
   cpSync(join(root, "src/ui/style.css"), join(out, "ui/style.css"));
   // KaTeX for math in playground replies: its stylesheet (unminified) and the woff2 fonts it uses first.

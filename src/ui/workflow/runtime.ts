@@ -8,6 +8,7 @@ import { send as uiSend } from "../dom";
 import type { LlmClient } from "../llm-client";
 import type { ToolRecord } from "../tools/registry";
 import { runTool, Sandbox } from "../tools/run";
+import { activeModuleLib, ModuleToolRunner } from "./modules";
 import { blobToDataUrl, bytesToBase64, deleteFile, describeFile, readFile, saveFile, sniffImageMime, toBlob } from "./data-files";
 import { GLOBAL, predecessors, resolveBackend, resetVars, resolveComponent, resolveVar, runOrder, setVar, defineVar, deleteVar, visibleFiles, visibleVars, previewValue, VARIABLE_KINDS, type VariableKind, writeComponent, type RunRecord, type Scope, type Step, type Workflow } from "./model";
 
@@ -23,6 +24,7 @@ export const STEP_METHODS = [
   "vars.get", "vars.set", "vars.define", "vars.list", "vars.delete",
   "files.list", "files.get", "files.dataUrl", "files.save", "files.delete",
   "tabs.open", "tabs.list", "tabs.close", "tabs.use", "tabs.current",
+  "modules.code",
 ];
 
 export interface RuntimeHost {
@@ -163,6 +165,8 @@ function forRecord(input: unknown): unknown {
 export class Runtime {
   readonly ctx = new RunContext();
   private sandbox = new Sandbox();
+  /** Tools of the workflow's active modules (step scripts' api.tool and the canvas chat). */
+  readonly moduleTools = new ModuleToolRunner();
   private requests = new Set<string>();
   private running: string | null = null;
   private stopped = false;
@@ -301,10 +305,16 @@ export class Runtime {
         case "files.delete":
           await deleteFile(wf(), scope, String(a[0] ?? ""), () => this.host.commit());
           return { ok: true };
+        case "modules.code":
+          if (opts.app) throw new Error("Apps get their modules preloaded");
+          return activeModuleLib(wf(), String(a[0] ?? ""));
         case "tool": {
           const name = String(a[0] ?? "");
           const args = (a[1] && typeof a[1] === "object" ? a[1] : {}) as Args;
           log(`tool ${name}`);
+          // Tools of the workflow's active modules run here, in their own sandbox.
+          const moduleResult = await this.moduleTools.run(wf(), name, args);
+          if (moduleResult) return moduleResult.value;
           return runTool(name, args, {
             confirm: (rec, args) => this.host.confirmTool(rec, args, opts.stepId ?? ""),
             webSearch: (args) => uiSend({ type: "tool:web_search", args }),
@@ -448,5 +458,6 @@ export class Runtime {
     for (const id of this.requests) this.host.client.abort(id);
     this.requests.clear();
     this.sandbox.reset("Stopped");
+    this.moduleTools.reset();
   }
 }

@@ -253,6 +253,71 @@ test("the chat keeps answering after tool calls, a tools change and scope switch
   await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("four");
 });
 
+test("each new chat asks whether to auto-run scripts; secondary buttons fold behind More", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  const chat = canvas.locator(".wf-chat");
+  const ask = chat.locator(".pg-ask");
+  await expect(ask).toContainText("Run scripts without asking");
+  await expect(chat.getByRole("button", { name: "New chat" })).toBeVisible();
+  await expect(chat.getByRole("button", { name: "Diagnostics" })).toBeHidden();
+  await chat.getByRole("button", { name: "More" }).click();
+  await expect(chat.getByRole("button", { name: "Diagnostics" })).toBeVisible();
+  await expect(chat.getByRole("button", { name: "Add image" })).toBeVisible();
+
+  await ask.getByRole("button", { name: "Run without asking" }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(chat).toContainText("Auto-run is on");
+  await tab(canvas, "Run");
+  await expect(canvas.getByLabel(/Auto-run/)).toBeChecked();
+
+  // A new chat asks again, showing the current choice; sending a message dismisses it.
+  await tab(canvas, "Chat");
+  await chat.getByRole("button", { name: "New chat" }).click();
+  await expect(ask).toContainText("Now: auto-run on");
+  await say(canvas, "hi");
+  await expect(ask).toHaveCount(0);
+});
+
+test("auto-run lets the chat's script tools run without asking", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  const chat = canvas.locator(".wf-chat");
+  // A custom code tool: "Ask first" by default.
+  await tab(canvas, "Tools");
+  await canvas.getByRole("button", { name: "Add tool" }).click();
+  await canvas.getByLabel("Tool name").fill("add");
+  await canvas.getByLabel("Description").fill("Add a and b");
+  await canvas.getByLabel("Code").fill("return { sum: args.a + args.b };");
+  await canvas.getByRole("button", { name: "Create" }).click();
+  await tab(canvas, "Chat");
+  const message = canvas.getByLabel("Message", { exact: true });
+  // Off: the call waits for the user.
+  await message.fill('/tool add {"a":1,"b":1}');
+  await message.press("Enter");
+  await expect(chat.getByText("Run add?")).toBeVisible();
+  await chat.getByRole("button", { name: "Deny" }).click();
+  await expect(chat.getByRole("button", { name: "Send" })).toBeVisible();
+  // On (from the new chat's question): it runs without a prompt.
+  await chat.getByRole("button", { name: "New chat" }).click();
+  await chat.locator(".pg-ask").getByRole("button", { name: "Run without asking" }).click();
+  await say(canvas, '/tool add {"a":2,"b":3}');
+  await expect(chat.locator(".wf-log .pg-assistant > .pg-text").last()).toHaveText('Tool add said: {"sum":5}');
+  await expect(chat.getByText("Run add?")).toHaveCount(0);
+});
+
+test("the canvas chat sends images like the playground", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  await canvas.locator('.wf-chat input[type="file"]').setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(canvas.locator(".wf-chat .pg-thumb img")).toHaveCount(1);
+  await say(canvas, "what is this");
+  await expect(canvas.locator(".wf-log .pg-assistant .pg-text").last()).toHaveText("Echo #1: what is this [image/png]");
+  await expect(canvas.locator(".wf-log .pg-user img")).toHaveCount(1);
+  await expect(canvas.locator(".wf-chat .pg-thumb")).toHaveCount(0);
+});
+
 test("the canvas chat streams reasoning and tool calls like the playground", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
@@ -262,7 +327,7 @@ test("the canvas chat streams reasoning and tool calls like the playground", asy
   await expect(reply.locator(".pg-thinking summary")).toHaveText("Thought");
   await expect(reply.locator(".pg-thinking .pg-text")).toHaveText("Thinking about: /think it over");
   await expect(reply.getByRole("button", { name: "Raw" })).toBeVisible();
-  await expect(canvas.locator(".wf-chat")).toContainText(/Context \d+ \/ \d+ tokens/);
+  await expect(canvas.locator(".wf-chat")).toContainText(/Context [\d,]+ \/ [\d,]+ used/);
 
   // The call's arguments stream into a draft card, which then becomes the call's card.
   await canvas.evaluate(() => {
@@ -317,6 +382,31 @@ test("the chat answers after Chrome stops the idle service worker", async ({ con
   await message.fill("two");
   await message.press("Enter");
   await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("two", { timeout: 15_000 });
+});
+
+test("the chat recovers from a dead port that never reported a disconnect", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  await say(canvas, "one");
+  await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("one");
+  // What a stopped worker can leave: the page's port stays open, and nothing sent on it arrives.
+  await sw.evaluate(() => (globalThis as any).__test.deafenUiPorts());
+  await canvas.waitForTimeout(2000);
+  await say(canvas, "two");
+  await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("two", { timeout: 15_000 });
+  await expect(canvas.locator(".wf-log .warn")).toHaveCount(0);
+});
+
+test("the chat starts its session again when the host no longer has it", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  await say(canvas, "one");
+  await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("one");
+  // The host drops every session of the extension's pages, as an eviction or a host restart would.
+  await sw.evaluate((origin) => (globalThis as any).__test.admin({ op: "revokeOrigin", origin }), `chrome-extension://${extId}`);
+  await say(canvas, "two");
+  await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("two");
+  await expect(canvas.locator(".wf-log .warn")).toHaveCount(0);
 });
 
 test("step_run from the step's chat reports the error with the script line", async ({ context, sw }) => {
@@ -549,6 +639,7 @@ test("the chat's Context panel shows the system prompt, tools and last request, 
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
   const ctx = canvas.locator(".wf-ctx");
+  await canvas.locator(".wf-chat").getByRole("button", { name: "More" }).click();
   await canvas.getByRole("button", { name: "Context" }).click();
   await expect(ctx).toBeVisible();
   await expect(ctx.locator(".wf-ctx-status")).toContainText("no session yet");
@@ -613,4 +704,28 @@ test("the side panel resizes by dragging its edge and widens to the full window"
   expect(Math.abs((await width()) - dragged)).toBeLessThan(2);
   await canvas.locator(".wf-resizer").dblclick();
   expect(Math.abs((await width()) - before)).toBeLessThan(2);
+});
+
+test("an app opens in its own tab, per step, and keeps using the workflow's data and the LLM", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  // A global app, and a step with its own app.
+  await say(canvas, '/tool component_write {"scope":"global","name":"index.html","kind":"html","content":"<h1>Global app</h1>"}');
+  await say(canvas, '/tool step_create {"title":"Viewer"}');
+  await say(canvas, '/tool component_write {"scope":"1","name":"index.html","kind":"html","content":"<h1 id=t>…</h1><script src=\\"app.js\\"></script>"}');
+  await say(canvas, '/tool component_write {"scope":"1","name":"app.js","kind":"script","content":"(async () => { const r = await workflowApi.llm(\\"tab\\"); await workflowApi.data.set(\\"fromTab\\", { r }); document.getElementById(\\"t\\").textContent = r; })();"}');
+
+  // The step's app, from the App tab's button.
+  await canvas.locator(".wf-step").first().getByRole("button", { name: "App" }).click();
+  const [appTab] = await Promise.all([context.waitForEvent("page"), canvas.getByRole("button", { name: "Open in new tab" }).click()]);
+  await expect(appTab).toHaveURL(/ui\/app\.html\?id=.+&scope=s_/);
+  await expect(appTab.frameLocator(".app-tab-frame").frameLocator("#app").locator("h1")).toHaveText(/^Echo #\d+: tab$/);
+  await expect(appTab.locator(".app-tab-head")).toContainText("Viewer");
+  // What the app saved reaches the canvas.
+  await expect(canvas.locator(".wf-step").first()).toContainText("fromTab");
+
+  // The global app, opened by the model.
+  await tab(canvas, "Chat");
+  const [global] = await Promise.all([context.waitForEvent("page"), say(canvas, '/tool app_open_tab {"scope":"global"}')]);
+  await expect(global.frameLocator(".app-tab-frame").frameLocator("#app").locator("h1")).toHaveText("Global app");
 });

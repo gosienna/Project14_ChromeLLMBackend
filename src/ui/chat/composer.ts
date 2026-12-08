@@ -12,6 +12,8 @@ export interface ComposerOptions {
   left?: Node[];
   /** Right of the button row, before Send. */
   right?: Node[];
+  /** Secondary controls, folded behind a More button (before `right`) in a row under the buttons. */
+  more?: Node[];
 }
 
 export class Composer {
@@ -22,13 +24,22 @@ export class Composer {
 
   constructor(o: ComposerOptions) {
     this.input.placeholder = o.placeholder;
+    const moreRow = h("div", { class: "row pg-more", hidden: true }, ...(o.more ?? []));
+    const moreBtn = o.more?.length
+      ? h("button", { type: "button", "aria-expanded": "false", title: "More options", onclick: () => {
+        moreRow.hidden = !moreRow.hidden;
+        moreBtn!.setAttribute("aria-expanded", String(!moreRow.hidden));
+        moreBtn!.textContent = moreRow.hidden ? "More" : "Less";
+      } }, "More")
+      : null;
     this.element = h("form", { class: "pg-composer", onsubmit: (e: Event) => {
       e.preventDefault();
       o.onSubmit();
     } },
       ...(o.above ?? []),
       this.input,
-      h("div", { class: "row" }, ...(o.left ?? []), h("span", { class: "pg-spacer" }), ...(o.right ?? []), this.sendBtn));
+      h("div", { class: "row" }, ...(o.left ?? []), h("span", { class: "pg-spacer" }), ...(moreBtn ? [moreBtn] : []), ...(o.right ?? []), this.sendBtn),
+      ...(moreBtn ? [moreRow] : []));
     this.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();

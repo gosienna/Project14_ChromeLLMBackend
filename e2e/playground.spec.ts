@@ -109,6 +109,7 @@ test("the transcript keeps the newest reply in view, also with panels open", asy
     await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
   }
   await expect.poll(atEnd).toBe(true);
+  await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("button", { name: "Show raw" }).click();
   await page.locator(".pg-tools-box > summary").click();
   await expect.poll(atEnd).toBe(true);

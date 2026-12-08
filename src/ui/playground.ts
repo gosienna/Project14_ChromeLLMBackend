@@ -3,17 +3,8 @@
 // response (playground/raw.ts). Talks to the router over its own port; the router skips site
 // consent here since this is extension UI, but keys still never reach this page.
 
-import {
-  IMAGE_MIME_TYPES,
-  MAX_IMAGE_BASE64,
-  MAX_IMAGES_PER_MESSAGE,
-  type Availability,
-  type ChatMessage,
-  type ImageInput,
-  type ImageMime,
-  type SessionInfo,
-  type ToolDecl,
-} from "../shared/protocol";
+import { type Availability, type ChatMessage, type SessionInfo, type ToolDecl } from "../shared/protocol";
+import { Attachments, imageInputs, imageStrip } from "./chat/attachments";
 import { Composer } from "./chat/composer";
 import { ChatLog } from "./chat/log";
 import { showAnswer as renderAnswer, streamReply, type ToolCallEvent } from "./chat/reply";
@@ -43,17 +34,10 @@ const abort = (target: string) => client.abort(target);
 
 // ---- State --------------------------------------------------------------------
 
-interface Attachment extends ImageInput {
-  url: string;
-  name: string;
-}
-
 const BACKEND_KEY = "playground.backend";
 const MARKDOWN_KEY = "playground.markdown";
 let backendId = "local";
 let session: SessionInfo | null = null;
-let acceptsImages = false;
-let attachments: Attachment[] = [];
 /** True from submit until the reply finishes; `generating` is the prompt request once sent. */
 let busy = false;
 let generating: string | null = null;
@@ -91,12 +75,7 @@ const showAnswer = (el: HTMLElement, text: string) => renderAnswer(el, text, ren
 
 const tempInput = h("input", { type: "number", min: 0, max: 2, step: 0.1, placeholder: "default", "aria-label": "Temperature", onchange: () => newChat() });
 const chatLog = new ChatLog("Send a message to start a conversation. Attach, paste or drop images to include them.");
-const tray = h("div", { class: "pg-tray" });
-const fileInput = h("input", { type: "file", accept: IMAGE_MIME_TYPES.join(","), multiple: true, hidden: true, onchange: () => {
-  void addFiles([...(fileInput.files ?? [])]);
-  fileInput.value = "";
-} });
-const attachBtn = h("button", { type: "button", onclick: () => fileInput.click() }, "Add image");
+const attachments = new Attachments((message) => flash(message));
 const usage = h("span", { class: "small muted" });
 const toolsPanel = new ToolsPanel();
 const toolsBox = h("details", { class: "pg-tools-box" }, h("summary", {}, "Tools"), toolsPanel.element);
@@ -105,9 +84,10 @@ const note = h("span", { class: "small pg-note", role: "status" });
 const composer = new Composer({
   placeholder: "Message",
   onSubmit: () => void submit(),
-  above: [pendingRaw.panel, tray],
-  left: [attachBtn, fileInput, pendingRaw.toggle, note],
-  right: [usage],
+  above: [pendingRaw.panel, attachments.tray],
+  left: [usage, note],
+  right: [h("button", { type: "button", onclick: () => newChat() }, "New chat")],
+  more: [...attachments.controls, pendingRaw.toggle],
 });
 const input = composer.input;
 
@@ -137,15 +117,13 @@ async function describeBackend() {
       request<{ name: string; backend: string; images: boolean }>({ kind: "info" }).promise,
       request<Availability>({ kind: "availability" }).promise,
     ]);
-    acceptsImages = info.images;
+    attachments.setAccepts(info.images);
     const note = avail === "downloadable" ? " · downloads on first message" : avail === "downloading" ? " · downloading" : avail === "unavailable" ? " · unavailable on this device" : "";
     status.textContent = `${info.name} on ${info.backend}${note}`;
   } catch (e) {
-    acceptsImages = false;
+    attachments.setAccepts(false);
     status.textContent = (e as Error).message;
   }
-  attachBtn.title = acceptsImages ? "" : "This backend reads text only. Pick a cloud provider or Chrome's built-in model for images.";
-  renderTray();
 }
 
 async function switchBackend(id: string) {
@@ -238,13 +216,9 @@ async function submit() {
   }
   const edited = pendingRaw.override;
   const text = edited ? edited.messages.at(-1)!.content : input.value.trim();
-  const images = edited ? [] : attachments;
-  if (!text && !images.length) return;
+  if (!text && !(edited ? 0 : attachments.count)) return;
+  const images = edited ? [] : attachments.take();
   input.value = "";
-  if (!edited) {
-    attachments = [];
-    renderTray();
-  }
 
   if (edited) {
     // The edited request replaces the conversation: a fresh session from its messages and tools.
@@ -271,7 +245,7 @@ async function submit() {
 
   urls.push(...images.map((i) => i.url));
   chatLog.bubble("user",
-    ...(images.length ? [h("div", { class: "pg-images" }, ...images.map((i) => h("img", { src: i.url, alt: i.name })))] : []),
+    ...(images.length ? [imageStrip(images)] : []),
     ...(text ? [h("div", { class: "pg-text" }, text)] : []));
 
   setBusy(true);
@@ -280,7 +254,8 @@ async function submit() {
     backend: backendId,
     log: chatLog,
     session: (onProgress) => ensureSession(onProgress, edited ?? undefined),
-    input: { role: "user", content: text, ...(images.length ? { images: images.map(({ mimeType, data }) => ({ mimeType, data })) } : {}) },
+    resetSession: () => (session = null),
+    input: { role: "user", content: text, ...(images.length ? { images: imageInputs(images) } : {}) },
     runTool,
     markdown: () => renderMd,
     onStart: (id) => (generating = id),
@@ -301,69 +276,6 @@ function setBusy(on: boolean) {
   for (const el of [backendSel, systemInput, tempInput]) el.disabled = on;
 }
 
-// ---- Images -------------------------------------------------------------------
-
-/** Long edge cap; larger images are downscaled before upload (providers resize them anyway). */
-const MAX_EDGE = 1568;
-
-const isMime = (t: string): t is ImageMime => (IMAGE_MIME_TYPES as readonly string[]).includes(t);
-
-function toBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).slice(String(r.result).indexOf(",") + 1));
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(blob);
-  });
-}
-
-async function readImage(file: File): Promise<Attachment> {
-  let blob: Blob = file;
-  const bitmap = await createImageBitmap(file).catch(() => {
-    throw new Error(`${file.name} is not an image this browser can read`);
-  });
-  const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
-  if (scale < 1 || !isMime(file.type)) {
-    const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
-    canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    blob = await canvas.convertToBlob({ type: file.type === "image/png" ? "image/png" : "image/jpeg", quality: 0.9 });
-    if (blob.size * 1.37 > MAX_IMAGE_BASE64) blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
-  }
-  bitmap.close();
-  const data = await toBase64(blob);
-  if (data.length > MAX_IMAGE_BASE64) throw new Error(`${file.name} is too large (max ~5 MB)`);
-  return { mimeType: blob.type as ImageMime, data, url: URL.createObjectURL(blob), name: file.name };
-}
-
-async function addFiles(files: File[]) {
-  const images = files.filter((f) => f.type.startsWith("image/"));
-  if (!images.length) return;
-  const room = MAX_IMAGES_PER_MESSAGE - attachments.length;
-  for (const f of images.slice(0, room)) {
-    try {
-      attachments.push(await readImage(f));
-    } catch (e) {
-      flash((e as Error).message);
-    }
-  }
-  if (images.length > room) flash(`Up to ${MAX_IMAGES_PER_MESSAGE} images per message`);
-  renderTray();
-}
-
-function renderTray() {
-  tray.replaceChildren(...attachments.map((a, i) => h("figure", { class: "pg-thumb" },
-    h("img", { src: a.url, alt: a.name }),
-    h("button", { type: "button", class: "pg-remove", "aria-label": `Remove ${a.name}`, onclick: () => {
-      URL.revokeObjectURL(a.url);
-      attachments.splice(i, 1);
-      renderTray();
-    } }, "×"))));
-  tray.hidden = !attachments.length;
-  const warn = attachments.length > 0 && !acceptsImages;
-  tray.classList.toggle("pg-tray-warn", warn);
-  if (warn) tray.append(h("p", { class: "small warn" }, "This backend reads text only; sending images will fail."));
-}
-
 // ---- Page ---------------------------------------------------------------------
 
 async function main() {
@@ -379,20 +291,7 @@ async function main() {
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => void pendingRaw.refresh(), 250);
   });
-  input.addEventListener("paste", (e) => {
-    const files = [...(e.clipboardData?.files ?? [])];
-    if (files.some((f) => f.type.startsWith("image/"))) {
-      e.preventDefault();
-      void addFiles(files);
-    }
-  });
-  document.addEventListener("dragover", (e) => {
-    if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
-  });
-  document.addEventListener("drop", (e) => {
-    e.preventDefault();
-    void addFiles([...(e.dataTransfer?.files ?? [])]);
-  });
+  attachments.bind(input, document);
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !("settings" in changes) || busy) return;
     const before = backendSel.selectedOptions[0]?.textContent;
@@ -410,7 +309,7 @@ async function main() {
         h("span", { class: "pg-spacer" }),
         h("a", { href: "options.html", class: "small" }, "Settings")),
       h("h1", {}, "Playground"),
-      h("div", { class: "row" }, backendSel, status, h("span", { class: "pg-spacer" }), h("button", { type: "button", onclick: () => newChat() }, "New chat")),
+      h("div", { class: "row" }, backendSel, status),
       h("details", {},
         h("summary", { class: "small muted" }, "Session options"),
         h("div", { class: "stack", style: "margin-top:8px" },
@@ -422,7 +321,6 @@ async function main() {
     chatLog.element,
     composer.element,
   );
-  renderTray();
   await describeBackend();
   input.focus();
 }

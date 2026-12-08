@@ -143,7 +143,11 @@ export type PageRequest =
   /** Web search (Tavily, falling back to a Google results tab). Only for sites with web search on. */
   | { kind: "search"; id: string; query: string; maxResults: number; includeImages: boolean }
   /** Download an image this origin's own search returned. Same switch as search. */
-  | { kind: "fetch-image"; id: string; url: string };
+  | { kind: "fetch-image"; id: string; url: string }
+  /** Declarations of the module-bank tools the user enabled for this site (no code). */
+  | { kind: "module-tools"; id: string }
+  /** Run one of those tools in the extension's sandbox; the router looks the tool up itself. */
+  | { kind: "module-call"; id: string; tool: string; args: Record<string, unknown> };
 
 export type PageRequestKind = PageRequest["kind"];
 
@@ -188,7 +192,10 @@ export type PageResponseKind = PageResponse["kind"];
  * Router -> bridge messages about the port itself, not about a request. `connected` is the
  * first message on every page port; `closed` comes right before the router closes an idle one.
  */
-export type PortNotice = { kind: "connected" } | { kind: "closed"; reason: "idle" };
+export type PortNotice = { kind: "connected" } | { kind: "closed"; reason: "idle" } | { kind: "pong" };
+
+/** Extension UI liveness check on the `llm-playground` port; the router answers `{ kind: "pong" }`. */
+export type UiPing = { type: "ping" };
 
 // ---- Validation -----------------------------------------------------------
 
@@ -206,6 +213,8 @@ export const MAX_SEARCH_QUERY = 500;
 export const MAX_SEARCH_RESULTS = 10;
 export const MAX_URL = 2048;
 export const TOOL_NAME = /^[A-Za-z_][\w-]{0,63}$/;
+/** JSON size of a module-call's arguments (base64 PDFs fit). */
+export const MAX_MODULE_ARGS = 8_000_000;
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -288,6 +297,8 @@ const FIELDS: Record<PageRequestKind, string[]> = {
   "tool-result": ["target", "callId", "result", "isError"],
   search: ["query", "maxResults", "includeImages"],
   "fetch-image": ["url"],
+  "module-tools": [],
+  "module-call": ["tool", "args"],
 };
 
 /**
@@ -306,7 +317,10 @@ export function parsePageRequest(v: unknown, { images = false }: { images?: bool
     case "params":
     case "info":
     case "models":
+    case "module-tools":
       return v as PageRequest;
+    case "module-call":
+      return typeof v.tool === "string" && TOOL_NAME.test(v.tool) && isObj(v.args) && jsonSize(v.args) <= MAX_MODULE_ARGS ? (v as PageRequest) : null;
     case "create":
       return isSessionOptions(v.options) && typeof v.monitor === "boolean" ? (v as PageRequest) : null;
     case "clone":

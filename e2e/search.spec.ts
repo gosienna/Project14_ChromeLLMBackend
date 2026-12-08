@@ -30,7 +30,7 @@ test("search returns results, and webSearchTool runs inside the model's tool loo
     const answer = await s.prompt('/tool web_search {"query":"paris weather"}');
     return { direct, answer, caps: llm.capabilities };
   });
-  expect(r.caps).toEqual({ search: true, imageSearch: true, fetchImage: true });
+  expect(r.caps).toEqual({ search: true, imageSearch: true, fetchImage: true, moduleTools: true });
   expect(r.direct).toEqual({ query: "paris weather", provider: "google", results: [RESULTS[0]], note: "No Tavily API key; results from Google" });
   expect(r.answer).toContain("Tool web_search said: ");
   expect(JSON.parse(r.answer.replace("Tool web_search said: ", "")).results).toEqual(RESULTS);

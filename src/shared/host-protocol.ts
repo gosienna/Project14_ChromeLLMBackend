@@ -1,6 +1,7 @@
 // Messages between the service worker (router) and the offscreen host. Both are extension
 // contexts; the router has already authorized the origin before anything reaches the host.
 
+import type { SandboxLib } from "./modules";
 import type { CatalogModel, DeviceCaps, EngineId } from "./catalog";
 import type { CloudModel } from "./cloud-models";
 import type { PageRequest, PageResponse, Usage } from "./protocol";
@@ -52,7 +53,14 @@ export type AdminOp =
   /** Web search through Tavily; resolves to a TavilyOutcome. The router adds the key; the page never sees it. */
   | { op: "webSearch"; apiKey: string; query: string; maxResults: number; includeImages: boolean }
   /** A provider's model list (`GET …/models`); resolves to CloudModel[]. The router adds the key. */
-  | { op: "listModels"; provider: ProviderDef; apiKey: string };
+  | { op: "listModels"; provider: ProviderDef; apiKey: string }
+  /**
+   * Run a module-bank tool for a web page in that origin's own sandbox iframe. The router built
+   * `code` from the bank; `libs` are the module's files. Resolves to the tool's JSON result.
+   */
+  | { op: "runModuleTool"; origin: string; name: string; libs: SandboxLib[]; code: string; args: Record<string, unknown>; timeoutMs: number }
+  /** The host's request diagnostics (shared/diag.ts): ids, kinds and timings, no content. Resolves to a DiagDump. */
+  | { op: "diagnostics" };
 
 export interface HostStatus {
   caps: DeviceCaps;

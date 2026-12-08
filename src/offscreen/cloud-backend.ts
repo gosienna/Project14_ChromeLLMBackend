@@ -67,6 +67,43 @@ export class CloudBackend implements Backend {
 
   generate(messages: ChatMessage[], opts: GenerateOptions, signal: AbortSignal): AsyncGenerator<string, GenerateResult> {
     const { provider, model, apiKey } = this.spec;
-    return tracedAdapter(ADAPTERS[provider.adapter], provider.id)({ provider, model, apiKey }, messages, opts, signal);
+    return tracedAdapter(ADAPTERS[provider.adapter], provider.id)({ provider, model, apiKey }, messages, opts, signal, watchedFetch(opts));
   }
+}
+
+/**
+ * fetch that reports each stage of the provider call (opts.onWire) and every chunk of the body
+ * (opts.onActivity), so a stalled call shows where it stopped and a stream that is only
+ * thinking or sending keep-alives is not mistaken for a stalled one.
+ */
+export function watchedFetch(opts: GenerateOptions, fetchImpl: typeof fetch = fetch): typeof fetch {
+  return (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const t0 = Date.now();
+    opts.onWire?.("request sent");
+    let res: Response;
+    try {
+      res = await fetchImpl(url, init);
+    } catch (e) {
+      opts.onWire?.("request failed", `${Date.now() - t0} ms · ${(e as Error)?.name ?? "Error"}`);
+      throw e;
+    }
+    opts.onWire?.(`response ${res.status}`, `${Date.now() - t0} ms`);
+    if (!res.ok || !res.body) return res;
+    let bytes = 0;
+    let chunks = 0;
+    const body = res.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, ctl) {
+          if (chunks++ === 0) opts.onWire?.("first bytes", `${Date.now() - t0} ms`);
+          bytes += chunk.byteLength;
+          opts.onActivity?.();
+          ctl.enqueue(chunk);
+        },
+        flush() {
+          opts.onWire?.("stream ended", `${Date.now() - t0} ms · ${chunks} chunks · ${bytes} bytes`);
+        },
+      }),
+    );
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  }) as typeof fetch;
 }

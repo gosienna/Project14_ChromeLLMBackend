@@ -49,6 +49,7 @@ test("each reply's Raw view shows the request sent and the response", async ({ c
 
 test("an edited request replaces the conversation for the next Send", async ({ context, sw }) => {
   const page = await openPlayground(context, new URL(sw.url()).host);
+  await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("button", { name: "Show raw" }).click();
   await page.getByRole("button", { name: "Edit JSON" }).click();
   const editor = page.getByLabel("Request JSON");
