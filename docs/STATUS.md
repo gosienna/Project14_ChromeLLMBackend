@@ -210,3 +210,64 @@ Plan: `docs/2026-12-07-0855-workflow-chat-context-view.md`.
 - **Full width** in the panel header hides the canvas and gives the panel the whole window; **Show canvas** brings it back at the previous width. Remembered as `workflow.panelWide`. Dragging the edge leaves full width. The App tab's own "Full size" overlay is unchanged.
 - Below 900 px the panel stacks under the canvas as before, without the drag handle.
 - E2E: drag, full width and back, the width kept across a reload, double-click reset.
+
+## Module bank — done (unit + e2e tested)
+
+Plan: `docs/2026-12-08-0853-module-bank-backend.md`.
+
+- **Bank.** JavaScript libraries kept in IndexedDB `local-llm-modules` (`shared/module-store.ts`: a `modules` store with metadata and tools, and a `code` store with the files' code, so listing stays cheap for the router). They come from https URLs (CORS, no cookies), uploaded `.js` files, or presets (`shared/module-presets.ts`: three.js r159, PDF.js 3.11.174, pdf-lib 1.17.1, Chart.js 4.4.1, pinned jsDelivr builds). Only classic/UMD scripts are accepted: `looksLikeEsm` refuses ES modules, and HTML responses are refused too. Limits: 10 MB a module, 100 MB in all.
+- **Three ways to use a module** (`shared/modules.ts`):
+  - as a library: a workflow's apps get it preloaded as a global (`composeApp(wf, scope, modules)`), and step scripts load it with `api.module(name)`;
+  - task tools: curated tools per module (`pdf_extract_text`, `pdf_info`, `pdf_merge`, `pdf_add_text`, `chart_render_png`), editable and testable in Settings → Tools → Modules;
+  - the code tool `<name>_run { code, input }`: model-written code against the library. It is off unless turned on per module, and websites need a separate grant for it.
+  
+  All of them run in `ui/tool-sandbox.html`. Libraries are evaluated once per frame with indirect eval, so UMD builds set their globals. PDF.js loads its worker file first, which makes it use its main-thread fake worker, since the sandbox can't start blob workers. A returned canvas, ImageBitmap or Blob comes back as a data: URL. `Sandbox` moved to `shared/sandbox.ts` and sends each library's code to a frame only once.
+- **Websites.**
+  - `localLLM.moduleTools()` returns `ToolOption[]` for `create({ tools })`, and `localLLM.callModuleTool(name, args)` calls one directly. Both are mirrored in `@local-llm/web`, and `capabilities.moduleTools` is set.
+  - The protocol has two new kinds: `module-tools`, and `module-call { tool, args }` (strict fields, args ≤ 8 MB).
+  - The router looks the tool up in the bank itself; a page never sends code. `gate()` denies a call unless `site.modules` grants the tool's module, and the code tool also needs `code: true`. Model consent still applies, calls are limited to 30 a minute per origin, and results to 1 MB.
+  - The offscreen host runs each origin's tools in its own sandbox iframe (`offscreen/module-tools.ts`). A sandbox is dropped after 2 idle minutes, on a timeout and on revoke, and the host sends keepalives while tools run.
+  - Grants are set in Settings → Tools → Modules (per module and site: Off, Tools, or Tools + code tool) and in Settings → Sites.
+- **Workflows.**
+  - `Workflow.modules` holds references (`{ name, version, urls }`). Exports carry these references but never code; imports validate them (https only); the summary lists them.
+  - The canvas has a **Modules** tab with active checkboxes, preset downloads, and Download for modules an imported workflow needs.
+  - Active modules' tools go to the canvas chat (after the workflow tools, within the 32-tool cap) and to `api.tool()` in step scripts, run in a sandbox on the canvas page.
+  - New workflow tools: `module_list`, `module_activate`, `module_deactivate`, plus `module_add` and `module_tool_write`, which ask first.
+  - The system prompt lists active modules with their usage notes, and tells apps to use the preloaded globals instead of `<script src="https://…">`.
+- **Settings → Tools** has two tabs: **Built-in tools** (web search key, Google fallback, image access) and **Modules** (`ui/module-bank-view.ts`; `options.html#modules` opens it, and the canvas Modules tab links there): add (presets, URLs, upload), details, files with sha256, a tool editor with a sandbox **Test** run, the code tool switch, site access, and Remove (two clicks; it names the workflows and sites that use the module, and removes their site grants).
+- **Tests.**
+  - Unit (`test/modules.test.ts`): ESM and HTML detection; validation (names, sizes, tool names unique across the bank, the reserved `<name>_run`); presets are valid; tool declarations and code-tool gating; the generated sandbox script actually runs; library keys; site grants; `gate()` for `module-call`; strict `module-*` requests; the split store; the workflow ref export/import round trip; `composeApp` injection order and escaping; the workflow module tools.
+  - E2E (`e2e/modules.spec.ts`, local UMD fixture, no network): ESM upload refused; upload, then add a tool and test it in Settings → Tools → Modules; a site denied until granted, then direct call, tool loop, code tool with a PNG result, no extension APIs, and another origin refused; a workflow that activates the module through the chat, calls its tool, runs a step with `api.module` and `api.tool`, previews an app with the global, and exports a code-free reference.
+- **Not done.** Step files (`.step.json`) don't carry module references. ES-module libraries would need a bundling step.
+
+## Workflow apps in their own tab — done (e2e tested)
+
+- `ui/app.html?id=<workflow>&scope=<global | step id>` (`ui/app-tab.ts`) shows the app visible from that scope full-window, with active modules preloaded, in the same sandbox page as the canvas preview. The page serves the app's `workflowApi` itself through a `Runtime`: LLM, datasets, variables, files, read and log. It saves what the app changes, and its reads follow edits made on the canvas. **Reload** re-renders after the app's components change.
+- It won't run an imported workflow whose scripts aren't allowed yet.
+- Opened from the App tab's **Open in new tab** button, or by the model with the new workflow tool `app_open_tab { scope }`. Both save pending canvas edits first. Each step with its own `index.html` gets its own app tab.
+- The router accepts the `llm-playground` port from `ui/app.html` too (`EXTENSION_UI_URLS`).
+- E2E: a step app opened from the button calls the LLM and saves a dataset the canvas shows; the global app opened by `app_open_tab`.
+
+## Request diagnostics, live-backend tests, dead-port fix — done (e2e tested)
+
+Workflow chat replies sometimes hang with Ollama and Claude alike, so the fault is likely in the shared path (chat page → router → offscreen host), not in an adapter.
+
+- **Request log** (`shared/diag.ts`): page (`ui/llm-client.ts`), service worker (`background/diag-log.ts`, router, host-link) and offscreen host each keep an in-memory, bounded log of request ids, message kinds, backends, timings and error names. It holds no prompt, reply or tool text and no keys, and is never persisted. Stream messages are counted; only the first of each kind is logged. It flags the hops where a reply can be lost: the host posting with no worker port, the router getting a host reply nobody waits for, an unmatched tool result, a UI port closing with requests in flight.
+- **Workflow chat → Diagnostics** copies the merged timeline, plus each context's state (in-flight requests and their age, tool waiters, sessions), to the clipboard. `__llmDiagnostics()` returns the same from the canvas console. The router serves it with the `diagnostics` UI message and the host with the `diagnostics` admin op (3 s timeout; it never creates the host).
+- **`npm run test:live`** (`e2e/live.spec.ts`, `playwright.live.config.ts`, build `--live` → `dist-live/`: test hooks, the real stall timeouts, `api.anthropic.com`). It drives the workflow chat on real backends: Ollama when it is reachable, and Claude when `ANTHROPIC_API_KEY` is set. Turns cycle through a plain answer, a read tool, a write tool and a follow-up, with one idle pause past Chrome's 30 s worker timeout. Tool prompts are approved automatically. Errors and hangs save the diagnostics to `test-results/live/`. Ollama must accept extension origins (`OLLAMA_ORIGINS='*'`); `LIVE_OLLAMA_URL` points at another server. The normal `test:e2e` run skips it.
+- **Cause found and fixed.** A user's diagnostics showed Chrome stopping the idle worker 30 s after the canvas's last message without disconnecting the canvas's port. The next `create` went down the dead port, no worker got it, and the chat waited forever (its watchdog covers only the prompt, after 6 min). This hit every backend.
+  - The router answers `{ type: "ping" }` on `llm-playground` ports with `{ kind: "pong" }`.
+  - `LlmClient` sends every request through an ordered queue that pings a port quiet for 20 s first. With no pong within 3 s, it closes the port, fails the requests already sent on it, forgets sessions and sends on a new port. `streamReply` runs that check before it gets the session.
+  - A heartbeat ping every 20 s keeps the worker up while a request runs and for 10 min after the last one. It also catches a port that dies mid-request. After 10 idle minutes it closes the port, so the router releases the sessions and the chat recreates them from its transcript.
+  - E2E: `the chat recovers from a dead port that never reported a disconnect` (test hook `deafenUiPorts`).
+- **Provider stalls.** The next report showed the plumbing intact, and a Gemini round with 10.6k tokens and 32 tools that sent nothing for 180 s. `CloudBackend` now fetches through `watchedFetch`:
+  - `onWire` logs each stage with its timing: request sent, response status, first bytes, stream ended with chunk and byte counts.
+  - `onActivity` resets the stall timer on any bytes, including thinking parts the Gemini adapter drops, so a long silent think isn't cut off.
+  - A stalled cloud round now names the stage it stopped at (no response, response but no body, stream stopped) instead of "the conversation may be too long". Unit: `test/watched-fetch.test.ts`.
+- **Chat sessions evicted.** The third report showed `Unknown or destroyed session` right after a step's `api.llm`, or another one-off session, was created. Two causes: the per-site cap (default 2) also applied to the extension's own pages, which all share one origin; and the cap evicted the *oldest* session, which was the chat's own (at 08:35 one was evicted mid-reply). Fixes:
+  - The router gives extension UI requests a cap of at least 64 (`UI_MAX_SESSIONS`).
+  - The host's `makeRoom` evicts the least recently used idle session (`Session.lastUsed`). It never evicts one that is answering; it refuses with `QuotaExceededError` instead. Each eviction is logged.
+  - `streamReply` takes `resetSession`. When a prompt fails with `Unknown or destroyed session` before anything ran, it recreates the session from the transcript and sends once more; the playground and workflow chat pass it.
+  - E2E: `the chat starts its session again when the host no longer has it`.
+- **Known unrelated e2e failures** (already present before this work): `per-origin concurrent session limit` expects `QuotaExceededError`, but the host now evicts the oldest session; the canvas test still expects `Context … tokens`, but the meter now reads `Context … used · … left`.
+

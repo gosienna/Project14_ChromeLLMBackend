@@ -125,6 +125,14 @@ export interface Found {
    * copy. Null without an extension version that supports it.
    */
   fetchImage: ((url: string, options?: { signal?: AbortSignal }) => Promise<FetchedImage>) | null;
+  /**
+   * Tools from the extension's module bank (PDF.js, Chart.js…) that the user enabled for this
+   * site, for LanguageModel.create({ tools }). They run in the extension; only results come back.
+   * Null without an extension version that supports them; empty when none are enabled.
+   */
+  moduleTools: ((options?: { only?: string[] }) => Promise<ToolDeclaration[]>) | null;
+  /** Run one module tool directly. Null like moduleTools. */
+  callModuleTool: ((name: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal }) => Promise<unknown>) | null;
 }
 
 export interface FetchedImage {
@@ -140,6 +148,8 @@ type Win = {
     models?(): Promise<ModelInfo[]>;
     search?(query: string, options?: SearchOptions): Promise<SearchResponse>;
     fetchImage?(url: string, options?: { signal?: AbortSignal }): Promise<FetchedImage>;
+    moduleTools?(options?: { only?: string[] }): Promise<ToolDeclaration[]>;
+    callModuleTool?(name: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<unknown>;
   };
 };
 
@@ -158,6 +168,8 @@ function current(): Found | null {
     models: async () => (ext?.models ? ext.models() : []),
     search: ext?.search ? (query, options) => ext.search!(query, options) : null,
     fetchImage: ext?.fetchImage ? (url, options) => ext.fetchImage!(url, options) : null,
+    moduleTools: ext?.moduleTools ? (options) => ext.moduleTools!(options) : null,
+    callModuleTool: ext?.callModuleTool ? (name, args, options) => ext.callModuleTool!(name, args, options) : null,
   };
 }
 

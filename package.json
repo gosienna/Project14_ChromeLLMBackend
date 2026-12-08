@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:e2e": "node scripts/build.mjs --test && playwright test",
+    "test:live": "node scripts/build.mjs --live && playwright test -c playwright.live.config.ts",
     "fetch:webllm-libs": "node scripts/fetch-webllm-libs.mjs",
     "pack": "node scripts/pack.mjs",
     "demo": "http-server demo -p 8787 -c-1"

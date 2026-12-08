@@ -417,6 +417,49 @@ type ToolFn = (args: Record<string, unknown>) => unknown;
     };
   }
 
+  /** A module tool as the extension describes it: no code, plus the module it belongs to. */
+  interface ModuleToolInfo {
+    name: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+    module: string;
+  }
+
+  /**
+   * Run a module-bank tool the user enabled for this site (extension → Modules). It runs in the
+   * extension's sandbox; only its JSON result comes back.
+   */
+  function callModuleTool(name: string, args: Record<string, unknown> = {}, options: { signal?: AbortSignal } = {}): Promise<unknown> {
+    if (typeof name !== "string" || !TOOL_NAME.test(name)) return Promise.reject(new TypeError("callModuleTool() needs a tool name"));
+    if (typeof args !== "object" || args === null || Array.isArray(args)) return Promise.reject(new TypeError("Tool arguments must be an object"));
+    let plain: Record<string, unknown>;
+    try {
+      plain = JSON.parse(JSON.stringify(args)) as Record<string, unknown>;
+    } catch {
+      return Promise.reject(new TypeError("Tool arguments must be JSON"));
+    }
+    return request<unknown>({ kind: "module-call", tool: name, args: plain }, {}, options.signal);
+  }
+
+  /**
+   * The module tools enabled for this site, ready for LanguageModel.create({ tools }): each one's
+   * execute() calls callModuleTool(), so the model's tool loop needs nothing new. Empty when the
+   * user enabled none. `only` keeps the named tools or modules.
+   */
+  async function moduleTools(options: { only?: string[] } = {}): Promise<ToolOption[]> {
+    const all = await request<ModuleToolInfo[]>({ kind: "module-tools" });
+    const keep = options.only?.length ? all.filter((t) => options.only!.includes(t.name) || options.only!.includes(t.module)) : all;
+    return keep.map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: t.inputSchema,
+      execute: async (args: Record<string, unknown>) => {
+        const value = await callModuleTool(t.name, args);
+        return typeof value === "string" ? value : JSON.stringify(value);
+      },
+    }));
+  }
+
   const localLLM = Object.freeze({
     version: __VERSION__,
     overridesNative: hasNative,
@@ -424,11 +467,14 @@ type ToolFn = (args: Record<string, unknown>) => unknown;
     /** Models this site can run now; pass an id to LanguageModel.create({ model }). */
     models: () => request<ModelInfo[]>({ kind: "models" }),
     /** Features this extension version offers pages. */
-    capabilities: Object.freeze({ search: true, imageSearch: true, fetchImage: true }),
+    capabilities: Object.freeze({ search: true, imageSearch: true, fetchImage: true, moduleTools: true }),
     /** Web search, if the user turned it on for this site: Tavily, or a Google results page as fallback. */
     search,
     fetchImage,
     webSearchTool,
+    /** Tools from the extension's module bank (PDF.js, Chart.js…) that the user enabled for this site. */
+    moduleTools,
+    callModuleTool,
   });
   Object.defineProperty(window, "localLLM", { value: localLLM, writable: false, configurable: true });
   window.dispatchEvent(new Event("localllm:ready"));

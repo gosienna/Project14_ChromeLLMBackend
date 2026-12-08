@@ -6,6 +6,12 @@
 // Custom tools get api.callTool(name, args). Workflow scripts also get the methods the parent lists
 // (dotted names build nested objects: "data.get" -> api.data.get) and plain values (api.input,
 // api.step), plus api.lib(name), which evaluates a script component once per run.
+//
+// Module bank libraries: a run may carry `libs` ({ key, name, files, global }), evaluated before
+// the code, and workflow scripts get api.module(name), which fetches one through the parent's
+// "modules.code" method. Each library's files run once per frame, in global scope (indirect eval),
+// so UMD builds define their globals (THREE, pdfjsLib). A result that is a canvas, ImageBitmap or
+// Blob comes back as a data: URL.
 
 type Message = {
   type?: string;
@@ -18,7 +24,15 @@ type Message = {
   methods?: string[];
   values?: Record<string, unknown>;
   name?: string;
+  libs?: Lib[];
 };
+
+interface Lib {
+  key: string;
+  name: string;
+  files: string[];
+  global?: string;
+}
 
 // `site` is where the script made the call, so a failed api call reports the script's line.
 const calls = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; site: Error }>();
@@ -81,6 +95,51 @@ function setPath(obj: Record<string, unknown>, path: string, value: unknown) {
   o[parts.at(-1)!] = value;
 }
 
+// ---- Module bank libraries ---------------------------------------------------
+
+/** Library key -> its global, once loaded. */
+const loaded = new Map<string, unknown>();
+
+function loadLib(lib: Lib): unknown {
+  if (loaded.has(lib.key)) return loaded.get(lib.key);
+  if (!lib.files.length) throw new Error(`Module ${lib.name} is not loaded in this sandbox; run again`);
+  lib.files.forEach((code, i) => {
+    try {
+      // Indirect eval: global scope, sloppy mode, no `module`/`exports`, so UMD builds set globals.
+      (0, eval)(`${code}\n//# sourceURL=module/${lib.name.replace(/[^\w-]/g, "_")}/${i}.js`);
+    } catch (e) {
+      throw new Error(`Module ${lib.name} failed to load: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  });
+  const value = lib.global ? (globalThis as Record<string, unknown>)[lib.global] : true;
+  if (lib.global && value === undefined) throw new Error(`Module ${lib.name} loaded but defined no global ${lib.global}`);
+  loaded.set(lib.key, value);
+  return value;
+}
+
+const blobToDataUrl = (blob: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+
+/** Pictures become PNG data: URLs; everything else must be JSON-shaped. */
+async function toResult(v: unknown): Promise<unknown> {
+  if (v instanceof HTMLCanvasElement) return v.toDataURL("image/png");
+  if (typeof OffscreenCanvas !== "undefined" && v instanceof OffscreenCanvas) return blobToDataUrl(await v.convertToBlob({ type: "image/png" }));
+  if (typeof ImageBitmap !== "undefined" && v instanceof ImageBitmap) {
+    const c = document.createElement("canvas");
+    c.width = v.width;
+    c.height = v.height;
+    c.getContext("2d")!.drawImage(v, 0, 0);
+    return c.toDataURL("image/png");
+  }
+  if (v instanceof Blob) return blobToDataUrl(v);
+  return v === undefined ? null : JSON.parse(JSON.stringify(v));
+}
+
 window.addEventListener("message", async (ev: MessageEvent<Message>) => {
   if (ev.source !== parent) return;
   const m = ev.data;
@@ -110,6 +169,9 @@ window.addEventListener("message", async (ev: MessageEvent<Message>) => {
     });
   const api: Record<string, unknown> = { ...(m.values ?? {}), callTool: (name: string, args: unknown = {}) => call("callTool", name, args) };
   for (const method of m.methods ?? []) setPath(api, method, (...args: unknown[]) => call(method, ...args));
+  if (m.methods?.includes("modules.code")) {
+    api.module = async (name: string) => loadLib((await call("modules.code", name)) as Lib);
+  }
   if (m.methods?.includes("read")) {
     const libs = new Map<string, Promise<unknown>>();
     api.lib = (name: string) => {
@@ -118,10 +180,11 @@ window.addEventListener("message", async (ev: MessageEvent<Message>) => {
     };
   }
   try {
+    for (const lib of m.libs ?? []) loadLib(lib);
     const fn = compile(["args", "api"], m.code ?? "", m.name);
     const result = await fn(m.args ?? {}, api);
-    // Only JSON-shaped values go back.
-    parent.postMessage({ type: "result", id, result: result === undefined ? null : JSON.parse(JSON.stringify(result)) }, "*");
+    // Only JSON-shaped values go back (pictures as data: URLs).
+    parent.postMessage({ type: "result", id, result: await toResult(result) }, "*");
   } catch (e) {
     parent.postMessage({ type: "result", id, error: describeError(e) }, "*");
   }

@@ -6,7 +6,8 @@
 // untrusted copy with fresh ids. A step file (`<title>.step.json`) carries one step plus the
 // workflow's globals; importing it into a workflow locks that workflow again (see insertImportedStep).
 
-import { checkVarValue, COMPONENT_KINDS, LIMITS, newId, runOrder, validateContent, validateName, VARIABLE_KINDS, type Component, type ComponentKind, type FileMeta, type Step, type Variable, type VariableKind, type Workflow } from "./model";
+import { checkVarValue, COMPONENT_KINDS, LIMITS, newId, runOrder, validateContent, validateName, VARIABLE_KINDS, type Component, type ComponentKind, type FileMeta, type Step, type ModuleRef, type Variable, type VariableKind, type Workflow } from "./model";
+import { MODULE_NAME } from "../../shared/modules";
 
 export const FORMAT = "agent-browser-toolkit/workflow";
 export const VERSION = 1;
@@ -100,6 +101,7 @@ export function summarize(wf: Workflow): string {
   });
   const tools = toolsUsed(wf);
   lines.push(`## Requirements`, "", `- Tools: ${tools.length ? tools.join(", ") : "none"}`, `- Backends: ${backendsUsed(wf).join(", ") || "the user's default"}`);
+  if (wf.modules?.length) lines.push(`- Modules (add them to your module bank; code is not included): ${wf.modules.map((m) => `${m.name}${m.version ? ` ${m.version}` : ""}${m.urls?.length ? ` from ${m.urls.join(", ")}` : " (uploaded)"}`).join("; ")}`);
   lines.push("", "Import this file in Agent Browser ToolKit → Workflows → Import. Scripts run only after you review and allow them.");
   return lines.join("\n");
 }
@@ -130,6 +132,7 @@ export function exportWorkflow(wf: Workflow): WorkflowFile {
     ...portableVars(wf.vars),
     steps: wf.steps.map(portableStep),
     edges: wf.edges,
+    ...(wf.modules?.length ? { modules: wf.modules } : {}),
   };
   return { format: FORMAT, version: VERSION, exportedAt: new Date().toISOString(), summary: summarize(wf), requires: { backends: backendsUsed(wf), tools: toolsUsed(wf) }, workflow };
 }
@@ -252,6 +255,32 @@ const backendId = (v: unknown, where: string) => {
   return s;
 };
 
+/** Module references: names plus where the code came from (https URLs), never code. */
+function moduleRefs(v: unknown): ModuleRef[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.length > 50) throw new Error("workflow.modules must be a list of at most 50");
+  const seen = new Set<string>();
+  return v.map((m, i) => {
+    const at = `modules[${i}]`;
+    if (!isObj(m)) throw new Error(`${at} must be an object`);
+    only(m, ["name", "version", "urls"], at);
+    if (typeof m.name !== "string" || !MODULE_NAME.test(m.name)) throw new Error(`${at}.name is not a module name`);
+    if (seen.has(m.name)) throw new Error(`${at}: "${m.name}" appears twice`);
+    seen.add(m.name);
+    const version = str(m.version, `${at}.version`, 64, true);
+    let urls: string[] | undefined;
+    if (m.urls !== undefined) {
+      if (!Array.isArray(m.urls) || m.urls.length > 8) throw new Error(`${at}.urls must be a list of at most 8`);
+      urls = m.urls.map((u, j) => {
+        const url = httpUrl(str(u, `${at}.urls[${j}]`, 2048), `${at}.urls[${j}]`)!;
+        if (!url.startsWith("https:")) throw new Error(`${at}.urls[${j}] must be https`);
+        return url;
+      });
+    }
+    return { name: m.name, ...(version ? { version } : {}), ...(urls?.length ? { urls } : {}) };
+  });
+}
+
 /** One step from a file, with a fresh id. Strict: unknown fields are refused. */
 function parseStep(s: unknown, at: string, index: number): { oldId: string; step: Step } {
   if (!isObj(s)) throw new Error(`${at} must be an object`);
@@ -311,7 +340,7 @@ export function importWorkflow(text: string): Workflow {
   only(raw, ["format", "version", "exportedAt", "summary", "requires", "workflow"], "the file");
   const w = raw.workflow;
   if (!isObj(w)) throw new Error("The file has no workflow");
-  only(w, ["name", "description", "schema", "view", "defaultBackend", "globals", "vars", "steps", "edges"], "workflow");
+  only(w, ["name", "description", "schema", "view", "defaultBackend", "globals", "vars", "steps", "edges", "modules"], "workflow");
   if (w.schema !== 1) throw new Error("Unsupported workflow schema");
 
   const view = isObj(w.view) ? { x: num(w.view.x, "view.x"), y: num(w.view.y, "view.y"), zoom: Math.min(4, Math.max(0.1, num(w.view.zoom, "view.zoom"))) } : { x: 0, y: 0, zoom: 1 };
@@ -355,6 +384,10 @@ export function importWorkflow(text: string): Workflow {
     })(),
     steps,
     edges,
+    ...(() => {
+      const mods = moduleRefs(w.modules);
+      return mods.length ? { modules: mods } : {};
+    })(),
     untrusted: true,
   };
   runOrder(wf); // refuses loops

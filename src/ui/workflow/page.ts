@@ -9,6 +9,7 @@ import { ToolsPanel } from "../playground/tools-panel";
 import { registryEvents, seedBuiltins } from "../tools/registry";
 import type { RunOptions } from "../tools/run";
 import { describeWorkflow, type WorkflowHost } from "../tools/workflow";
+import { appTabUrl, hasApp } from "./app";
 import { Canvas } from "./canvas";
 import { WorkflowChat } from "./chat";
 import { deleteFile } from "./data-files";
@@ -17,6 +18,10 @@ import { addEdge, addStep, allFiles, autoRuns, GLOBAL, insertImportedStep, remov
 import { SidePanel } from "./panel";
 import { Runtime } from "./runtime";
 import { deleteFileBlobs, getFileBlob, getWorkflow, onWorkflowChange, saveWorkflow, TAB_ID } from "./store";
+import { listModules, onModulesChange } from "../../shared/module-store";
+import { describeModules, type BankModule } from "../../shared/modules";
+import { activeModuleTools } from "./modules";
+import { activeModules } from "./model";
 
 const app = document.getElementById("app")!;
 const id = new URLSearchParams(location.search).get("id") ?? "";
@@ -24,6 +29,8 @@ const id = new URLSearchParams(location.search).get("id") ?? "";
 let wf: Workflow;
 let scope: Scope = GLOBAL;
 let backends: Array<[string, string]> = [];
+/** The module bank without code, for the system prompt; refreshed when it changes. */
+let bank: BankModule[] = [];
 const states = new Map<string, "running" | "idle">();
 const liveLogs = new Map<string, string[]>();
 const client = new LlmClient();
@@ -177,15 +184,45 @@ const workflowHost: WorkflowHost = {
   },
   openTab: (stepId, url) => openStepTab(stepId, url),
   previewApp: (s) => panel.preview(s),
+  openAppTab: (s) => openAppTab(s),
   backends: async () => backends.map(([b]) => b),
   fileBlob: (fileId) => getFileBlob(wf.id, fileId),
   deleteFile: (s, name) => deleteFile(wf, s, name, commit),
+  modulesChanged: () => modulesChanged(),
 };
+
+/** Save pending edits (the tab reads the stored workflow), then open `s`'s app in its own tab. */
+async function openAppTab(s: Scope): Promise<{ tabId: number; url: string }> {
+  if (!hasApp(wf, s)) throw new Error(`No app in ${scopeLabel(wf, s)}: add an html component named index.html`);
+  if (pendingSince) {
+    pendingSince = 0;
+    clearTimeout(saveTimer);
+    await saveWorkflow(wf);
+    saveState.textContent = "Saved";
+  }
+  const url = appTabUrl(wf.id, s);
+  const tab = await chrome.tabs.create({ url });
+  return { tabId: tab.id ?? -1, url };
+}
+
+/** Active modules or the bank changed: chats get the new tools and prompt on their next message. */
+function modulesChanged() {
+  chat.markToolsStale();
+  if (panel.currentTab === "modules") panel.render();
+}
+
+function setAutoRun(on: boolean) {
+  if (on === !!wf.autoRun) return;
+  if (on) wf.autoRun = true;
+  else delete wf.autoRun;
+  commit();
+}
 
 function toolOptions(confirm: RunOptions["confirm"]): RunOptions {
   return {
-    // Auto-run lets the chat run steps without asking; other workflow tools (step_delete, …) still ask.
-    confirm: (rec, args) => (rec.name === "step_run" && autoRuns(wf) ? Promise.resolve(true) : confirm(rec, args)),
+    // Auto-run lets the chat run steps, scripts and browser tools without asking; the workflow tools
+    // that delete things or bring in code (step_delete, module_add, …) still ask.
+    confirm: (rec, args) => (autoRuns(wf) && (rec.group !== "workflow" || rec.name === "step_run") ? Promise.resolve(true) : confirm(rec, args)),
     webSearch: (args) => uiSend({ type: "tool:web_search", args }),
     defaultTabId: () => runtime.ctx.current,
     workflow: workflowHost,
@@ -201,9 +238,10 @@ const SCRIPT_API = `Step scripts are the body of an async function; \`return\` t
 - Variables (small named JSON values the user watches live in the Data tab and on the canvas: key URLs, ids, counters, progress/status, key inputs/outputs): await api.vars.get(name) → value or null; await api.vars.set(name, value) (an unknown name becomes a new dynamic private variable); api.vars.define(name, { kind: "dynamic" | "persistent", initial, description, global }); api.vars.list(); api.vars.delete(name). Dynamic variables reset to their initial value when their step runs (global ones: when the whole workflow runs); persistent ones keep their value across runs. Prefer variables for monitoring and run state, datasets for collected data.
 - Files (images, audio, PDFs, any binary): await api.files.save(name, data, mime?) where data is a Blob, bytes, a data: URL or base64; api.files.get(name) → Blob; api.files.dataUrl(name) → "data:…" string; api.files.list(); api.files.delete(name). The user sees them in the Data tab. Name them with an extension (shot.png, report.pdf).
 - await api.read(name) → a component's text; await api.lib(name) → what a library script returns (e.g. \`return { parse }\`)
+- Modules (libraries from the extension's module bank, e.g. three.js, PDF.js, Chart.js): const pdfjsLib = await api.module("pdfjs") → the active module's global. Tools of active modules work with api.tool(name, args).
 - api.log(...values)
 A step may also have a start URL: it opens in a new tab (the current tab) before the script runs; the user can log in there first.
-Apps: an html component named index.html, with <link rel="stylesheet" href="style.css"> and <script src="app.js"></script> naming other components; app code calls window.workflowApi.llm / data.get / data.set / vars.get / vars.set / vars.list / read / log / files.list / files.get / files.dataUrl / files.save (e.g. img.src = await workflowApi.files.dataUrl("shot.png")).`;
+Apps: an html component named index.html, with <link rel="stylesheet" href="style.css"> and <script src="app.js"></script> naming other components; app code calls window.workflowApi.llm / data.get / data.set / vars.get / vars.set / vars.list / read / log / files.list / files.get / files.dataUrl / files.save (e.g. img.src = await workflowApi.files.dataUrl("shot.png")). Active modules are preloaded in apps as globals (THREE, pdfjsLib, PDFLib, Chart…) before the app's own scripts: use them directly, never <script src="https://…"> (blocked) or import. Apps can't download files: save output with workflowApi.files.save and the user downloads it from the Data tab.`;
 
 function systemPrompt(s: Scope): string {
   const summary = JSON.stringify(describeWorkflow(wf, s));
@@ -212,6 +250,9 @@ Use the workflow tools (workflow_get, step_create, step_update, step_open_tab, c
 This chat is on ${s === GLOBAL ? "the whole workflow (global scope)" : scopeLabel(wf, s)}: components you write without a scope go there.
 
 ${SCRIPT_API}
+
+Module bank (module_list, module_activate, module_add):
+${describeModules(bank, activeModules(wf))}
 
 The workflow now: ${summary.length > 6000 ? `${summary.slice(0, 6000)}… (call workflow_get for the rest)` : summary}`;
 }
@@ -260,6 +301,10 @@ const chat = new WorkflowChat({
   backend: backendFor,
   systemPrompt,
   toolOptions,
+  moduleTools: () => activeModuleTools(wf),
+  runModuleTool: (name, args) => runtime.moduleTools.run(wf, name, args),
+  autoRun: () => (wf.untrusted ? null : autoRuns(wf)),
+  setAutoRun: (on) => setAutoRun(on),
 });
 client.onDisconnect = () => chat.forgetSessions();
 
@@ -291,16 +336,14 @@ const panel = new SidePanel(
     },
     logs: (stepId) => liveLogs.get(stepId) ?? [],
     running: () => runtime.busy,
+    modulesChanged: () => modulesChanged(),
+    openAppTab: (s) => openAppTab(s),
     allowScripts: () => {
       delete wf.untrusted;
       commit();
       panel.flash("Scripts allowed for this workflow.");
     },
-    setAutoRun: (on) => {
-      if (on) wf.autoRun = true;
-      else delete wf.autoRun;
-      commit();
-    },
+    setAutoRun: (on) => setAutoRun(on),
   },
   chat,
   tools,
@@ -345,11 +388,19 @@ async function main() {
   });
   await seedBuiltins();
   backends = await backendOptions(client);
+  bank = await listModules().catch(() => []);
+  onModulesChange(() => {
+    void listModules().then((b) => {
+      bank = b;
+      modulesChanged();
+    });
+  });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !("settings" in changes)) return;
     void backendOptions(client).then((b) => {
       backends = b;
       panel.render();
+      chat.forgetBackendInfo();
       chat.show();
     });
   });

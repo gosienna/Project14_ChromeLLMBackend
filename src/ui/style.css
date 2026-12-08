@@ -126,6 +126,9 @@ textarea { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; bo
 button.pg-link { background: none; border: none; padding: 2px 4px; color: var(--accent); }
 button.pg-link:hover { text-decoration: underline; }
 .pg-notice { align-self: center; margin: 4px 0; }
+.pg-more[hidden] { display: none; }
+.pg-ask { align-self: center; max-width: 100%; display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.pg-ask p { margin: 0; }
 .pg-reply-meta { gap: 4px; }
 .pg-raw { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); display: grid; gap: 8px; min-width: 0; }
 .pg-raw[hidden] { display: none; }
@@ -361,3 +364,14 @@ button.pg-link:hover { text-decoration: underline; }
 .wf-ctx-body h4 { margin: 4px 0 0; font-weight: 600; }
 .wf-ctx-tools { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .wf-ctx-tools summary { cursor: pointer; overflow-wrap: anywhere; }
+
+/* Settings → Tools → Modules (module bank) and the canvas Modules tab */
+.module-bank h2 { margin: 0; font-size: 16px; }
+.module-bank input:not([type]) { min-width: 0; }
+.wf-modules .wf-module { padding: 10px 12px; }
+
+/* A workflow app in its own tab (ui/app.html) */
+.app-tab-body { margin: 0; height: 100vh; }
+.app-tab { display: flex; flex-direction: column; height: 100vh; }
+.app-tab-head { padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.app-tab-frame { flex: 1; width: 100%; border: 0; background: #fff; }

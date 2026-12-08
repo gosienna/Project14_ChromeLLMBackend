@@ -7,7 +7,7 @@ import { findModel, type EngineId } from "../shared/catalog";
 import { BUILTIN_PROVIDERS, hostPatternFor, ollamaModelNames } from "../shared/providers";
 import { LLMError, toWireError } from "../shared/errors";
 import type { AdminOp, BackendSpec, FromHost, HostRequest, HostStatus } from "../shared/host-protocol";
-import { getKey, keystoreStatus } from "../shared/keystore";
+import { getKey, keystoreStatus, setKey } from "../shared/keystore";
 import {
   estimateMessageTokens,
   estimateTokens,
@@ -19,6 +19,7 @@ import {
   type PageResponse,
   type PlaygroundEnvelope,
   type PortNotice,
+  type UiPing,
 } from "../shared/protocol";
 import {
   appendUsage,
@@ -41,7 +42,9 @@ import { fetchImageForPage } from "./fetch-image";
 import { SearchedImages } from "../shared/remote-image";
 import type { ImageResult, SearchResult, TavilyOutcome } from "../shared/search";
 import { askConsent, clearOnceGrants, getConsentRequest, hasOnceGrant, onWindowClosed, settle, type Decision } from "./consent";
-import { hostExists, hostReady, onHostDisconnect, onHostMessage, sendToHost } from "./host-link";
+import { hostConnected, hostExists, hostReady, onHostDisconnect, onHostMessage, sendToHost } from "./host-link";
+import { diag } from "./diag-log";
+import { errInfo, type DiagDump } from "../shared/diag";
 import { TokenRateLimiter, exceedsDailyTokenCap, idleCloseIn, providerTokensThisMonth, siteTokensToday } from "./limits";
 import { configuredLocalModel, listModels, parseModelId } from "./models";
 import { refreshProviderModels, type RefreshDeps } from "./model-refresh";
@@ -49,6 +52,8 @@ import { findMergedCloudModel, getProviderModelLists } from "../shared/provider-
 import type { CloudModel } from "../shared/cloud-models";
 import { consentAvailability, deliversTo, gate } from "./policy";
 import { isPermitted, syncRegistrations } from "./registration";
+import { getModule, listModules } from "../shared/module-store";
+import { findModuleTool, MODULE_LIMITS, moduleToolDecls, sandboxLib, siteGrant, toolRunCode, type FoundTool, type ModuleToolDecl } from "../shared/modules";
 
 declare const __TEST__: boolean;
 
@@ -79,9 +84,14 @@ interface InFlight {
   /** create: the page asked for reasoning. Other kinds: the session the request runs on. */
   reasoning?: boolean;
   sessionId?: string;
+  /** For diagnostics: the request's kind and when it was forwarded. */
+  kind: string;
+  since: number;
 }
 
 const conns = new Map<string, PageConn>();
+/** Test build only: UI ports whose messages are ignored, as if the worker behind them had stopped. */
+const deafConns = new Set<string>();
 const inFlight = new Map<string, InFlight>();
 /** sessionId -> backend id, for spend caps. Rebuilt lazily after a worker restart. */
 const sessionBackends = new Map<string, string>();
@@ -94,6 +104,9 @@ const searchLimiter = new TokenRateLimiter();
 /** Image downloads per origin per minute. */
 const IMAGE_FETCHES_PER_MINUTE = 30;
 const imageLimiter = new TokenRateLimiter();
+/** Module tool runs per origin per minute; each one runs code in the host's sandbox. */
+const MODULE_CALLS_PER_MINUTE = 30;
+const moduleLimiter = new TokenRateLimiter();
 /** Image urls each origin's searches returned; the only ones fetch-image will download. */
 const searchedImages = new SearchedImages();
 let connCounter = 0;
@@ -108,10 +121,12 @@ function reply(conn: PageConn, res: PageResponse | PortNotice) {
     conn.port.postMessage(res);
   } catch {
     /* page went away */
+    if ("id" in res) diag.add(`reply to page FAILED (port gone) ${res.kind}`, rid(conn, res.id));
   }
 }
 
 function replyError(conn: PageConn, id: string, e: unknown) {
+  if (conn.origin === PLAYGROUND_ORIGIN) diag.add("error to page", rid(conn, id), errInfo(e));
   reply(conn, { kind: "error", id, ...toWireError(e) });
 }
 
@@ -130,7 +145,9 @@ function openConn(port: chrome.runtime.Port, origin: string, tabId: number, onMe
 function dropConn(conn: PageConn) {
   if (!conns.delete(conn.key)) return;
   clearTimeout(conn.idleTimer);
-  for (const [k, f] of inFlight) if (f.conn === conn) inFlight.delete(k);
+  let dropped = 0;
+  for (const [k, f] of inFlight) if (f.conn === conn) dropped += +inFlight.delete(k);
+  if (conn.origin === PLAYGROUND_ORIGIN) diag.add("UI port closed", conn.key, dropped ? `${dropped} requests in flight dropped` : undefined);
   sendToHost({ type: "admin", rid: `release-${conn.key}`, admin: { op: "releaseOwner", owner: conn.key } }).catch(() => {});
 }
 
@@ -149,8 +166,8 @@ function watchIdle(conn: PageConn, wait = idleCloseMs) {
 
 const PLAYGROUND_URL = chrome.runtime.getURL("ui/playground.html");
 const PLAYGROUND_ORIGIN = new URL(PLAYGROUND_URL).origin;
-/** Extension pages that may open the `llm-playground` port: the playground and the workflow canvas. */
-const EXTENSION_UI_URLS = [PLAYGROUND_URL, chrome.runtime.getURL("ui/workflow.html")];
+/** Extension pages that may open the `llm-playground` port: the playground, the workflow canvas and a workflow app's own tab. */
+const EXTENSION_UI_URLS = [PLAYGROUND_URL, chrome.runtime.getURL("ui/workflow.html"), chrome.runtime.getURL("ui/app.html")];
 const PLAYGROUND_KINDS = new Set<PageRequestKind>(["availability", "info", "models", "create", "prompt", "destroy", "abort", "tool-result"]);
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -176,15 +193,20 @@ chrome.runtime.onConnect.addListener((port) => {
       port.disconnect();
       return;
     }
-    openConn(port, PLAYGROUND_ORIGIN, sender.tab.id, (conn, raw) => {
+    const opened = openConn(port, PLAYGROUND_ORIGIN, sender.tab.id, (conn, raw) => {
+      if (__TEST__ && deafConns.has(conn.key)) return;
+      // The page's liveness check: Chrome can stop the worker and leave the page a dead port.
+      if ((raw as UiPing)?.type === "ping") return reply(conn, { kind: "pong" });
       const env = raw as PlaygroundEnvelope;
       const req = parsePageRequest(env?.req, { images: true });
-      if (!req) return;
+      if (!req) return diag.add("UI request rejected by schema", conn.key);
+      diag.add(`got ${req.kind}`, rid(conn, req.id), `${env.backend}${req.kind === "abort" || req.kind === "tool-result" ? ` · target ${req.target}` : ""}`);
       if (!PLAYGROUND_KINDS.has(req.kind) || typeof env.backend !== "string") {
         return replyError(conn, req.id, new LLMError("NotSupportedError", `Unsupported playground request ${req.kind}`));
       }
       handlePlaygroundRequest(conn, req, env.backend).catch((e) => replyError(conn, req.id, e));
     });
+    diag.add("UI port opened", opened.key, new URL(url).pathname);
   }
 });
 
@@ -275,6 +297,7 @@ const hostBase = (conn: PageConn, settings: Settings) => ({
 type HostBase = ReturnType<typeof hostBase>;
 
 async function abort(conn: PageConn, req: Extract<PageRequest, { kind: "abort" }>, base: HostBase) {
+  if (conn.origin === PLAYGROUND_ORIGIN) diag.add(inFlight.has(rid(conn, req.target)) ? "abort" : "abort (not in flight)", rid(conn, req.target));
   inFlight.delete(rid(conn, req.target));
   await sendToHost({ ...base, rid: rid(conn, req.id), req: { ...req, target: rid(conn, req.target) } });
 }
@@ -302,7 +325,16 @@ async function handlePageRequest(conn: PageConn, req: PageRequest, visible: bool
     getSettings(),
   ]);
 
-  const g = gate({ kind: req.kind, site, permitted, onceGrant, visible });
+  // A module-call names a tool; the router finds it in the bank itself and checks the site's grant.
+  let found: FoundTool | undefined;
+  let moduleTool: { enabled: boolean; isCode: boolean; codeAllowed: boolean } | undefined;
+  if (req.kind === "module-call") {
+    found = findModuleTool(await listModules(), req.tool);
+    const grant = found && siteGrant(site?.modules, found.module.name);
+    moduleTool = { enabled: !!grant, isCode: found?.tool === null, codeAllowed: !!grant?.code };
+  }
+
+  const g = gate({ kind: req.kind, site, permitted, onceGrant, visible, moduleTool });
   if (g.action === "deny") throw new LLMError(g.name, g.message);
 
   const base = hostBase(conn, settings);
@@ -375,6 +407,29 @@ async function handlePageRequest(conn: PageConn, req: PageRequest, visible: bool
       return reply(conn, { kind: "result", id: req.id, value: await fetchImageForPage(req.url) });
     }
 
+    case "module-tools":
+      return reply(conn, { kind: "result", id: req.id, value: site && site.consent !== "deny" ? await siteModuleTools(site) : [] });
+
+    case "module-call": {
+      // The gate denied tools the site wasn't granted, so `found` is set here.
+      if (!found) throw new LLMError("NotAllowedError", `No module tool "${req.tool}"`);
+      if (!moduleLimiter.allows(origin, 1, MODULE_CALLS_PER_MINUTE)) {
+        throw new LLMError("QuotaExceededError", "Per-minute module tool limit for this site reached; try again shortly");
+      }
+      moduleLimiter.record(origin, 1);
+      const module = await getModule(found.module.name);
+      if (!module) throw new LLMError("NotAllowedError", `No module tool "${req.tool}"`);
+      const code = toolRunCode(module, found.tool, req.args);
+      const value = await admin({ op: "runModuleTool", origin, name: req.tool, libs: [sandboxLib(module)], code, args: req.args, timeoutMs: MODULE_LIMITS.timeoutMs })
+        .catch((e: Error) => {
+          throw new LLMError("OperationError", `${req.tool}: ${e.message}`);
+        });
+      if (JSON.stringify(value ?? null).length > MODULE_LIMITS.result) {
+        throw new LLMError("DataError", `${req.tool} returned more than ${MODULE_LIMITS.result / 1_000_000} MB`);
+      }
+      return reply(conn, { kind: "result", id: req.id, value: value ?? null });
+    }
+
     case "prompt":
     case "append": {
       const est = estimateMessageTokens(req.input);
@@ -396,14 +451,32 @@ async function handlePageRequest(conn: PageConn, req: PageRequest, visible: bool
   }
 }
 
+/** Tool declarations from the modules this site was granted (code tools only where allowed). */
+async function siteModuleTools(site: SiteConfig): Promise<ModuleToolDecl[]> {
+  if (!site.modules?.length) return [];
+  const out: ModuleToolDecl[] = [];
+  for (const m of await listModules()) {
+    const grant = siteGrant(site.modules, m.name);
+    if (grant) out.push(...moduleToolDecls(m, { code: !!grant.code }));
+  }
+  return out;
+}
+
 /**
  * The playground is the extension's own UI, so it names the backend and skips the site consent
  * gate and per-site limits. Keys stay here; provider spend caps still apply.
  */
+/**
+ * Sessions the extension's own pages may hold together: the playground, every workflow tab, step
+ * scripts' api.llm and app tabs share one origin. The per-site setting (default 2) is for websites.
+ */
+const UI_MAX_SESSIONS = 64;
+
 async function handlePlaygroundRequest(conn: PageConn, req: PageRequest, backend: string) {
   const settings = await getSettings();
   // The playground shows raw requests and responses; web pages never get traces.
-  const base = { ...hostBase(conn, settings), trace: true };
+  const hb = hostBase(conn, settings);
+  const base = { ...hb, limits: { ...hb.limits, maxSessions: Math.max(hb.limits.maxSessions, UI_MAX_SESSIONS) }, trace: true };
   // Local models are listed and picked as for a site that allows only the local backend.
   const localSite = defaultSite(PLAYGROUND_ORIGIN);
   switch (req.kind) {
@@ -433,8 +506,11 @@ async function handlePlaygroundRequest(conn: PageConn, req: PageRequest, backend
 async function forward(conn: PageConn, req: PageRequest, base: Omit<HostRequest, "rid" | "req">, reasoning = false) {
   const r = rid(conn, req.id);
   if (req.kind === "destroy") reasoningSessions.delete(req.sessionId);
-  else inFlight.set(r, { conn, id: req.id, ...(reasoning ? { reasoning } : {}), ...("sessionId" in req ? { sessionId: req.sessionId } : {}) });
+  else inFlight.set(r, { conn, id: req.id, kind: req.kind, since: Date.now(), ...(reasoning ? { reasoning } : {}), ...("sessionId" in req ? { sessionId: req.sessionId } : {}) });
+  const playground = conn.origin === PLAYGROUND_ORIGIN;
+  if (playground && !hostConnected()) diag.add("to host: connecting first", r);
   await sendToHost({ ...base, rid: r, req: { ...req, id: r } });
+  if (playground) diag.add("to host: posted", r);
 }
 
 // ---- Host messages --------------------------------------------------------
@@ -459,7 +535,19 @@ onHostMessage((msg: FromHost) => {
         // Correct the estimate recorded before the request with actual output.
         limiter.record(origin, outputTokens);
       }
-      if (!f) return;
+      if (!f) {
+        // A reply nobody waits for: the page's port closed, the request was aborted, or the worker restarted since.
+        if (msg.res.kind !== "chunk" && msg.res.kind !== "reasoning" && msg.res.kind !== "tool-input" && msg.res.kind !== "trace" && msg.res.kind !== "usage") {
+          diag.add(`host reply with no waiting request: ${msg.res.kind}`, msg.rid);
+        }
+        return;
+      }
+      const ui = f.conn.origin === PLAYGROUND_ORIGIN;
+      if (ui) {
+        if (msg.res.kind === "result" || msg.res.kind === "error" || msg.res.kind === "done") {
+          diag.end(`to page ${msg.res.kind}`, msg.rid, `${Date.now() - f.since} ms${msg.res.kind === "error" ? ` · ${msg.res.name}: ${msg.res.message}` : ""}`);
+        } else diag.message("to page", msg.rid, msg.res.kind, msg.res.kind === "tool-call" ? msg.res.name : undefined);
+      }
       if (msg.sessionBackend && msg.res.kind === "result") {
         const info = msg.res.value as { sessionId?: string };
         if (info?.sessionId) sessionBackends.set(info.sessionId, msg.sessionBackend);
@@ -489,6 +577,7 @@ onHostMessage((msg: FromHost) => {
 });
 
 onHostDisconnect(() => {
+  diag.add("host port disconnected", undefined, `${inFlight.size} requests in flight fail`);
   for (const [k, f] of inFlight) {
     replyError(f.conn, f.id, new LLMError("OperationError", "The model host stopped; sessions were lost"));
     inFlight.delete(k);
@@ -523,6 +612,7 @@ async function revokeSite(origin: string, removePermission: boolean): Promise<vo
   limiter.forget(origin);
   searchLimiter.forget(origin);
   imageLimiter.forget(origin);
+  moduleLimiter.forget(origin);
   searchedImages.forget(origin);
   for (const c of conns.values()) if (c.origin === origin) c.port.disconnect();
   await admin({ op: "revokeOrigin", origin }).catch(() => {});
@@ -537,6 +627,28 @@ async function resetConsent(origin: string): Promise<void> {
   await admin({ op: "revokeOrigin", origin }).catch(() => {});
 }
 
+// ---- Diagnostics -----------------------------------------------------------
+
+/** The worker's and the host's request logs and state: ids, kinds, timings, no content. */
+async function diagnostics(): Promise<DiagDump[]> {
+  const now = Date.now();
+  const worker = diag.dump({
+    hostPort: hostConnected(),
+    uiPorts: [...conns.values()].filter((c) => c.origin === PLAYGROUND_ORIGIN).map((c) => c.key),
+    inFlight: [...inFlight.entries()].filter(([, f]) => f.conn.origin === PLAYGROUND_ORIGIN).map(([k, f]) => ({ rid: k, kind: f.kind, ageMs: now - f.since })),
+  });
+  // Never wake or create the host just to read its log, and don't wait long on a stuck one.
+  let host: DiagDump;
+  if (!(await hostExists())) host = { where: "host", boot: 0, events: [], error: "no offscreen host document" };
+  else {
+    host = await Promise.race([
+      admin({ op: "diagnostics" }) as Promise<DiagDump>,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("host did not answer within 3 s")), 3000)),
+    ]).catch((e): DiagDump => ({ where: "host", boot: 0, events: [], error: String((e as Error).message ?? e) }));
+  }
+  return [worker, host];
+}
+
 // ---- Extension-internal messages (UI pages and the host) -------------------
 
 type UIMessage =
@@ -548,6 +660,7 @@ type UIMessage =
   | { type: "site:reset-consent"; origin: string }
   | { type: "admin"; admin: AdminOp }
   | { type: "sessions" }
+  | { type: "diagnostics" }
   | { type: "ollama:tags"; origin: string }
   | { type: "models:refresh"; providers?: string[] }
   | { type: "tool:web_search"; args: { query?: unknown; max_results?: unknown; include_images?: unknown } };
@@ -583,6 +696,8 @@ chrome.runtime.onMessage.addListener((msg: UIMessage, sender, sendResponse) => {
       return done(
         hostExists().then((exists) => (exists ? admin({ op: "status" }).then((s) => updateBadge((s as HostStatus).sessions)) : updateBadge({}))).then(() => lastSessions),
       );
+    case "diagnostics":
+      return done(diagnostics());
     case "ollama:tags":
       return done(ollamaTags(msg.origin));
     case "models:refresh":
@@ -677,6 +792,13 @@ if (__TEST__) {
       return syncRegistrations();
     },
     revokeSite: (origin: string) => revokeSite(origin, false),
+    /** The live-backend e2e (dist-live) stores a provider key from the environment in its throwaway profile. */
+    setKey: (provider: string, value: string) => setKey(provider, value),
+    /** Make the open extension UI ports dead without disconnecting them (what a stopped worker can leave behind). */
+    deafenUiPorts() {
+      for (const c of conns.values()) if (c.origin === PLAYGROUND_ORIGIN) deafConns.add(c.key);
+    },
+    diagnostics,
     getUsage,
     admin,
     /** Applies to page ports opened from now on. */

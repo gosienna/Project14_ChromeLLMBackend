@@ -15,12 +15,16 @@ import { sanitizeTrace } from "./trace";
 import { fetchProviderModels } from "../shared/provider-models";
 import type { TavilyOutcome } from "../shared/search";
 import { receivedCap } from "../shared/settings";
+import { disposeModuleSandbox, moduleToolsRunning, runModuleTool } from "./module-tools";
+import { DiagLog, errInfo } from "../shared/diag";
 
 // Before any engine fetch: GGUFs over 2 GiB (MedGemma 27B) are downloaded in ranges.
 installLargeFetch();
 
 declare const __VERSION__: string;
 declare const __TEST__: boolean;
+/** The live-backend test build: test hooks, real timeouts. */
+declare const __LIVE__: boolean;
 
 interface Session {
   id: string;
@@ -42,6 +46,8 @@ interface Session {
   running: Set<AbortController>;
   /** Prompts on one session run in order so history stays consistent. */
   chain: Promise<unknown>;
+  /** Last create, clone or request on it: the session cap evicts the least recently used. */
+  lastUsed: number;
 }
 
 const runtime = new LocalRuntime();
@@ -58,22 +64,31 @@ const LIVE_USAGE_MS = 250;
  * stalled provider stream) and fails with an error instead of leaving the page waiting forever.
  * Local models get longer: a long prompt's prefill, or reloading an idle-unloaded model, is slow.
  */
-const STALL_MS = __TEST__ ? { local: 3_000, cloud: 3_000 } : ({ local: 300_000, cloud: 180_000 } as const);
+const STALL_MS = __TEST__ && !__LIVE__ ? { local: 3_000, cloud: 3_000 } : ({ local: 300_000, cloud: 180_000 } as const);
 /** In-flight requests by rid, with the origin that made them (for the popup's Force stop). */
 const running = new Map<string, { controller: AbortController; origin: string }>();
 let port: chrome.runtime.Port | null = null;
 let busy = 0;
+/** Request diagnostics (ids, kinds, timings; no content), read with the `diagnostics` admin op. */
+const diag = new DiagLog("host");
 
-function post(msg: FromHost) {
+function post(msg: FromHost): boolean {
+  if (!port) return false;
   try {
-    port?.postMessage(msg);
+    port.postMessage(msg);
+    return true;
   } catch {
     /* worker restarting; it reconnects */
+    return false;
   }
 }
 
-const respond = (rid: string, res: DistributiveOmit<PageResponse, "id">, extra: Partial<Extract<FromHost, { type: "res" }>> = {}) =>
-  post({ type: "res", rid, res: { ...res, id: rid } as PageResponse, ...extra });
+function respond(rid: string, res: DistributiveOmit<PageResponse, "id">, extra: Partial<Extract<FromHost, { type: "res" }>> = {}) {
+  const sent = post({ type: "res", rid, res: { ...res, id: rid } as PageResponse, ...extra });
+  const how = sent ? "sent" : "DROPPED (no worker port)";
+  if (res.kind === "done" || res.kind === "result" || res.kind === "error") diag.end(`${how} ${res.kind}`, rid, res.kind === "error" ? `${res.name}: ${res.message}` : undefined);
+  else diag.message(how, rid, res.kind, res.kind === "tool-call" ? res.name : undefined);
+}
 
 function sessionCounts(): Record<string, number> {
   const counts: Record<string, number> = {};
@@ -85,7 +100,7 @@ const sessionsChanged = () => post({ type: "sessions", sessions: sessionCounts()
 
 // Keep the service worker alive while work is in flight (model downloads can be long and silent).
 setInterval(() => {
-  if (busy > 0 || runtime.downloadingKey) post({ type: "keepalive" });
+  if (busy > 0 || runtime.downloadingKey || moduleToolsRunning() > 0) post({ type: "keepalive" });
 }, 20_000);
 
 function makeBackend(spec: BackendSpec, req: HostRequest): Backend {
@@ -109,6 +124,7 @@ function getSession(req: HostRequest, sessionId: string): Session {
   if (!s || s.origin !== req.origin) throw new LLMError("InvalidStateError", "Unknown or destroyed session");
   // After a service worker restart the page reconnects under a new owner id.
   s.owner = req.owner;
+  s.lastUsed = Date.now();
   return s;
 }
 
@@ -131,10 +147,22 @@ function destroySession(s: Session) {
   sessions.delete(s.id);
 }
 
-/** The longest-lived session for an origin (Map iteration is insertion order), or none. */
-function oldestSession(origin: string): Session | undefined {
-  for (const s of sessions.values()) if (s.origin === origin) return s;
-  return undefined;
+/**
+ * Make room under the origin's session cap. The least recently used idle session goes, so a
+ * conversation in use outlives one-off sessions and ones left behind by a closed or restarted
+ * page. A session in the middle of a reply is never evicted.
+ */
+function makeRoom(req: HostRequest) {
+  const mine = [...sessions.values()].filter((s) => s.origin === req.origin);
+  if (mine.length < req.limits.maxSessions) return;
+  const idle = mine.filter((s) => s.running.size === 0).sort((a, b) => a.lastUsed - b.lastUsed);
+  const evict = idle.slice(0, mine.length - req.limits.maxSessions + 1);
+  if (!evict.length) throw new LLMError("QuotaExceededError", "Too many sessions are answering at once for this site");
+  for (const s of evict) {
+    diag.add("session limit: evicted least recently used session", req.rid, `${s.id} · ${s.backendId} · unused for ${Math.round((Date.now() - s.lastUsed) / 1000)} s`);
+    destroySession(s);
+  }
+  sessionsChanged();
 }
 
 /**
@@ -181,6 +209,18 @@ async function fitMessages(backend: Backend, messages: ChatMessage[], quota: num
   return { messages: msgs, tokens };
 }
 
+/** Why a round was given up: for cloud calls, the stage the provider call stopped at. */
+function stallMessage(backend: Backend, stallMs: number, wire: string, sinceWire: number): string {
+  const secs = Math.round(stallMs / 1000);
+  if (backend.kind === "local") return `The model stopped responding (no output for ${secs} s). The conversation may be too long for it: try New chat.`;
+  const name = backend.describe().backend;
+  const ago = `${Math.round(sinceWire / 1000)} s`;
+  if (wire === "request sent") return `${name} did not answer: no response ${ago} after the request was sent. Send again to retry.`;
+  if (wire.startsWith("response ")) return `${name} answered (${wire.slice(9)}) but sent nothing for ${ago}. Send again to retry.`;
+  if (wire === "first bytes") return `${name}'s reply stopped arriving (nothing for ${secs} s). Send again to retry.`;
+  return `${name} stopped responding (no output for ${secs} s). Send again to retry.`;
+}
+
 /** Ask the page to run a tool and wait for its result, or for the prompt to be aborted. */
 function callTool(rid: string, origin: string, call: ToolCall, signal: AbortSignal): Promise<string> {
   // The page sees a host-made id: provider ids vary in format, and the page never needs them.
@@ -188,7 +228,7 @@ function callTool(rid: string, origin: string, call: ToolCall, signal: AbortSign
   const key = `${rid}:${callId}`;
   return new Promise((resolve, reject) => {
     const onAbort = () => {
-      toolWaiters.delete(key);
+      if (toolWaiters.delete(key)) diag.add("tool wait aborted", rid, callId);
       reject(new LLMError("AbortError", "Aborted"));
     };
     if (signal.aborted) return onAbort();
@@ -196,6 +236,7 @@ function callTool(rid: string, origin: string, call: ToolCall, signal: AbortSign
     toolWaiters.set(key, {
       origin,
       resolve: ({ result, isError }) => {
+        diag.add("tool-result matched", rid, `${callId}${isError ? " · error" : ""}`);
         signal.removeEventListener("abort", onAbort);
         toolWaiters.delete(key);
         resolve(isError ? `Error: ${result}` : result);
@@ -227,17 +268,12 @@ async function handle(req: HostRequest): Promise<void> {
       });
     }
     case "create": {
-      if ((sessionCounts()[req.origin] ?? 0) >= req.limits.maxSessions) {
-        // Sites that start a "new chat" without destroying the old session would otherwise get
-        // stuck at the cap forever; evict the oldest one instead of leaking/throwing.
-        const oldest = oldestSession(req.origin);
-        if (oldest) {
-          destroySession(oldest);
-          sessionsChanged();
-        }
-      }
+      // Sites that start a "new chat" without destroying the old session would otherwise get
+      // stuck at the cap forever; evict the least recently used one instead of leaking/throwing.
+      makeRoom(req);
       const picked = await pickBackend(req);
       if (!picked) throw new LLMError("NotSupportedError", "The model is unavailable on this device");
+      diag.add("create: backend picked", rid, picked.id);
       const { backend } = picked;
       const controller = new AbortController();
       running.set(rid, { controller, origin: req.origin });
@@ -275,6 +311,7 @@ async function handle(req: HostRequest): Promise<void> {
         usage: fitted.tokens,
         running: new Set(),
         chain: Promise.resolve(),
+        lastUsed: Date.now(),
       };
       sessions.set(s.id, s);
       sessionsChanged();
@@ -285,7 +322,7 @@ async function handle(req: HostRequest): Promise<void> {
       if ((sessionCounts()[req.origin] ?? 0) >= req.limits.maxSessions) {
         throw new LLMError("QuotaExceededError", "Too many open sessions for this site");
       }
-      const s: Session = { ...src, id: randomId(), owner: req.owner, history: [...src.history], running: new Set(), chain: Promise.resolve() };
+      const s: Session = { ...src, id: randomId(), owner: req.owner, history: [...src.history], running: new Set(), chain: Promise.resolve(), lastUsed: Date.now() };
       sessions.set(s.id, s);
       sessionsChanged();
       return respond(rid, { kind: "result", value: info(s) }, { sessionBackend: s.backendId });
@@ -297,6 +334,7 @@ async function handle(req: HostRequest): Promise<void> {
       running.set(rid, { controller, origin: req.origin });
       s.running.add(controller);
       const run = async () => {
+        diag.add("prompt: running (earlier prompts on the session are done)", rid);
         if (controller.signal.aborted) throw new LLMError("AbortError", "Aborted");
         let working = [...s.history, ...r.input];
         // The prompt's last message and the tool rounds after it are never trimmed.
@@ -342,6 +380,10 @@ async function handle(req: HostRequest): Promise<void> {
           };
           let out = "";
           let result;
+          /** The provider call's last stage, for the stall message (cloud backends). */
+          let wire = "";
+          let wireAt = Date.now();
+          diag.add(`round ${round}: generate`, rid, `${s.backend.kind} ${s.backendId} · ${messages.length} msgs · ${tokens} tok${offered ? ` · ${offered.length} tools` : ""}`);
           try {
             alive();
             const gen = s.backend.generate(
@@ -366,6 +408,12 @@ async function handle(req: HostRequest): Promise<void> {
                   respond(rid, { kind: "tool-input", round, index, name, text });
                 },
                 tools: offered,
+                onActivity: alive,
+                onWire: (stage, info) => {
+                  wire = stage;
+                  wireAt = Date.now();
+                  diag.add(`round ${round}: wire ${stage}`, rid, info);
+                },
                 ...(req.trace ? { onTrace: (t) => respond(rid, { kind: "trace", round, trace: sanitizeTrace(t) as typeof t }) } : {}),
               },
               roundCtl.signal,
@@ -379,9 +427,11 @@ async function handle(req: HostRequest): Promise<void> {
               step = await gen.next();
             }
             result = step.value;
+            diag.add(`round ${round}: generate finished`, rid, `${result.toolCalls?.length ?? 0} tool calls · out ${result.outputTokens} tok`);
           } catch (e) {
+            diag.add(`round ${round}: generate threw`, rid, `${stalled ? "stalled · " : ""}${errInfo(e)}`);
             if (stalled && !controller.signal.aborted) {
-              throw new LLMError("OperationError", `The model stopped responding (no output for ${stallMs / 1000} s). The conversation may be too long for it: try New chat.`);
+              throw new LLMError("OperationError", stallMessage(s.backend, stallMs, wire, Date.now() - wireAt));
             }
             throw e;
           } finally {
@@ -396,6 +446,7 @@ async function handle(req: HostRequest): Promise<void> {
           working = [...messages, { role: "assistant", content: out, ...(calls.length ? { toolCalls: calls } : {}) }];
           if (!calls.length) break;
           const results = await Promise.all(calls.map((c) => callTool(rid, s.origin, c, controller.signal)));
+          diag.add(`round ${round}: all tool results in`, rid);
           working.push(...calls.map((c, i): ChatMessage => ({ role: "tool", toolCallId: c.id, name: c.name, content: results[i] })));
           reportUsage(used + estimateTokens(results.join("")));
         }
@@ -403,6 +454,7 @@ async function handle(req: HostRequest): Promise<void> {
         s.usage = used;
         respond(rid, { kind: "done", inputUsage: s.usage }, { usage: { ...usage, origin: s.origin, backendId: s.backendId, ...(s.backend.kind === "cloud" ? { model: s.backend.describe().name } : {}) } });
       };
+      diag.add("prompt: queued on session", rid, r.sessionId);
       const p = s.chain.then(run, run);
       s.chain = p.catch(() => {});
       try {
@@ -434,11 +486,13 @@ async function handle(req: HostRequest): Promise<void> {
       return;
     }
     case "abort":
+      diag.add(running.has(r.target) ? "abort" : "abort (not running)", r.target);
       running.get(r.target)?.controller.abort();
       return;
     case "tool-result": {
       const w = toolWaiters.get(`${r.target}:${r.callId}`);
       if (w?.origin === req.origin) w.resolve(r);
+      else diag.add("tool-result UNMATCHED (prompt gone or wrong id)", r.target, r.callId);
       return;
     }
   }
@@ -478,9 +532,12 @@ async function handleAdmin(rid: string, op: AdminOp): Promise<unknown> {
     case "revokeOrigin":
       for (const s of [...sessions.values()]) if (s.origin === op.origin) destroySession(s);
       sessionsChanged();
+      disposeModuleSandbox(op.origin);
       return null;
     case "webSearch":
       return tavilySearch(op.apiKey, op.query, op.maxResults, op.includeImages);
+    case "runModuleTool":
+      return runModuleTool(op);
     case "listModels":
       return fetchProviderModels(op.provider, op.apiKey, fetch, AbortSignal.timeout(20_000));
     case "stop": {
@@ -497,6 +554,15 @@ async function handleAdmin(rid: string, op: AdminOp): Promise<unknown> {
       for (const s of [...sessions.values()]) if (s.owner === op.owner) destroySession(s);
       sessionsChanged();
       return null;
+    case "diagnostics":
+      return diag.dump({
+        workerPort: !!port,
+        busy,
+        running: [...running.keys()],
+        toolWaiters: [...toolWaiters.keys()],
+        sessions: [...sessions.values()].map((s) => ({ id: s.id, origin: s.origin, owner: s.owner, backend: s.backendId, messages: s.history.length, usage: s.usage, running: s.running.size, unusedMs: Date.now() - s.lastUsed })),
+        loaded: runtime.loaded,
+      });
   }
 }
 
@@ -541,10 +607,12 @@ async function tavilySearch(apiKey: string, query: string, maxResults: number, i
 
 chrome.runtime.onConnect.addListener((p) => {
   if (p.name !== "llm-host") return;
+  diag.add(port ? "worker connected (replacing an open port)" : "worker connected");
   port = p;
   p.onMessage.addListener((msg: ToHost) => {
     if (msg.type === "req") {
       busy++;
+      diag.add(`got ${msg.req.kind}`, msg.rid, "sessionId" in msg.req ? msg.req.sessionId : msg.req.kind === "abort" || msg.req.kind === "tool-result" ? msg.req.target : undefined);
       handle(msg)
         .catch((e) => respond(msg.rid, { kind: "error", ...toWireError(e) }))
         .finally(() => busy--);
@@ -556,6 +624,7 @@ chrome.runtime.onConnect.addListener((p) => {
     }
   });
   p.onDisconnect.addListener(() => {
+    diag.add(port === p ? "worker disconnected" : "old worker port disconnected");
     if (port === p) port = null;
   });
   sessionsChanged();

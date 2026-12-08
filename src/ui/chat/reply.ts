@@ -25,6 +25,11 @@ export interface ReplyOptions {
   log: ChatLog;
   /** The session to prompt (creating it if needed); reports model download progress. */
   session(onProgress: (fraction: number) => void): Promise<SessionInfo>;
+  /**
+   * Forget the session, so session() makes a new one from the conversation so far. Called when
+   * the host no longer has it (evicted, or lost with the host); the turn is then sent once more.
+   */
+  resetSession?(): void;
   /** The user turn to send. */
   input: ChatMessage;
   /** Run a tool the model called; `card.ask` asks the user first where the tool requires it. */
@@ -65,6 +70,9 @@ export function showAnswer(el: HTMLElement, text: string, markdown = true) {
     hydrateImages(el);
   } else el.textContent = text;
 }
+
+/** The host's answer for a session it doesn't have. */
+const lostSession = (e: unknown) => (e as Error)?.name === "InvalidStateError" && /Unknown or destroyed session/.test((e as Error).message);
 
 export async function streamReply(o: ReplyOptions): Promise<ReplyResult> {
   const markdown = o.markdown ?? (() => true);
@@ -135,86 +143,101 @@ export async function streamReply(o: ReplyOptions): Promise<ReplyResult> {
   setPhase("Starting");
 
   try {
-    const session = await o.session((f) => setPhase(f < 1 ? `Loading model ${Math.round(f * 100)}%` : "Loading model"));
-    setPhase("Waiting for the model");
-    const req = o.client.request<number | undefined>(
-      { kind: "prompt", sessionId: session.sessionId, stream: true, input: [o.input] },
-      {
-        onReasoning: (t) => {
-          if (!thinking) {
+    // A dead port is replaced first, so the session below is made on the new one.
+    await o.client.ensureLive();
+    for (let attempt = 0; ; attempt++) {
+      const session = await o.session((f) => setPhase(f < 1 ? `Loading model ${Math.round(f * 100)}%` : "Loading model"));
+      setPhase("Waiting for the model");
+      const req = o.client.request<number | undefined>(
+        { kind: "prompt", sessionId: session.sessionId, stream: true, input: [o.input] },
+        {
+          onReasoning: (t) => {
+            if (!thinking) {
+              endText();
+              const el = h("div", { class: "pg-text small muted" });
+              thinking = { box: h("details", { class: "pg-thinking", open: true }, h("summary", { class: "small muted" }, "Thinking…"), el), el };
+              add(thinking.box);
+            }
+            thinking.el.textContent += t;
+            thinking.el.scrollTop = thinking.el.scrollHeight;
+            setPhase("Thinking");
+          },
+          onChunk: (t) => {
+            endThinking();
+            if (!text) {
+              text = { el: h("div", { class: "pg-text pg-live" }), source: "" };
+              add(text.el);
+            }
+            answer += t;
+            text.source += t;
+            paint();
+            setPhase("Writing");
+          },
+          onToolInput: (r) => {
+            endThinking();
             endText();
-            const el = h("div", { class: "pg-text small muted" });
-            thinking = { box: h("details", { class: "pg-thinking", open: true }, h("summary", { class: "small muted" }, "Thinking…"), el), el };
-            add(thinking.box);
-          }
-          thinking.el.textContent += t;
-          thinking.el.scrollTop = thinking.el.scrollHeight;
-          setPhase("Thinking");
+            dropDrafts(r.round);
+            const key = `${r.round}:${r.index}`;
+            let d = drafts.get(key);
+            if (!d) {
+              d = { card: toolCard(r.name), round: r.round, name: r.name, matched: false };
+              drafts.set(key, d);
+              add(d.card.el);
+            }
+            if (r.name) d.name = r.name;
+            d.card.append(r.text, r.name);
+            setPhase(d.name ? `Writing a call to ${d.name}` : "Writing a tool call");
+          },
+          onToolCall: (call) => {
+            endThinking();
+            endText();
+            const d = [...drafts.values()].find((x) => !x.matched && (x.name === call.name || !x.name));
+            let card: ToolCard;
+            if (d) {
+              d.matched = true;
+              card = d.card;
+              card.start(call.name, call.arguments);
+            } else {
+              card = toolCard(call.name, call.arguments);
+              add(card.el);
+            }
+            toolsRunning++;
+            setPhase(`Running ${call.name}`);
+            void o.runTool(call, card)
+              .catch((e: Error): ToolOutcome => ({ text: e.message, isError: true }))
+              .then((out) => {
+                card.done(out.text, out.isError, out.value);
+                if (o.client.isPending(req.id)) o.client.send({ kind: "tool-result", target: req.id, callId: call.callId, result: out.text, isError: out.isError }, o.backend);
+              })
+              .finally(() => {
+                toolsRunning--;
+                if (!toolsRunning) setPhase("Waiting for the model");
+              });
+          },
+          onTrace: (t) => {
+            raw.add(t);
+            o.onTrace?.(t);
+          },
+          onUsage: (n) => o.onUsage?.(n),
         },
-        onChunk: (t) => {
-          endThinking();
-          if (!text) {
-            text = { el: h("div", { class: "pg-text pg-live" }), source: "" };
-            add(text.el);
-          }
-          answer += t;
-          text.source += t;
-          paint();
-          setPhase("Writing");
-        },
-        onToolInput: (r) => {
-          endThinking();
-          endText();
-          dropDrafts(r.round);
-          const key = `${r.round}:${r.index}`;
-          let d = drafts.get(key);
-          if (!d) {
-            d = { card: toolCard(r.name), round: r.round, name: r.name, matched: false };
-            drafts.set(key, d);
-            add(d.card.el);
-          }
-          if (r.name) d.name = r.name;
-          d.card.append(r.text, r.name);
-          setPhase(d.name ? `Writing a call to ${d.name}` : "Writing a tool call");
-        },
-        onToolCall: (call) => {
-          endThinking();
-          endText();
-          const d = [...drafts.values()].find((x) => !x.matched && (x.name === call.name || !x.name));
-          let card: ToolCard;
-          if (d) {
-            d.matched = true;
-            card = d.card;
-            card.start(call.name, call.arguments);
-          } else {
-            card = toolCard(call.name, call.arguments);
-            add(card.el);
-          }
-          toolsRunning++;
-          setPhase(`Running ${call.name}`);
-          void o.runTool(call, card)
-            .catch((e: Error): ToolOutcome => ({ text: e.message, isError: true }))
-            .then((out) => {
-              card.done(out.text, out.isError, out.value);
-              if (o.client.isPending(req.id)) o.client.send({ kind: "tool-result", target: req.id, callId: call.callId, result: out.text, isError: out.isError }, o.backend);
-            })
-            .finally(() => {
-              toolsRunning--;
-              if (!toolsRunning) setPhase("Waiting for the model");
-            });
-        },
-        onTrace: (t) => {
-          raw.add(t);
-          o.onTrace?.(t);
-        },
-        onUsage: (n) => o.onUsage?.(n),
-      },
-      o.backend,
-    );
-    id = req.id;
-    o.onStart?.(req.id);
-    const inputUsage = await req.promise;
-    return { answer, session, ...(typeof inputUsage === "number" ? { inputUsage } : {}) };
+        o.backend,
+      );
+      id = req.id;
+      o.onStart?.(req.id);
+      try {
+        const inputUsage = await req.promise;
+        return { answer, session, ...(typeof inputUsage === "number" ? { inputUsage } : {}) };
+      } catch (e) {
+        // The host no longer has the session (evicted, or lost with the host) and nothing ran yet:
+        // start it again from the conversation so far and send the turn once more.
+        if (attempt === 0 && o.resetSession && !answer && toolsRunning === 0 && lostSession(e)) {
+          o.resetSession();
+          setPhase("Starting again");
+          continue;
+        }
+        throw e;
+      }
+    }
   } catch (e) {
     const err = silent
       ? Object.assign(new Error(`No response for ${SILENT_PORT_MS / 60_000} minutes; the connection to the extension was probably lost. Send again or start a New chat.`), { name: "OperationError" })

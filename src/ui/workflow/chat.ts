@@ -1,14 +1,16 @@
 // The canvas side panel's chat: one conversation per scope (the whole workflow, or one step),
 // on that scope's backend, with the enabled tools including the workflow tools. Not saved.
 
-import type { ChatMessage, SessionInfo } from "../../shared/protocol";
+import { MAX_TOOLS, type ChatMessage, type SessionInfo, type ToolDecl } from "../../shared/protocol";
+import type { ModuleToolDecl } from "../../shared/modules";
+import { Attachments, imageInputs, imageStrip } from "../chat/attachments";
 import { Composer } from "../chat/composer";
 import { ChatLog } from "../chat/log";
 import { streamReply, type ToolCallEvent } from "../chat/reply";
 import type { ToolCard } from "../chat/tool-card";
 import { showUsage } from "../chat/usage";
 import { h } from "../dom";
-import type { LlmClient } from "../llm-client";
+import { collectDiagnostics, type LlmClient } from "../llm-client";
 import type { TraceEntry } from "../playground/raw";
 import { declarations, listTools } from "../tools/registry";
 import { runToolWithValue, type RunOptions } from "../tools/run";
@@ -25,6 +27,10 @@ interface ChatState {
   /** What the open session was created with (the Context panel). */
   sent: SentContext | null;
   lastTrace: TraceEntry | null;
+  /** Object URLs of images shown in this conversation; revoked when it is reset. */
+  urls: string[];
+  /** The start-of-chat auto-run question, until answered or the first message. */
+  ask: HTMLElement | null;
 }
 
 export interface ChatDeps {
@@ -34,6 +40,13 @@ export interface ChatDeps {
   backend(scope: Scope): string;
   systemPrompt(scope: Scope): string;
   toolOptions(confirm: RunOptions["confirm"]): RunOptions;
+  /** Tools of the workflow's active modules. */
+  moduleTools(): Promise<ModuleToolDecl[]>;
+  /** Run one; undefined when `name` isn't a tool of an active module. */
+  runModuleTool(name: string, args: Record<string, unknown>): Promise<{ value: unknown } | undefined>;
+  /** The workflow's auto-run setting; null while its scripts aren't allowed (imported, untrusted). */
+  autoRun(): boolean | null;
+  setAutoRun(on: boolean): void;
 }
 
 const RESULT_LIMIT = 8000;
@@ -49,6 +62,10 @@ export class WorkflowChat {
   private generating: string | null = null;
   private toolsStale = false;
   private context: ChatContext;
+  private note = h("span", { class: "small pg-note", role: "status" });
+  private attachments = new Attachments((message) => this.flash(message));
+  /** Whether each backend reads images, from its `info`. */
+  private imageSupport = new Map<string, Promise<boolean>>();
 
   constructor(private deps: ChatDeps) {
     this.context = new ChatContext(() => {
@@ -59,19 +76,55 @@ export class WorkflowChat {
         backend: this.deps.backend(scope),
         sent: s.session ? s.sent : null,
         lastTrace: s.lastTrace,
-        current: async () => ({ system: this.deps.systemPrompt(scope), tools: declarations(await listTools(), { workflow: true }) }),
+        current: async () => ({ system: this.deps.systemPrompt(scope), tools: await this.tools() }),
         renew: () => this.drop(s),
       };
     });
     this.composer = new Composer({
       placeholder: "Ask the model to build or change this scope…",
       onSubmit: () => void this.submit(),
-      above: [this.context.panel],
-      left: [this.heading, this.context.toggle],
-      right: [this.usage, h("button", { type: "button", onclick: () => this.reset() }, "New chat")],
+      above: [this.context.panel, this.attachments.tray],
+      left: [this.heading, this.usage, this.note],
+      right: [h("button", { type: "button", onclick: () => this.reset() }, "New chat")],
+      more: [
+        ...this.attachments.controls,
+        this.context.toggle,
+        h("button", { type: "button", title: "Copy what happened to recent requests (ids and timings, no message text), to report a reply that hangs", onclick: (e: Event) => void this.copyDiagnostics(e.currentTarget as HTMLButtonElement) }, "Diagnostics"),
+      ],
     });
+    // For the browser console and the live e2e test.
+    (globalThis as Record<string, unknown>).__llmDiagnostics = () => collectDiagnostics(this.deps.client);
     // The page calls show() once the workflow is loaded.
     this.element = h("div", { class: "wf-chat" }, this.logBox, this.composer.element);
+    this.attachments.bind(this.composer.input, this.element);
+  }
+
+  private flash(text: string) {
+    this.note.textContent = text;
+    setTimeout(() => this.note.textContent === text && (this.note.textContent = ""), 5000);
+  }
+
+  /** Tell the tray whether the selected scope's backend reads images. */
+  private async checkImages(backend: string) {
+    let known = this.imageSupport.get(backend);
+    if (!known) {
+      known = this.deps.client.request<{ images: boolean }>({ kind: "info" }, {}, backend).promise.then((i) => i.images, () => false);
+      this.imageSupport.set(backend, known);
+    }
+    const on = await known;
+    if (this.deps.backend(this.deps.scope()) === backend) this.attachments.setAccepts(on);
+  }
+
+  private async copyDiagnostics(button: HTMLButtonElement) {
+    const { text } = await collectDiagnostics(this.deps.client);
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+    } catch {
+      console.log(text);
+      button.textContent = "Logged to console";
+    }
+    setTimeout(() => (button.textContent = "Diagnostics"), 2000);
   }
 
   /** The tool registry changed: sessions get the new tools on their next message. */
@@ -86,10 +139,32 @@ export class WorkflowChat {
       const log = new ChatLog(scope === GLOBAL
         ? "Chat about the whole workflow: plan steps, write global styles, datasets and helper scripts."
         : "Chat about this step: write its script, datasets and app. It can open tabs and use the browser tools.", "wf-log");
-      s = { log, session: null, backend: "", transcript: [], sent: null, lastTrace: null };
+      s = { log, session: null, backend: "", transcript: [], sent: null, lastTrace: null, urls: [], ask: null };
       this.chats.set(scope, s);
+      this.askAutoRun(s);
     }
     return s;
+  }
+
+  /** At the start of each chat: should scripts the chat runs go ahead without asking? */
+  private askAutoRun(s: ChatState) {
+    const on = this.deps.autoRun();
+    if (on === null) return;
+    const answer = (yes: boolean) => {
+      this.deps.setAutoRun(yes);
+      s.ask?.remove();
+      s.ask = null;
+      s.log.notice(yes
+        ? "Auto-run is on: steps, scripts and tools go ahead without asking."
+        : "Auto-run is off: you'll be asked before steps run and before “Ask first” tools.");
+    };
+    s.ask = h("div", { class: "pg-ask small" },
+      h("p", {}, "Run scripts without asking in this workflow? Steps, scripts and browser tools the chat or a step calls would go ahead without a prompt. Deleting parts of the workflow and adding modules still ask."),
+      h("div", { class: "row" },
+        h("button", { type: "button", class: on ? "primary" : "", onclick: () => answer(true) }, "Run without asking"),
+        h("button", { type: "button", class: on ? "" : "primary", onclick: () => answer(false) }, "Ask each time"),
+        h("span", { class: "muted" }, `Now: ${on ? "auto-run on" : "ask each time"}`)));
+    s.log.card(s.ask);
   }
 
   /** Show the selected scope's conversation. */
@@ -100,13 +175,21 @@ export class WorkflowChat {
     this.heading.textContent = `${this.deps.label(scope)} · ${this.deps.backend(scope)}`;
     showUsage(this.usage, s.session, s.used);
     this.context.refresh();
+    void this.checkImages(this.deps.backend(scope));
+  }
+
+  /** Settings changed: backends may read images differently now (show() checks again). */
+  forgetBackendInfo() {
+    this.imageSupport.clear();
   }
 
   /** Start the selected scope's conversation over. */
   reset() {
     const scope = this.deps.scope();
     if (this.generating) this.deps.client.abort(this.generating);
-    this.drop(this.state(scope));
+    const s = this.state(scope);
+    this.drop(s);
+    for (const u of s.urls) URL.revokeObjectURL(u);
     this.chats.delete(scope);
     this.show();
   }
@@ -131,7 +214,7 @@ export class WorkflowChat {
     if (s.session) return s.session;
     this.toolsStale = false;
     s.backend = backend;
-    const tools = declarations(await listTools(), { workflow: true });
+    const tools = await this.tools();
     const system = this.deps.systemPrompt(scope);
     s.session = await this.deps.client.request<SessionInfo>(
       {
@@ -156,11 +239,17 @@ export class WorkflowChat {
     }
     if (this.composer.isBusy) return;
     const text = this.composer.input.value.trim();
-    if (!text) return;
+    if (!text && !this.attachments.count) return;
+    const images = this.attachments.take();
     this.composer.input.value = "";
     const scope = this.deps.scope();
     const s = this.state(scope);
-    s.log.bubble("user", h("div", { class: "pg-text" }, text));
+    s.ask?.remove();
+    s.ask = null;
+    s.urls.push(...images.map((i) => i.url));
+    s.log.bubble("user",
+      ...(images.length ? [imageStrip(images)] : []),
+      ...(text ? [h("div", { class: "pg-text" }, text)] : []));
     this.composer.setBusy(true);
     const backend = this.deps.backend(scope);
     const result = await streamReply({
@@ -168,7 +257,11 @@ export class WorkflowChat {
       backend,
       log: s.log,
       session: (onProgress) => this.ensureSession(s, scope, onProgress),
-      input: { role: "user", content: text },
+      resetSession: () => {
+        s.session = null;
+        s.sent = null;
+      },
+      input: { role: "user", content: text, ...(images.length ? { images: imageInputs(images) } : {}) },
       runTool: (call, card) => this.runTool(call, card, backend),
       onStart: (id) => (this.generating = id),
       onTrace: (t) => {
@@ -189,8 +282,22 @@ export class WorkflowChat {
     this.composer.setBusy(false);
   }
 
+  /** The workflow tools first, then active modules' tools, then the other enabled tools (the cap drops from the end). */
+  private async tools(): Promise<ToolDecl[]> {
+    const all = await listTools();
+    const reg = declarations(all, { workflow: true });
+    const mods = (await this.deps.moduleTools().catch(() => [])).map(({ module: _m, ...d }) => d);
+    const modNames = new Set(mods.map((t) => t.name));
+    const wfNames = new Set(all.filter((t) => t.group === "workflow").map((t) => t.name));
+    const rest = reg.filter((t) => !modNames.has(t.name));
+    return [...rest.filter((t) => wfNames.has(t.name)), ...mods, ...rest.filter((t) => !wfNames.has(t.name))].slice(0, MAX_TOOLS);
+  }
+
   private async runTool(call: ToolCallEvent, card: ToolCard, backend: string) {
-    const out = await runToolWithValue(call.name, call.arguments, this.deps.toolOptions((rec) => card.ask(rec)));
+    const mod = await this.deps.runModuleTool(call.name, call.arguments);
+    const out = mod
+      ? { value: mod.value, text: typeof mod.value === "string" ? mod.value : (JSON.stringify(mod.value) ?? "null") }
+      : await runToolWithValue(call.name, call.arguments, this.deps.toolOptions((rec) => card.ask(rec)));
     const limit = backend === "local" || backend.startsWith("local:") ? LOCAL_RESULT_LIMIT : RESULT_LIMIT;
     const text = out.text.length > limit ? `${out.text.slice(0, limit)}\n...[truncated, ${out.text.length} chars total]` : out.text;
     return { text, isError: false, value: out.value };

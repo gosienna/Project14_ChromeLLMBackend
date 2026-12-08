@@ -5,6 +5,9 @@
 import { findBuiltin, type ToolContext } from "./builtin";
 import { registryTools } from "./meta";
 import { getTool, type ToolRecord } from "./registry";
+import { Sandbox } from "../../shared/sandbox";
+
+export { Sandbox, type SandboxRun } from "../../shared/sandbox";
 
 type Args = Record<string, unknown>;
 
@@ -22,7 +25,6 @@ export interface RunOptions {
 
 /** Custom tools calling tools calling tools: stop before it loops. */
 const MAX_DEPTH = 4;
-const SANDBOX_TIMEOUT_MS = 30_000;
 
 /** Run a tool and return its result as text for the model. Throws if it can't or mustn't run. */
 export async function runTool(name: string, args: Args, opts: RunOptions, depth = 0): Promise<string> {
@@ -50,90 +52,6 @@ export async function runToolWithValue(name: string, args: Args, opts: RunOption
     value = await runInSandbox(rec.code ?? "", args, (n, a) => runTool(n, a, opts, depth + 1), rec.name);
   }
   return { text: typeof value === "string" ? value : (JSON.stringify(value) ?? "null"), value };
-}
-
-// ---- Sandbox ------------------------------------------------------------------
-
-type ApiHandler = (method: string, args: unknown[]) => Promise<unknown>;
-
-export interface SandboxRun {
-  /** Plain values on `api` (workflow scripts: input, step). */
-  values?: Record<string, unknown>;
-  /** Extra api methods the parent serves (dotted names nest: "data.get"). */
-  methods?: string[];
-  /** Serves every api call, including callTool. */
-  handle: ApiHandler;
-  timeoutMs?: number;
-  /** The script's name (component or tool), so errors say where in it they happened. */
-  name?: string;
-}
-
-/** One hidden sandbox iframe. reset() throws away the frame (and any code still running in it). */
-export class Sandbox {
-  private frame: HTMLIFrameElement | null = null;
-  private ready: Promise<Window> | null = null;
-  private runs = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; handle: ApiHandler }>();
-  private counter = 0;
-  private listener = (ev: MessageEvent) => this.onMessage(ev);
-
-  private window(): Promise<Window> {
-    return (this.ready ??= new Promise((resolve, reject) => {
-      const frame = (this.frame = document.createElement("iframe"));
-      frame.src = chrome.runtime.getURL("ui/tool-sandbox.html");
-      frame.hidden = true;
-      frame.onload = () => resolve(frame.contentWindow!);
-      frame.onerror = () => reject(new Error("Could not start the tool sandbox"));
-      document.body.append(frame);
-      window.addEventListener("message", this.listener);
-    }));
-  }
-
-  private onMessage(ev: MessageEvent) {
-    if (!this.frame || ev.source !== this.frame.contentWindow) return;
-    const m = ev.data as { type?: string; id?: string; callId?: string; method?: string; args?: unknown[]; result?: unknown; error?: string };
-    const run = m.id ? this.runs.get(m.id) : undefined;
-    if (!run) return;
-    if (m.type === "api") {
-      const reply = (msg: object) => this.frame?.contentWindow?.postMessage({ type: "api-result", id: m.id, callId: m.callId, ...msg }, "*");
-      run.handle(String(m.method), Array.isArray(m.args) ? m.args : []).then(
-        (result) => reply({ result: result === undefined ? null : result }),
-        (e: Error) => reply({ error: e?.message ?? String(e) }),
-      );
-    } else if (m.type === "result") {
-      this.runs.delete(m.id!);
-      if (m.error !== undefined) run.reject(new Error(m.error));
-      else run.resolve(m.result);
-    }
-  }
-
-  async run(code: string, args: Args, opts: SandboxRun): Promise<unknown> {
-    const win = await this.window();
-    const id = `run${++this.counter}`;
-    const timeoutMs = opts.timeoutMs ?? SANDBOX_TIMEOUT_MS;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.runs.delete(id);
-        reject(new Error(`Code did not finish within ${Math.round(timeoutMs / 1000)} s`));
-      }, timeoutMs);
-      this.runs.set(id, {
-        resolve: (v) => (clearTimeout(timer), resolve(v)),
-        reject: (e) => (clearTimeout(timer), reject(e)),
-        handle: opts.handle,
-      });
-      // The sandbox's origin is opaque, so "*" is the only target that reaches it; it holds no secrets.
-      win.postMessage({ type: "run", id, code, args, methods: opts.methods ?? [], values: opts.values ?? {}, ...(opts.name ? { name: opts.name } : {}) }, "*");
-    });
-  }
-
-  /** Stop everything: pending runs reject and the frame is replaced on next use. */
-  reset(reason = "Stopped") {
-    for (const r of this.runs.values()) r.reject(Object.assign(new Error(reason), { name: "AbortError" }));
-    this.runs.clear();
-    this.frame?.remove();
-    this.frame = null;
-    this.ready = null;
-    window.removeEventListener("message", this.listener);
-  }
 }
 
 const shared = new Sandbox();

@@ -21,6 +21,9 @@ import {
   type SiteConfig,
 } from "../shared/settings";
 import { fmtMB, fmtTime, h, send } from "./dom";
+import { listModules } from "../shared/module-store";
+import { moduleBankView } from "./module-bank-view";
+import { grantLevel, withGrant, type GrantLevel } from "../shared/modules";
 
 const app = document.getElementById("app")!;
 let settings: Settings;
@@ -52,6 +55,8 @@ async function listOllamaModels(baseUrl: string): Promise<string[]> {
 
 async function sitesSection(): Promise<HTMLElement> {
   const sites = await getSites();
+  // Bank modules with something a site can call.
+  const callable = (await listModules().catch(() => [])).filter((m) => m.tools.length || m.codeTool);
   const providers = allProviders(settings);
   const backendLabel = (id: string) => (id === "local" ? "Local model" : providers.find((p) => p.id === id)?.name ?? id);
   const enabledBackends = ["local", ...providers.filter((p) => settings.providers[p.id]?.enabled || !p.keyRequired).map((p) => p.id)];
@@ -123,10 +128,33 @@ async function sitesSection(): Promise<HTMLElement> {
       onchange: async (e) => updateSite(site.origin, (s: SiteConfig) => ({ ...s, webSearch: (e.target as HTMLInputElement).checked })),
     }), "Allow web search");
 
+    const moduleAccess = callable.length
+      ? h("details", { class: "small" },
+        h("summary", {}, `Module tools (${site.modules?.length ?? 0} on)`),
+        ...callable.map((m) => {
+          const sel = h("select", { "aria-label": `${m.name} tools for ${site.origin}`, onchange: async () => {
+            const level = sel.value as GrantLevel;
+            await updateSite(site.origin, (s: SiteConfig) => {
+              const next = { ...s };
+              const modules = withGrant(s.modules, m.name, level);
+              if (modules) next.modules = modules;
+              else delete next.modules;
+              return next;
+            });
+          } },
+          h("option", { value: "off" }, "Off"),
+          h("option", { value: "tools" }, "Tools"),
+          ...(m.codeTool ? [h("option", { value: "code" }, "Tools + code tool")] : []));
+          sel.value = grantLevel(site.modules, m.name);
+          if (sel.value === "code" && !m.codeTool) sel.value = "tools";
+          return h("div", { class: "row", title: `localLLM.moduleTools(): ${m.tools.map((t) => t.name).join(", ") || "code tool only"}` }, h("span", {}, m.name), sel);
+        }))
+      : "";
+
     return h("tr", {},
       h("td", {}, h("code", {}, site.origin)),
       h("td", {}, consent),
-      h("td", {}, backendSel, allowed, fallback, h("div", {}, webSearch)),
+      h("td", {}, backendSel, allowed, fallback, h("div", {}, webSearch), moduleAccess),
       h("td", {}, h("div", { class: "row" }, cap, unlimited)),
       h("td", {},
         h("div", { class: "row" },
@@ -706,12 +734,76 @@ async function backendsSection(): Promise<HTMLElement> {
   );
 }
 
-// ---- Playground tools ----------------------------------------------------------
+// ---- Tools (tabs): the extension's built-in tools, and imported modules -----------
+
+const TOOL_TABS = [
+  { id: "builtin", label: "Built-in tools" },
+  { id: "modules", label: "Modules" },
+] as const;
+type ToolTab = (typeof TOOL_TABS)[number]["id"];
+
+const TOOL_TAB_KEY = "options-tool-tab";
+let toolTab: ToolTab = (() => {
+  // options.html#modules (the workflow canvas links here) opens the Modules tab.
+  if (location.hash === "#modules") return "modules";
+  const saved = sessionStorage.getItem(TOOL_TAB_KEY);
+  return saved === "builtin" || saved === "modules" ? saved : "builtin";
+})();
+
+async function toolsSection(): Promise<HTMLElement> {
+  const panels: Record<ToolTab, HTMLElement> = {
+    builtin: await builtinToolsPanel(),
+    // Built once and kept: it refreshes itself, and keeps open tool editors across re-renders.
+    modules: h("div", {}, moduleBankView()),
+  };
+  const buttons = new Map<ToolTab, HTMLElement>();
+  const show = (id: ToolTab) => {
+    toolTab = id;
+    sessionStorage.setItem(TOOL_TAB_KEY, id);
+    for (const [tab, panel] of Object.entries(panels) as Array<[ToolTab, HTMLElement]>) {
+      panel.hidden = tab !== id;
+      const btn = buttons.get(tab)!;
+      btn.setAttribute("aria-selected", String(tab === id));
+      btn.tabIndex = tab === id ? 0 : -1;
+    }
+  };
+  const tabs = h("div", { class: "tabs", role: "tablist", "aria-label": "Tools" },
+    ...TOOL_TABS.map((t) => {
+      const btn = h("button", {
+        type: "button", role: "tab", id: `tab-tools-${t.id}`, "aria-controls": `tools-${t.id}`,
+        onclick: () => show(t.id),
+        onkeydown: (ev: Event) => {
+          const e = ev as KeyboardEvent;
+          if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+          const next = t.id === "builtin" ? "modules" : "builtin";
+          show(next);
+          buttons.get(next)!.focus();
+        },
+      }, t.label);
+      buttons.set(t.id, btn);
+      return btn;
+    }));
+  for (const [tab, panel] of Object.entries(panels) as Array<[ToolTab, HTMLElement]>) {
+    panel.id = `tools-${tab}`;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", `tab-tools-${tab}`);
+    panel.classList.add("tab-panel");
+  }
+  show(toolTab);
+  return section("tools", "Tools",
+    h("p", { class: "small muted" },
+      "Built-in tools come with the extension (browser automation, web search, your own playground tools). Modules are libraries you import (three.js, PDF.js, Chart.js…) with the tools they bring."),
+    tabs,
+    ...Object.values(panels),
+  );
+}
+
+// ---- Built-in tools --------------------------------------------------------------
 
 const TAVILY = "https://api.tavily.com/*";
 const GOOGLE = "https://www.google.com/*";
 
-async function toolsSection(): Promise<HTMLElement> {
+async function builtinToolsPanel(): Promise<HTMLElement> {
   const ks = await keystoreStatus();
   const saved = ks.providers.includes("tavily");
   const granted = await chrome.permissions.contains({ origins: [TAVILY] });
@@ -721,9 +813,9 @@ async function toolsSection(): Promise<HTMLElement> {
   const googleMsg = h("span", { class: "small muted" }, googleGranted ? "Granted" : "");
   const imagesGranted = await chrome.permissions.contains({ origins: ["<all_urls>"] });
   const imagesMsg = h("span", { class: "small muted" }, imagesGranted ? "Granted" : "");
-  return section("tools", "Playground tools",
+  return h("div", { class: "stack" },
     h("p", { class: "small muted" },
-      "The playground can give models the extension's own tools: browser automation, web search, and tools you write. Turn them on in the playground's Tools panel. ",
+      "The playground and workflows can give models the extension's own tools: browser automation, web search, and tools you write. Turn them on in the playground's Tools panel. ",
       "These tools are never available to websites, except web search for sites where you tick \u201cAllow web search\u201d under Sites."),
     h("h2", { style: "margin-top:12px" }, "Web search (Tavily)"),
     h("p", { class: "small muted" }, "The web_search tool uses your Tavily key. It's stored with your other keys and sent only to api.tavily.com."),
@@ -882,6 +974,12 @@ async function render() {
         h("a", { href: "privacy.html" }, "Privacy"))),
     ...parts,
   );
+  if (location.hash === "#modules" && !scrolledToModules) {
+    scrolledToModules = true;
+    document.getElementById("tools")?.scrollIntoView();
+  }
 }
+
+let scrolledToModules = false;
 
 render().catch((e) => app.append(h("p", { class: "warn" }, String(e))));

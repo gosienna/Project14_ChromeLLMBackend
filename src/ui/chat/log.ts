@@ -50,6 +50,12 @@ export class ChatLog {
     this.element.append(h("p", { class: "pg-notice small muted" }, text));
   }
 
+  /** A card between messages (e.g. a question for the user); keeps the empty hint. */
+  card(el: HTMLElement) {
+    this.element.append(el);
+    this.scroll();
+  }
+
   /** Back to the empty state. */
   clear() {
     this.element.replaceChildren(this.empty);

@@ -3,9 +3,13 @@
 
 import { findModel } from "../shared/catalog";
 import { findCloudModel } from "../shared/cloud-models";
-import { randomId, type DistributiveOmit, type ModelInfo, type PageRequest, type PageResponse, type PlaygroundEnvelope } from "../shared/protocol";
+import { randomId, type DistributiveOmit, type ModelInfo, type PageRequest, type PageResponse, type PlaygroundEnvelope, type PortNotice, type UiPing } from "../shared/protocol";
 import { allProviders, getSettings } from "../shared/settings";
 import type { TraceEntry } from "./playground/raw";
+import { DiagLog, timeline, type DiagDump } from "../shared/diag";
+
+/** This page's request diagnostics (shared/diag.ts). */
+export const diag = new DiagLog("page");
 
 
 export interface Handlers {
@@ -23,24 +27,65 @@ export interface Handlers {
 interface Pending extends Handlers {
   resolve: (value: unknown) => void;
   reject: (e: Error) => void;
+  /** Sent on the current port (a request waiting for the liveness check is not yet). */
+  posted: boolean;
 }
 
 export type Request = DistributiveOmit<PageRequest, "id">;
 
+declare const __TEST__: boolean;
+declare const __LIVE__: boolean;
+const FAST = __TEST__ && !__LIVE__;
+
+/**
+ * Chrome stops an idle service worker after 30 s, and the port to it can then go dead without a
+ * disconnect event: whatever is sent on it is lost and the page waits forever. So a port that has
+ * been quiet this long is pinged before it carries a request.
+ */
+const STALE_MS = FAST ? 1_500 : 20_000;
+/** A live router answers a ping at once; no pong in this time means the port is dead. */
+const PING_MS = FAST ? 1_000 : 3_000;
+/** While a request runs, or this long after the last one, a ping every HEARTBEAT_MS keeps the worker up. */
+const KEEP_WARM_MS = 10 * 60_000;
+const HEARTBEAT_MS = 20_000;
+
 export class LlmClient {
   /** The backend used when a request doesn't name one. */
   backend = "local";
-  /** Called when the port drops (extension restart): sessions are gone. */
+  /** Called when the port drops (extension restart, dead port, idle close): sessions are gone. */
   onDisconnect?: () => void;
   private port: chrome.runtime.Port | null = null;
   private pending = new Map<string, Pending>();
+  /** Last message received on the port (or when it was opened). */
+  private lastHeard = 0;
+  /** Last request this page made. */
+  private lastUse = 0;
+  private pongWaiters = new Set<() => void>();
+  private checking: Promise<void> | null = null;
+  /** Posts go out in order, each after the liveness check. */
+  private queue: Promise<void> = Promise.resolve();
+  private heartbeat: ReturnType<typeof setInterval> | undefined;
 
   private connect(): chrome.runtime.Port {
     if (this.port) return this.port;
     const p = chrome.runtime.connect({ name: "llm-playground" });
-    p.onMessage.addListener((res: PageResponse) => {
+    diag.add("port opened");
+    this.lastHeard = Date.now();
+    p.onMessage.addListener((res: PageResponse | PortNotice) => {
+      if (this.port === p) this.lastHeard = Date.now();
+      if (res.kind === "pong") {
+        for (const w of this.pongWaiters) w();
+        this.pongWaiters.clear();
+        return;
+      }
+      if (!("id" in res)) return;
       const w = this.pending.get(res.id);
-      if (!w) return;
+      if (!w) {
+        if (res.kind === "result" || res.kind === "done" || res.kind === "error") diag.add(`late ${res.kind} (request already settled)`, res.id);
+        return;
+      }
+      if (res.kind === "result" || res.kind === "done" || res.kind === "error") diag.end(`got ${res.kind}`, res.id, res.kind === "error" ? `${res.name}: ${res.message}` : undefined);
+      else diag.message("got", res.id, res.kind, res.kind === "tool-call" ? res.name : undefined);
       switch (res.kind) {
         case "chunk":
           return w.onChunk?.(res.text);
@@ -68,25 +113,36 @@ export class LlmClient {
       }
     });
     p.onDisconnect.addListener(() => {
-      if (this.port === p) this.dropPort();
+      diag.add(this.port === p ? "port disconnected by the extension" : "old port disconnected", undefined, chrome.runtime.lastError?.message);
+      if (this.port === p) this.dropPort("The extension restarted; the conversation was reset");
     });
+    this.heartbeat ??= setInterval(() => void this.beat(), HEARTBEAT_MS);
     return (this.port = p);
   }
 
-  /** The port is gone: pending requests fail, sessions are forgotten, the next request connects afresh. */
-  private dropPort() {
+  /**
+   * The port is gone: requests sent on it fail, sessions are forgotten, the next request connects
+   * afresh. Requests still waiting for the liveness check go out on the new port.
+   */
+  private dropPort(reason: string) {
     // The router releases this port's sessions when it goes away.
     this.port = null;
-    for (const w of this.pending.values()) w.reject(Object.assign(new Error("The extension restarted; the conversation was reset"), { name: "OperationError" }));
-    this.pending.clear();
+    const lost = [...this.pending].filter(([, w]) => w.posted);
+    if (lost.length) diag.add("port dropped", undefined, `${lost.length} pending requests fail: ${lost.map(([id]) => id).join(" ")}`);
+    for (const [id, w] of lost) {
+      this.pending.delete(id);
+      w.reject(Object.assign(new Error(reason), { name: "OperationError" }));
+    }
+    clearInterval(this.heartbeat);
+    this.heartbeat = undefined;
     this.onDisconnect?.();
   }
 
-  /** Close a port that went silent (a stopped service worker doesn't always disconnect it) and start over. */
-  reconnect() {
+  /** Close the port and start over: it went silent, or the page has been idle for long. */
+  private closePort(reason: string) {
     const p = this.port;
     if (!p) return;
-    this.dropPort();
+    this.dropPort(reason);
     try {
       p.disconnect();
     } catch {
@@ -94,19 +150,100 @@ export class LlmClient {
     }
   }
 
+  /** Close a port that went silent (a stopped service worker doesn't always disconnect it) and start over. */
+  reconnect() {
+    if (!this.port) return;
+    diag.add("reconnect: port went silent");
+    this.closePort("No response from the extension; the connection was reset");
+  }
+
+  /** Whether the router answers on the current port within PING_MS. */
+  private ping(): Promise<boolean> {
+    const p = this.port;
+    if (!p) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const done = (ok: boolean) => {
+        clearTimeout(timer);
+        this.pongWaiters.delete(onPong);
+        resolve(ok);
+      };
+      const onPong = () => done(true);
+      const timer = setTimeout(() => done(false), PING_MS);
+      this.pongWaiters.add(onPong);
+      try {
+        p.postMessage({ type: "ping" } satisfies UiPing);
+      } catch {
+        done(false);
+      }
+    });
+  }
+
+  /**
+   * Make sure the port is alive before relying on it: one that has been quiet for STALE_MS is
+   * pinged, and replaced when the router does not answer. Callers that hold a session id should
+   * call this before reading it, since a replaced port forgets sessions (onDisconnect).
+   */
+  ensureLive(): Promise<void> {
+    if (!this.port || Date.now() - this.lastHeard < STALE_MS) return Promise.resolve();
+    this.checking ??= this.ping()
+      .then((ok) => {
+        if (ok) return;
+        diag.add("port dead: no answer to a ping; reconnecting", undefined, `quiet for ${Date.now() - this.lastHeard} ms`);
+        this.closePort("The connection to the extension was lost; send again");
+      })
+      .finally(() => (this.checking = null));
+    return this.checking;
+  }
+
+  /** Every HEARTBEAT_MS: keep the worker up while the page is in use, else let the port go. */
+  private async beat() {
+    if (!this.port || this.checking) return;
+    if (this.pending.size === 0 && Date.now() - this.lastUse > KEEP_WARM_MS) {
+      diag.add("idle: closing the port");
+      this.closePort("Idle");
+      return;
+    }
+    if (!(await this.ping()) && this.port) {
+      diag.add("port dead: heartbeat got no answer; reconnecting");
+      this.closePort("The connection to the extension was lost; send again");
+    }
+  }
+
+  /** Send after the liveness check, in call order. */
+  private post(env: PlaygroundEnvelope, id?: string) {
+    this.lastUse = Date.now();
+    this.queue = this.queue
+      .then(() => this.ensureLive())
+      .then(() => {
+        const w = id ? this.pending.get(id) : undefined;
+        if (id && !w) return; // aborted while waiting
+        this.connect().postMessage(env);
+        if (w) w.posted = true;
+      })
+      .catch((e) => {
+        diag.add("send FAILED", id, String((e as Error)?.message ?? e));
+        if (id) {
+          this.pending.get(id)?.reject(Object.assign(new Error("Could not reach the extension; send again"), { name: "OperationError" }));
+          this.pending.delete(id);
+        }
+      });
+  }
+
   request<T>(req: Request, handlers: Handlers = {}, backend = this.backend): { id: string; promise: Promise<T> } {
     const id = randomId();
     const promise = new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, ...handlers });
-      const env: PlaygroundEnvelope = { backend, req: { ...req, id } as PageRequest };
-      this.connect().postMessage(env);
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, posted: false, ...handlers });
     });
+    diag.add(`send ${req.kind}`, id, backend);
+    this.post({ backend, req: { ...req, id } as PageRequest }, id);
     return { id, promise };
   }
 
   /** Fire and forget (destroy, abort, tool-result). */
   send(req: Request, backend = this.backend) {
-    this.connect().postMessage({ backend, req: { ...req, id: randomId() } as PageRequest } satisfies PlaygroundEnvelope);
+    const target = req.kind === "abort" || req.kind === "tool-result" ? req.target : undefined;
+    diag.add(`send ${req.kind}`, target, req.kind === "tool-result" ? `call ${req.callId}${this.pending.has(req.target) ? "" : " · prompt no longer pending"}` : undefined);
+    this.post({ backend, req: { ...req, id: randomId() } as PageRequest });
   }
 
   /** The router drops replies to aborted requests, so settle the request here. */
@@ -119,6 +256,36 @@ export class LlmClient {
   isPending(id: string) {
     return this.pending.has(id);
   }
+
+  /** For diagnostics. */
+  get connected() {
+    return this.port !== null;
+  }
+
+  pendingIds() {
+    return [...this.pending.keys()];
+  }
+}
+
+/**
+ * This page's, the service worker's and the offscreen host's request logs: ids, message kinds,
+ * backends and timings, never prompt or reply text. `text` is one merged timeline.
+ */
+export async function collectDiagnostics(client?: LlmClient): Promise<{ text: string; dumps: DiagDump[] }> {
+  const page = diag.dump(client ? { portOpen: client.connected, pending: client.pendingIds() } : undefined);
+  let remote: DiagDump[];
+  try {
+    const res = (await Promise.race([
+      chrome.runtime.sendMessage({ type: "diagnostics" }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the service worker did not answer within 5 s")), 5000)),
+    ])) as { ok: boolean; value?: DiagDump[]; error?: string };
+    remote = res?.ok && res.value ? res.value : [{ where: "worker", boot: 0, events: [], error: res?.error ?? "no answer" }];
+  } catch (e) {
+    remote = [{ where: "worker", boot: 0, events: [], error: String((e as Error)?.message ?? e) }];
+  }
+  const dumps = [page, ...remote];
+  const header = dumps.map((d) => `# ${d.where}: ${d.error ?? `started ${new Date(d.boot).toISOString()}`}${d.state ? ` · state ${JSON.stringify(d.state)}` : ""}`).join("\n");
+  return { text: `${header}\n\n${timeline(dumps)}`, dumps };
 }
 
 /** Every backend the extension UI can use, as [id, label]: downloaded local models, then enabled providers. */

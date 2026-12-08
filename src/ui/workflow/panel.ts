@@ -1,12 +1,15 @@
 // The canvas side panel: tabs for Chat, Components (scope settings and the component editor),
 // Data (variables, live and editable, with the step's run info; files: images previewed,
-// other types listed for download; datasets read-only),
+// other types listed for download; datasets read-only), Modules (module-bank libraries the
+// workflow uses),
 // Run (run / stop, live logs, last result), App (sandboxed preview) and Tools (the registry,
 // same panel as the playground's). Its scope follows the canvas selection.
 
 import { h } from "../dom";
 import { ToolsPanel } from "../playground/tools-panel";
 import { composeApp } from "./app";
+import { activeModulesWithCode, missingModules } from "./modules";
+import { ModulesTab } from "./modules-tab";
 import type { WorkflowChat } from "./chat";
 import { deleteFile, fileNameFor, formatBytes, isImage, saveFile } from "./data-files";
 import {
@@ -65,6 +68,10 @@ export interface PanelApi {
   running(): boolean;
   allowScripts(): void;
   setAutoRun(on: boolean): void;
+  /** The workflow's active modules changed. */
+  modulesChanged(): void;
+  /** Save, then open `scope`'s app in its own tab. */
+  openAppTab(scope: Scope): Promise<unknown>;
 }
 
 const WIDTH_KEY = "workflow.panelWidth";
@@ -90,8 +97,8 @@ function writePref(key: string, value: string | null) {
   }
 }
 
-type Tab = "chat" | "components" | "data" | "run" | "app" | "tools";
-const TABS: Array<[Tab, string]> = [["chat", "Chat"], ["components", "Components"], ["data", "Data"], ["run", "Run"], ["app", "App"], ["tools", "Tools"]];
+type Tab = "chat" | "components" | "data" | "modules" | "run" | "app" | "tools";
+const TABS: Array<[Tab, string]> = [["chat", "Chat"], ["components", "Components"], ["data", "Data"], ["modules", "Modules"], ["run", "Run"], ["app", "App"], ["tools", "Tools"]];
 
 
 const KIND_HINT: Record<ComponentKind, string> = {
@@ -130,12 +137,15 @@ export class SidePanel {
   private editingVarId: string | null = null;
   /** Variables shown with their full value, by id. */
   private expandedVars = new Set<string>();
+  private modulesTab: ModulesTab;
 
   constructor(private api: PanelApi, chat: WorkflowChat, tools: ToolsPanel) {
+    this.modulesTab = new ModulesTab({ wf: () => api.wf(), commit: () => api.commit(), changed: () => api.modulesChanged(), flash: (t, e) => this.flash(t, e) });
     this.sections = {
       chat: chat.element,
       components: h("div", { class: "wf-section stack" }),
       data: h("div", { class: "wf-section stack wf-data" }),
+      modules: this.modulesTab.element,
       run: h("div", { class: "wf-section stack" }),
       app: h("div", { class: "wf-section wf-app" }),
       tools: h("div", { class: "wf-section" }, tools.element),
@@ -218,6 +228,7 @@ export class SidePanel {
     this.tabBar.replaceChildren(...TABS.map(([id, label]) => h("button", { type: "button", role: "tab", "aria-selected": String(id === this.tab), onclick: () => this.setTab(id) }, label)));
     if (this.tab === "components" && this.editing === null) this.renderComponents();
     if (this.tab === "data" && this.renamingId === null && this.editingVarId === null) this.renderData();
+    if (this.tab === "modules") void this.modulesTab.render();
     if (this.tab === "run") this.renderRun();
     if (this.tab === "app") this.renderApp();
     // Re-inserting the same section would drop focus and scroll position.
@@ -838,7 +849,7 @@ export class SidePanel {
       h("button", { type: "button", disabled: running || !!wf.untrusted || !wf.steps.length, onclick: () => this.api.runAll() }, "Run workflow"),
       h("button", { type: "button", disabled: !running, onclick: () => this.api.stop() }, "Stop"));
     const auto = h("input", { type: "checkbox", checked: autoRuns(wf), disabled: !!wf.untrusted, onchange: () => this.api.setAutoRun(auto.checked) });
-    const autoRun = h("label", { class: "small", title: "Tools this workflow's scripts call, and steps the chat runs, go ahead without asking. Only for this workflow; other “Ask first” prompts stay." },
+    const autoRun = h("label", { class: "small", title: "Steps, scripts and tools the chat or this workflow's scripts call go ahead without asking. Only for this workflow; deleting parts of it and adding modules still ask." },
       auto, " Auto-run: don't ask before tools in this workflow");
     const steps = scope === GLOBAL ? wf.steps : wf.steps.filter((s) => s.id === scope);
     el.replaceChildren(
@@ -892,18 +903,21 @@ export class SidePanel {
   // ---- App ----------------------------------------------------------------------
 
   /** Show the app visible from `scope`; resolves "ok" once it loaded, or what went wrong. */
-  preview(scope: Scope): Promise<string> {
+  async preview(scope: Scope): Promise<string> {
     this.appScope = scope;
     this.tab = "app";
     this.render();
     const wf = this.api.wf();
-    const app = composeApp(wf, scope);
+    // Active module-bank libraries are preloaded in the app (THREE, pdfjsLib…).
+    const [modules, absent] = await Promise.all([activeModulesWithCode(wf).catch(() => []), missingModules(wf).catch(() => [])]);
+    const app = composeApp(wf, scope, modules);
     if (!app) {
       this.appStatus.textContent = "No app here: add an html component named index.html.";
-      return Promise.resolve("No app: add an html component named index.html");
+      return "No app: add an html component named index.html";
     }
     const errors: string[] = [];
     if (app.missing.length) errors.push(`Not found as components: ${app.missing.join(", ")}`);
+    if (absent.length) errors.push(`Active modules missing from the module bank: ${absent.map((m) => m.name).join(", ")}`);
     this.appStatus.textContent = `Showing ${app.entry} from ${scopeLabel(wf, scope)}${errors.length ? ` · ${errors[0]}` : ""}`;
     const frame = this.ensureFrame();
     const html = app.html;
@@ -948,6 +962,7 @@ export class SidePanel {
     return h("div", { class: "row" },
       h("button", { type: "button", class: "primary", onclick: () => void this.preview(scope) }, "Render"),
       full,
+      h("button", { type: "button", title: "Open this app full-window in its own browser tab; it keeps working with this workflow's data and the LLM", onclick: () => void this.api.openAppTab(scope).catch((e: Error) => this.flash(e.message, true)) }, "Open in new tab"),
       h("span", { class: "small muted" }, "Apps run sandboxed; window.workflowApi reaches datasets and the LLM."));
   }
 

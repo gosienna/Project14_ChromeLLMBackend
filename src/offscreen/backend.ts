@@ -19,6 +19,13 @@ export interface GenerateOptions {
    * `index` tells calls of one generation apart; `name` is "" until it is known.
    */
   onToolInput?: ToolInputHandler;
+  /**
+   * Cloud backends: what happens on the wire (request sent, response status, first bytes, end of
+   * the stream), for diagnostics. Never carries content.
+   */
+  onWire?: (stage: string, info?: string) => void;
+  /** Cloud backends: bytes arrived, whatever they are (thinking the adapter drops, usage, keep-alives). */
+  onActivity?: () => void;
 }
 
 export type ToolInputHandler = (index: number, name: string, delta: string) => void;

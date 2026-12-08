@@ -81,6 +81,18 @@ export interface Step {
   lastRun?: RunRecord;
 }
 
+/**
+ * A module-bank module this workflow uses (its apps get the library, its scripts api.module(),
+ * its chat the module's tools). Only the reference travels in exports: name, and where the code
+ * came from so a recipient can add it to their own bank.
+ */
+export interface ModuleRef {
+  name: string;
+  version?: string;
+  /** Download URLs, in load order; absent for uploaded modules. */
+  urls?: string[];
+}
+
 export interface Edge {
   from: string;
   to: string;
@@ -102,14 +114,26 @@ export interface Workflow {
   vars?: Variable[];
   steps: Step[];
   edges: Edge[];
+  /** Active module-bank modules. */
+  modules?: ModuleRef[];
   /** Imported and not yet confirmed by the user: scripts don't run until they are. */
   untrusted?: boolean;
-  /** Auto-run mode: tools its step scripts call, and the chat's step_run, run without asking. Never exported or imported. */
+  /** Auto-run mode: tools its step scripts call, and the chat's step_run and non-workflow tools, run without asking. Never exported or imported. */
   autoRun?: boolean;
 }
 
 /** Whether tool prompts are skipped for this workflow: auto-run is on and its scripts are allowed. */
 export const autoRuns = (wf: Workflow): boolean => !!wf.autoRun && !wf.untrusted;
+
+/** Names of the modules active in a workflow. */
+export const activeModules = (wf: Workflow): string[] => (wf.modules ?? []).map((m) => m.name);
+
+/** Turn a module on (recording where it came from) or off for a workflow. */
+export function setModuleActive(wf: Workflow, ref: ModuleRef, on: boolean): void {
+  const rest = (wf.modules ?? []).filter((m) => m.name !== ref.name);
+  wf.modules = on ? [...rest, ref] : rest;
+  if (!wf.modules.length) delete wf.modules;
+}
 
 /** "global", or a step id. */
 export type Scope = string;

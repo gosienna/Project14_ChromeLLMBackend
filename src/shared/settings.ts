@@ -1,5 +1,6 @@
 // Persistent extension state in chrome.storage.local, and helpers to read it with defaults.
 
+import type { SiteModuleGrant } from "./modules";
 import type { EngineId } from "./catalog";
 import { BUILTIN_PROVIDERS, ollamaProvider, type ProviderDef } from "./providers";
 
@@ -60,6 +61,8 @@ export interface SiteConfig {
   allowFallback: boolean;
   /** The site may call localLLM.search(). Absent: off. */
   webSearch?: boolean;
+  /** Module-bank modules whose tools the site may call (localLLM.moduleTools()), and whether their code tools too. Absent: none. */
+  modules?: SiteModuleGrant[];
 }
 
 export interface UsageEntry {
