@@ -9,7 +9,8 @@
 
 import { h } from "./dom";
 import { backendOptions, LlmClient } from "./llm-client";
-import { composeApp, type AppStepInfo } from "./workflow/app";
+import { composeApp, locateAppError, type AppErrorReport, type AppStepInfo } from "./workflow/app";
+import type { SourceInfo } from "../shared/stack";
 import { runChannelName, type ChannelMessage } from "./workflow/step-channel";
 import { GLOBAL, scopeLabel, type Scope, type Workflow } from "./workflow/model";
 import { activeModulesWithCode, missingModules } from "./workflow/modules";
@@ -64,6 +65,9 @@ const runtime = new Runtime({
   confirmTool: async () => false,
 });
 
+/** The shown app's scripts, to say where its errors happened. */
+let sources: ReadonlyMap<string, SourceInfo> = new Map();
+
 function setStatus(text: string, error = false) {
   status.textContent = text;
   status.classList.toggle("warn-text", error);
@@ -84,6 +88,7 @@ async function render() {
     return;
   }
   const composed = composeApp(wf, scope, modules, runStep);
+  sources = composed?.sources ?? new Map();
   if (!composed) {
     frame.hidden = true;
     setStatus(`No app in ${scopeLabel(wf, scope)}: add an html component named index.html.`, true);
@@ -120,7 +125,7 @@ window.addEventListener("message", (ev: MessageEvent) => {
   } else if (m?.type === "app-loaded") {
     if (status.textContent === "Loading…") setStatus("");
   } else if (m?.type === "app-error") {
-    setStatus(`App error: ${m.message}`, true);
+    setStatus(`App error: ${locateAppError(ev.data as AppErrorReport, sources)}`, true);
   } else if (m?.type === "app-api" && m.callId) {
     const handle = runtime.handler(scope, (line) => setStatus(`log: ${line}`), { app: true });
     handle(String(m.method), Array.isArray(m.args) ? m.args : []).then(

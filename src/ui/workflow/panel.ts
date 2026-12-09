@@ -7,7 +7,9 @@
 
 import { h } from "../dom";
 import { ToolsPanel } from "../playground/tools-panel";
-import { composeApp } from "./app";
+import { composeApp, locateAppError, type AppErrorReport } from "./app";
+import type { TestReport } from "./testing";
+import type { SourceInfo } from "../../shared/stack";
 import type { AppRunEvents, AppStepRun } from "./step-channel";
 import { activeModulesWithCode, missingModules } from "./modules";
 import { ModulesTab } from "./modules-tab";
@@ -28,6 +30,7 @@ import {
   scopeComponents,
   autoRuns,
   isAppStep,
+  isTestName,
   syncEntry,
   type AppSize,
   scopeFiles,
@@ -76,6 +79,9 @@ export interface PanelApi {
   modulesChanged(): void;
   /** Save, then open `scope`'s app in its own tab. */
   openAppTab(scope: Scope): Promise<unknown>;
+  /** Run the scope's *.test.js files (testing.ts); the panel shows the report. */
+  runTests(scope: Scope): Promise<TestReport>;
+  testing(): boolean;
 }
 
 const WIDTH_KEY = "workflow.panelWidth";
@@ -128,8 +134,11 @@ export class SidePanel {
   private editing: string | null = null;
   private appFrame: HTMLIFrameElement | null = null;
   private appScope: Scope = GLOBAL;
-  private appStatus = h("p", { class: "small muted", role: "status" });
+  private appStatus = h("p", { class: "small muted pg-text", role: "status" });
   private appWaiters: Array<(s: string) => void> = [];
+  /** The shown app's scripts (to locate its errors) and the errors it reported since it was rendered. */
+  private appSources: ReadonlyMap<string, SourceInfo> = new Map();
+  private appErrors: string[] = [];
   /** The app document last sent to the frame: sent again if the sandbox page reloads. */
   private appHtml: string | null = null;
   /** The app step whose app the App tab shows while it runs; `full`: the run made the panel full size. */
@@ -877,20 +886,65 @@ export class SidePanel {
       untrusted,
       buttons,
       autoRun,
+      this.testsCard(wf, scope),
       h("p", { class: "small muted" }, `Run opens the step's start URL, then runs its entry script. Each step's return value is the next step's api.input. Browser tools act on the step's current tab; ${autoRuns(wf) ? "auto-run is on, so tools run without asking." : "tools set to “Ask first” ask here."}`),
       this.confirmBox,
       ...steps.map((s) => this.runCard(s)),
     );
   }
 
+  /** The last test report, and the scope it was for. */
+  private tests: { scope: Scope; report?: TestReport; error?: string } | null = null;
+
+  /** Test results (from run_tests or the Run tests button) are shown in the Run tab. */
+  showTests(scope: Scope, result: { report?: TestReport; error?: string }) {
+    this.tests = { scope, ...result };
+    if (this.tab === "run") this.render();
+  }
+
+  private testsCard(wf: Workflow, scope: Scope) {
+    const scopes = scope === GLOBAL ? [GLOBAL, ...wf.steps.map((s) => s.id)] : [scope];
+    const count = scopes.reduce((n, s) => n + scopeComponents(wf, s).filter((c) => c.kind === "script" && isTestName(c.name)).length, 0);
+    const testing = this.api.testing();
+    const run = h("button", {
+      type: "button",
+      disabled: testing || !count || !!wf.untrusted,
+      title: count ? "Run the *.test.js files here. Calls to the LLM, tools and tabs are faked, and writes are thrown away, unless a test asks for real ones." : "No test files here: tests are script components named *.test.js",
+      onclick: () => {
+        this.tests = { scope };
+        this.render();
+        void this.api.runTests(scope).then(
+          (report) => this.showTests(scope, { report }),
+          (e: Error) => this.showTests(scope, { error: e.message }),
+        );
+      },
+    }, testing ? "Testing…" : `Run tests (${count})`);
+    const t = this.tests && this.tests.scope === scope ? this.tests : null;
+    const report = t?.report;
+    return h("section", { class: "card wf-tests stack" },
+      h("div", { class: "row" }, h("strong", {}, "Tests"), h("span", { class: "pg-spacer" }),
+        report ? h("span", { class: `small wf-status wf-status-${report.failed ? "error" : "ok"}` }, `${report.passed}/${report.total} passed`) : "",
+        run),
+      t?.error ? h("pre", { class: "small warn-text wf-run-error" }, t.error) : "",
+      report
+        ? h("ul", { class: "wf-test-list" }, ...report.results.map((r) =>
+          h("li", { class: `wf-test wf-test-${r.status}` },
+            h("span", { class: "small" }, `${r.status === "pass" ? "✓" : "✗"} `, h("code", {}, r.file), ` ${r.name}`, h("span", { class: "muted" }, ` · ${r.ms} ms`)),
+            r.error ? h("pre", { class: "small warn-text wf-run-error" }, r.error) : "",
+            r.appErrors?.length ? h("pre", { class: "small warn-text wf-run-error" }, r.appErrors.join("\n")) : "",
+            r.logs?.length ? h("details", {}, h("summary", { class: "small" }, `Log (${r.logs.length})`), h("pre", { class: "wf-output" }, r.logs.join("\n"))) : "")))
+        : !t && count ? h("p", { class: "small muted" }, `${count} test file${count === 1 ? "" : "s"}. The workflow chat runs them with run_tests.`) : "");
+  }
+
   /** "Ask first" prompts for tools a step script calls. */
   readonly confirmBox = h("div", { class: "wf-confirms stack" });
 
-  confirmTool(name: string, args: Record<string, unknown>, stepTitle: string): Promise<boolean> {
+  /** `who`: a step title, or { subject } for other callers (tests). */
+  confirmTool(name: string, args: Record<string, unknown>, who: string | { subject: string }): Promise<boolean> {
     this.setTab("run");
     return new Promise((resolve) => {
       const box = h("div", { class: "warn stack" },
-        h("p", { class: "small" }, `Step “${stepTitle}” wants to run `, h("code", {}, name)),
+        h("p", { class: "small" }, typeof who === "string" ? `Step “${who}” wants to run ` : `${who.subject} `, h("code", {}, name)),
         h("pre", { class: "pg-tool-args" }, JSON.stringify(args, null, 2)),
         h("div", { class: "row" },
           h("button", { type: "button", class: "primary", onclick: () => answer(true) }, "Run"),
@@ -944,11 +998,15 @@ export class SidePanel {
     this.appStatus.textContent = `${run ? `Step "${run.step.title}" is waiting for you` : `Showing ${app.entry} from ${scopeLabel(wf, scope)}`}${errors.length ? ` · ${errors[0]}` : ""}`;
     const frame = this.ensureFrame();
     const html = (this.appHtml = app.html);
+    this.appSources = app.sources;
+    this.appErrors = [];
     return new Promise((resolve) => {
       const timer = setTimeout(() => finish("The app did not finish loading within 10 s"), 10_000);
       const finish = (s: string) => {
         clearTimeout(timer);
-        resolve(errors.length ? `${s}; ${errors.join("; ")}` : s);
+        // Errors the app reported while loading, each with its component and line.
+        const all = [...(s === "ok" && this.appErrors.length ? [] : [s]), ...this.appErrors.map((e) => `App error: ${e}`), ...errors];
+        resolve(all.length ? all.join("\n") : "ok");
       };
       this.appWaiters.push(finish);
       const post = () => frame.contentWindow?.postMessage({ type: "render", html }, "*");
@@ -1040,10 +1098,12 @@ export class SidePanel {
       this.appFrame.dataset.ready = "1";
       if (this.appHtml !== null) this.appFrame.contentWindow?.postMessage({ type: "render", html: this.appHtml }, "*");
     } else if (m?.type === "app-loaded") {
-      this.appWaiters.splice(0).forEach((f) => f("ok"));
+      // Give scripts that start on load a moment to fail.
+      setTimeout(() => this.appWaiters.splice(0).forEach((f) => f("ok")), 300);
     } else if (m?.type === "app-error") {
-      this.appStatus.textContent = `App error: ${m.message}`;
-      this.appWaiters.splice(0).forEach((f) => f(`App error: ${m.message}`));
+      const located = locateAppError(ev.data as AppErrorReport, this.appSources);
+      if (this.appErrors.length < 10 && !this.appErrors.includes(located)) this.appErrors.push(located);
+      this.appStatus.textContent = `App error: ${located}`;
     } else if (m?.type === "step-done" || m?.type === "step-fail" || m?.type === "step-resize") {
       const a = this.appRun;
       const d = ev.data as { stepId?: string; output?: unknown; message?: string; size?: string };
