@@ -271,3 +271,22 @@ Workflow chat replies sometimes hang with Ollama and Claude alike, so the fault 
   - E2E: `the chat starts its session again when the host no longer has it`.
 - **Known unrelated e2e failures** (already present before this work): `per-origin concurrent session limit` expects `QuotaExceededError`, but the host now evicts the oldest session; the canvas test still expects `Context … tokens`, but the meter now reads `Context … used · … left`.
 
+
+## App steps: a step's web app is how it talks with the user — done (unit + e2e tested)
+
+Plan: `docs/2026-12-09-0031-app-steps.md`. A step script runs to the end in a hidden sandbox and can't ask the user anything. Now a step with its **own** (private) `index.html` is an **app step**. Running it opens the start URL and runs the entry script (both optional), then shows the app and waits. The app does the step's work with the user and ends the step. There is no built-in form: the canvas chat LLM writes whatever UI the step needs, and talks with the user through `workflowApi.llm` from the app.
+
+- **`workflowApi.step`** (`workflow/app.ts` shim):
+  - `current()` → `{ id, title, input }` while it runs as its step (input: the entry script's return value, else the step's input), null in a preview.
+  - `done(output)` → ok, with that output feeding the next steps; `fail(message)` → error.
+  - `resize("panel" | "full" | "tab")`.
+- **Step methods during a run.** While it runs as its step, the app also gets `tool`, `tabs.*`, `vars.define/delete` and `files.delete` (`Runtime.handler({ appStep })`). Tools still go through the "Ask first" prompt, and workflow tools stay denied. A preview refuses these methods.
+- **No timeout.** App steps wait for the user. **Cancel step** (panel or tab) → `stopped`; Stop → `stopped`. The canvas node shows "waiting for you…" and an `app` badge.
+- **Where it shows.** `Step.appSize` sets where the app opens: side panel (default), the whole workflow page (`wf-app-full`: the panel's header, tabs and status are hidden, and only the run bar and the app cover the page), or its own tab (`ui/app.html?…&run=<token>`). It can be set in the step settings, by `step_update appSize`, and in exports. The app can move itself with `resize`.
+- **Own tab.** The canvas still owns the run: the tab forwards workflowApi calls and done/fail/resize over the `workflow-run:<id>` BroadcastChannel (`workflow/step-channel.ts`: `runAppStep`, `TabSurface`). The canvas closes the tab when the step ends. Closing the tab mid-run brings the app back to the panel, where it starts over.
+- **Logs.** They record "app started" and "app finished", never what the user typed. The system prompt tells the model to keep passwords inside the app (e.g. `workflowApi.tool("type_text", …)`) rather than in `done()`, since the output is saved as the step's last result.
+- **Entry scripts.** A script that the step's own html loads with `<script src>` no longer becomes the step's entry (`syncEntry`).
+- **Layout fix.** The panel body is pinned to the panel's stretching grid row (`grid-row: 4`). When the status note was empty and hidden, the body fell into an `auto` row, and the app frame stayed at its 320 px minimum.
+- **App tab no longer reloads.** The side panel keeps the App section attached (hidden on other tabs): detaching it reloaded the iframe and lost the app's state. It also re-sends the app when the sandbox page reports it is ready.
+- **Behaviour change.** Existing steps with a private `index.html` now wait for their app when run, and the app must call `workflowApi.step.done()`.
+- Unit: `isAppStep`, `syncEntry`, `appSize` export/import, `runAppStep` surface moves, cancel, Stop and the tab fallback. E2E: a form app step feeding the next step (no password in the log, step methods refused in a preview); fail, cancel, Stop, moving to a tab, `appSize: "tab"` and closing the tab.

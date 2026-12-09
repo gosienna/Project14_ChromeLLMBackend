@@ -8,6 +8,7 @@
 import { h } from "../dom";
 import { ToolsPanel } from "../playground/tools-panel";
 import { composeApp } from "./app";
+import type { AppRunEvents, AppStepRun } from "./step-channel";
 import { activeModulesWithCode, missingModules } from "./modules";
 import { ModulesTab } from "./modules-tab";
 import type { WorkflowChat } from "./chat";
@@ -26,6 +27,9 @@ import {
   renameFile,
   scopeComponents,
   autoRuns,
+  isAppStep,
+  syncEntry,
+  type AppSize,
   scopeFiles,
   scopeVars,
   setVar,
@@ -126,6 +130,10 @@ export class SidePanel {
   private appScope: Scope = GLOBAL;
   private appStatus = h("p", { class: "small muted", role: "status" });
   private appWaiters: Array<(s: string) => void> = [];
+  /** The app document last sent to the frame: sent again if the sandbox page reloads. */
+  private appHtml: string | null = null;
+  /** The app step whose app the App tab shows while it runs; `full`: the run made the panel full size. */
+  private appRun: { run: AppStepRun; events: AppRunEvents; full: boolean } | null = null;
   private note = h("p", { class: "small", role: "status" });
   /** Object URLs of file blobs, by `${id}:${updatedAt}` (so a changed file gets a new one). */
   private blobUrls = new Map<string, string>();
@@ -231,8 +239,15 @@ export class SidePanel {
     if (this.tab === "modules") void this.modulesTab.render();
     if (this.tab === "run") this.renderRun();
     if (this.tab === "app") this.renderApp();
-    // Re-inserting the same section would drop focus and scroll position.
-    if (this.body.firstElementChild !== this.sections[this.tab]) this.body.replaceChildren(this.sections[this.tab]);
+    // Re-inserting the same section would drop focus and scroll position. The App section stays
+    // in place (hidden when another tab shows): moving or detaching its iframe would reload the
+    // app and lose what the user did in it, a running app step included.
+    const want = this.sections[this.tab];
+    const app = this.sections.app;
+    if (app.parentElement !== this.body) this.body.append(app);
+    for (const c of [...this.body.children]) if (c !== app && c !== want) c.remove();
+    if (want !== app && want.parentElement !== this.body) this.body.insertBefore(want, app);
+    app.hidden = want !== app;
   }
 
   /** Scope changed: close the editor. */
@@ -324,6 +339,11 @@ export class SidePanel {
       step.closeTabsAfter = close.checked;
       this.api.commit();
     } });
+    const appSize = h("select", { "aria-label": "Where the app opens", onchange: () => {
+      if (appSize.value === "full" || appSize.value === "tab") step.appSize = appSize.value;
+      else delete step.appSize;
+      this.api.commit();
+    } }, ...([["panel", "Side panel"], ["full", "Whole workflow page"], ["tab", "Its own browser tab"]] as const).map(([v, label]) => h("option", { value: v, selected: (step.appSize ?? "panel") === v }, label)));
     const del = h("button", { type: "button", class: "danger small", onclick: () => {
       if (del.dataset.armed !== "1") {
         del.dataset.armed = "1";
@@ -344,6 +364,9 @@ export class SidePanel {
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Entry script (what Run executes)"), entry),
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Start URL (opened in a new tab first)"), url),
       h("label", { class: "small" }, close, " Close the tabs this step opens when it finishes"),
+      isAppStep(wf, step)
+        ? h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "App step: where its index.html opens when the step runs"), appSize)
+        : h("p", { class: "small muted" }, "Add a private html component named index.html to make this an app step: running it shows that app, and the app ends the step with workflowApi.step.done(output)."),
       h("div", { class: "row" },
         h("button", { type: "button", class: "small", title: "Download this step, with the workflow's global components and variables, as a .step.json file", onclick: () => this.api.exportStep(step.id) }, "Export step"),
         del));
@@ -421,11 +444,9 @@ export class SidePanel {
         if (err) throw new Error(err);
         const newName = name.value.trim();
         if (c && newName !== c.name) renameComponent(wf, scope, c.name, newName);
-        writeComponent(wf, scope, newName, k, content.value);
-        if (scope !== GLOBAL && k === "script") {
-          const step = wf.steps.find((s) => s.id === scope);
-          if (step && !step.entry) step.entry = newName;
-        }
+        const written = writeComponent(wf, scope, newName, k, content.value);
+        const step = wf.steps.find((s) => s.id === scope);
+        if (step) syncEntry(step, written);
         this.editing = null;
         this.api.commit();
         this.renderComponents();
@@ -904,13 +925,15 @@ export class SidePanel {
 
   /** Show the app visible from `scope`; resolves "ok" once it loaded, or what went wrong. */
   async preview(scope: Scope): Promise<string> {
+    const run = this.appRun?.run;
+    if (run && scope !== run.step.id) return `The app of step "${run.step.title}" is running in the App tab; preview again when it finishes`;
     this.appScope = scope;
     this.tab = "app";
     this.render();
     const wf = this.api.wf();
     // Active module-bank libraries are preloaded in the app (THREE, pdfjsLib…).
     const [modules, absent] = await Promise.all([activeModulesWithCode(wf).catch(() => []), missingModules(wf).catch(() => [])]);
-    const app = composeApp(wf, scope, modules);
+    const app = composeApp(wf, scope, modules, run ? run.step : null);
     if (!app) {
       this.appStatus.textContent = "No app here: add an html component named index.html.";
       return "No app: add an html component named index.html";
@@ -918,9 +941,9 @@ export class SidePanel {
     const errors: string[] = [];
     if (app.missing.length) errors.push(`Not found as components: ${app.missing.join(", ")}`);
     if (absent.length) errors.push(`Active modules missing from the module bank: ${absent.map((m) => m.name).join(", ")}`);
-    this.appStatus.textContent = `Showing ${app.entry} from ${scopeLabel(wf, scope)}${errors.length ? ` · ${errors[0]}` : ""}`;
+    this.appStatus.textContent = `${run ? `Step "${run.step.title}" is waiting for you` : `Showing ${app.entry} from ${scopeLabel(wf, scope)}`}${errors.length ? ` · ${errors[0]}` : ""}`;
     const frame = this.ensureFrame();
-    const html = app.html;
+    const html = (this.appHtml = app.html);
     return new Promise((resolve) => {
       const timer = setTimeout(() => finish("The app did not finish loading within 10 s"), 10_000);
       const finish = (s: string) => {
@@ -929,22 +952,56 @@ export class SidePanel {
       };
       this.appWaiters.push(finish);
       const post = () => frame.contentWindow?.postMessage({ type: "render", html }, "*");
+      // A frame still loading gets it from its app-sandbox-ready message.
       if (frame.dataset.ready === "1") post();
-      else frame.addEventListener("load", post, { once: true });
     });
   }
 
   private ensureFrame(): HTMLIFrameElement {
     if (this.appFrame) return this.appFrame;
     const frame = (this.appFrame = h("iframe", { class: "wf-app-frame", title: "Workflow app preview", src: chrome.runtime.getURL("ui/app-sandbox.html") }));
-    frame.addEventListener("load", () => (frame.dataset.ready = "1"));
     return frame;
+  }
+
+  // ---- App steps: the step's app runs here (side panel, or the whole page when "full") ------
+
+  /** Show a running app step's app; it ends the step with events.done / fail / cancel. */
+  async startAppRun(run: AppStepRun, events: AppRunEvents) {
+    this.appRun = { run, events, full: false };
+    this.resizeAppRun(run.size);
+    const r = await this.preview(run.step.id);
+    if (r.startsWith("No app")) events.fail(r);
+  }
+
+  resizeAppRun(size: AppStepRun["size"]) {
+    const a = this.appRun;
+    if (!a) return;
+    const isFull = this.element.classList.contains("wf-app-full");
+    if (size === "full" && !isFull) {
+      this.element.classList.add("wf-app-full");
+      a.full = true;
+    } else if (size === "panel" && isFull && a.full) {
+      this.element.classList.remove("wf-app-full");
+      a.full = false;
+    }
+    if (this.tab === "app") this.renderApp();
+  }
+
+  /** The run ended (done, fail, cancel, Stop, or it moved to its own tab). */
+  endAppRun() {
+    const a = this.appRun;
+    if (!a) return;
+    this.appRun = null;
+    if (a.full) this.element.classList.remove("wf-app-full");
+    this.appFrame?.contentWindow?.postMessage({ type: "step-run", step: null }, "*");
+    this.appStatus.textContent = `Step "${a.run.step.title}" ended.`;
+    if (this.tab === "app") this.renderApp();
   }
 
   private renderApp() {
     const frame = this.ensureFrame();
     const wf = this.api.wf();
-    const scope = this.api.scope();
+    const scope = this.appRun?.run.step.id ?? this.api.scope();
     const el = this.sections.app;
     const full = h("button", { type: "button", onclick: () => {
       this.element.classList.toggle("wf-app-full");
@@ -959,6 +1016,15 @@ export class SidePanel {
   }
 
   private appBar(scope: Scope, full: HTMLElement) {
+    const a = this.appRun;
+    if (a) {
+      return h("div", { class: "row wf-app-run" },
+        h("strong", { class: "small" }, `Running: ${a.run.step.title}`),
+        full,
+        h("button", { type: "button", title: "Move this step's app to its own browser tab", onclick: () => a.events.resize("tab") }, "Open in new tab"),
+        h("span", { class: "pg-spacer" }),
+        h("button", { type: "button", class: "danger", title: "Stop this step without a result", onclick: () => a.events.cancel() }, "Cancel step"));
+    }
     return h("div", { class: "row" },
       h("button", { type: "button", class: "primary", onclick: () => void this.preview(scope) }, "Render"),
       full,
@@ -969,14 +1035,27 @@ export class SidePanel {
   private onAppMessage(ev: MessageEvent) {
     if (!this.appFrame || ev.source !== this.appFrame.contentWindow) return;
     const m = ev.data as { type?: string; callId?: string; method?: string; args?: unknown[]; message?: string };
-    if (m?.type === "app-loaded") {
+    if (m?.type === "app-sandbox-ready") {
+      // The sandbox page (re)loaded: it shows nothing until it gets the app.
+      this.appFrame.dataset.ready = "1";
+      if (this.appHtml !== null) this.appFrame.contentWindow?.postMessage({ type: "render", html: this.appHtml }, "*");
+    } else if (m?.type === "app-loaded") {
       this.appWaiters.splice(0).forEach((f) => f("ok"));
     } else if (m?.type === "app-error") {
       this.appStatus.textContent = `App error: ${m.message}`;
       this.appWaiters.splice(0).forEach((f) => f(`App error: ${m.message}`));
+    } else if (m?.type === "step-done" || m?.type === "step-fail" || m?.type === "step-resize") {
+      const a = this.appRun;
+      const d = ev.data as { stepId?: string; output?: unknown; message?: string; size?: string };
+      if (!a || (m.type !== "step-resize" && d.stepId !== a.run.step.id)) return;
+      if (m.type === "step-done") a.events.done(d.output ?? null);
+      else if (m.type === "step-fail") a.events.fail(String(d.message ?? ""));
+      else a.events.resize(d.size === "full" || d.size === "tab" ? d.size : "panel");
     } else if (m?.type === "app-api" && m.callId) {
       const scope = this.appScope;
-      const handle = this.api.runtime.handler(scope, (line) => (this.appStatus.textContent = `log: ${line}`), { app: true });
+      const run = this.appRun?.run;
+      // A running app step's app gets the step methods (tool, tabs…); a preview gets the app subset.
+      const handle = run && run.step.id === scope ? run.handle : this.api.runtime.handler(scope, (line) => (this.appStatus.textContent = `log: ${line}`), { app: true });
       handle(String(m.method), Array.isArray(m.args) ? m.args : []).then(
         (result) => this.appFrame?.contentWindow?.postMessage({ type: "app-api-result", callId: m.callId, result: result ?? null }, "*"),
         (e: Error) => this.appFrame?.contentWindow?.postMessage({ type: "app-api-result", callId: m.callId, error: e.message }, "*"),

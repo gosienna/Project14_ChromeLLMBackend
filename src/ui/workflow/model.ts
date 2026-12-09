@@ -71,6 +71,8 @@ export interface Step {
   startUrl?: string;
   /** Close the tabs this step opened when it finishes. */
   closeTabsAfter?: boolean;
+  /** Where an app step's app opens when it runs (default "panel"). */
+  appSize?: AppSize;
   /** Reserved for sub-steps. */
   parentId?: string;
   components: Component[];
@@ -222,6 +224,39 @@ export function resolveComponent(wf: Workflow, scope: Scope, name: string): { co
     if (component) return { component, scope: s };
   }
   return undefined;
+}
+
+/** Where a running app step's app is shown: the side panel, the whole workflow page, or its own tab. */
+export const APP_SIZES = ["panel", "full", "tab"] as const;
+export type AppSize = (typeof APP_SIZES)[number];
+export const isAppSize = (v: unknown): v is AppSize => (APP_SIZES as readonly unknown[]).includes(v);
+
+/**
+ * An app step has its own (private) html component named index.html: running it shows that app,
+ * which does the step's work with the user and ends the step with workflowApi.step.done().
+ */
+export function isAppStep(wf: Workflow, step: Step): boolean {
+  const found = resolveComponent(wf, step.id, "index.html");
+  return !!found && found.scope === step.id && found.component.kind === "html";
+}
+
+/** Script names the step's own html components load with <script src="…">: app code, not step scripts. */
+function appScriptNames(step: Step): Set<string> {
+  const names = new Set<string>();
+  for (const c of step.components) {
+    if (c.kind !== "html") continue;
+    for (const m of c.content.matchAll(/<script\b[^>]*\bsrc\s*=\s*(["'])(.*?)\1/gi)) names.add(m[2].replace(/^\.\//, ""));
+  }
+  return names;
+}
+
+/**
+ * After `written` was saved in `step`: a step's first script becomes its entry, unless its own html
+ * loads it as app code; and html that loads the entry script as app code takes it back out.
+ */
+export function syncEntry(step: Step, written: Component): void {
+  if (written.kind === "script" && !step.entry && !appScriptNames(step).has(written.name)) step.entry = written.name;
+  else if (written.kind === "html" && step.entry && appScriptNames(step).has(step.entry)) delete step.entry;
 }
 
 /** Every component visible from `scope`, nearer scopes shadowing farther ones. */

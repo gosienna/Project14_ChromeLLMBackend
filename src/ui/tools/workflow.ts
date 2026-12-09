@@ -37,7 +37,7 @@ import type { BuiltinTool, ToolContext } from "./builtin";
 import { getModule, listModules, updateModule } from "../../shared/module-store";
 import { moduleRef, moduleToolDecls, moduleSize, validateTool, type BankModule } from "../../shared/modules";
 import { addModuleFromUrls } from "../module-bank";
-import { activeModules, setModuleActive } from "../workflow/model";
+import { activeModules, isAppSize, isAppStep, setModuleActive, syncEntry } from "../workflow/model";
 
 type Args = Record<string, unknown>;
 
@@ -145,6 +145,7 @@ export function describeWorkflow(wf: Workflow, current: Scope) {
         backend: s.backend ?? null,
         entry: s.entry ?? null,
         startUrl: s.startUrl ?? null,
+        ...(isAppStep(wf, s) ? { appStep: true, appSize: s.appSize ?? "panel" } : {}),
         components: brief(wf, s.id),
         files: briefFiles(wf, s.id),
         vars: briefVars(wf, s.id),
@@ -199,7 +200,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     confirm: false,
     defaultEnabled: true,
     description:
-      "Change a step: title, instruction, the backend its api.llm() calls use, its entry script (a script component Run executes), a start URL opened in a new tab before the script runs, and whether to close its tabs afterwards. Pass an empty string to clear backend, entry or startUrl.",
+      "Change a step: title, instruction, the backend its api.llm() calls use, its entry script (a script component Run executes), a start URL opened in a new tab before the script runs, whether to close its tabs afterwards, and where an app step's app opens (appSize). Pass an empty string to clear backend, entry or startUrl.",
     inputSchema: obj({
       step: STEP,
       title: { type: "string" },
@@ -208,6 +209,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
       entry: { type: "string", description: "Name of a script component visible from the step" },
       startUrl: { type: "string", description: "http(s) URL" },
       closeTabsAfter: { type: "boolean" },
+      appSize: { type: "string", enum: ["panel", "full", "tab"], description: "App steps (a private index.html): where the app opens when the step runs. panel (default) for a few inputs; full (the whole workflow page) or tab (its own browser tab) for drawing, editors, long text" },
     }),
     run: async (args, ctx) => {
       const h = host(ctx);
@@ -233,6 +235,11 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
         else delete step.startUrl;
       }
       if (typeof args.closeTabsAfter === "boolean") step.closeTabsAfter = args.closeTabsAfter;
+      if (args.appSize !== undefined) {
+        if (!isAppSize(args.appSize)) throw new Error("appSize must be panel, full or tab");
+        if (args.appSize === "panel") delete step.appSize;
+        else step.appSize = args.appSize;
+      }
       h.commit();
       return { ok: true, id: step.id };
     },
@@ -316,11 +323,8 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
       const wf = h.get();
       const scope = scopeOf(h, args.scope);
       const c = writeComponent(wf, scope, String(args.name ?? ""), String(args.kind ?? "") as ComponentKind, String(args.content ?? ""));
-      // A step's first script becomes its entry.
-      if (scope !== GLOBAL && c.kind === "script") {
-        const step = requireStep(wf, scope);
-        step.entry ??= c.name;
-      }
+      // A step's first script becomes its entry (not app code its html loads).
+      if (scope !== GLOBAL) syncEntry(requireStep(wf, scope), c);
       h.commit();
       return { ok: true, name: c.name, scope: scopeLabel(wf, scope) };
     },

@@ -6,7 +6,7 @@
 // untrusted copy with fresh ids. A step file (`<title>.step.json`) carries one step plus the
 // workflow's globals; importing it into a workflow locks that workflow again (see insertImportedStep).
 
-import { checkVarValue, COMPONENT_KINDS, LIMITS, newId, runOrder, validateContent, validateName, VARIABLE_KINDS, type Component, type ComponentKind, type FileMeta, type Step, type ModuleRef, type Variable, type VariableKind, type Workflow } from "./model";
+import { checkVarValue, COMPONENT_KINDS, isAppSize, LIMITS, newId, runOrder, validateContent, validateName, VARIABLE_KINDS, type Component, type ComponentKind, type FileMeta, type Step, type ModuleRef, type Variable, type VariableKind, type Workflow } from "./model";
 import { MODULE_NAME } from "../../shared/modules";
 
 export const FORMAT = "agent-browser-toolkit/workflow";
@@ -106,7 +106,7 @@ export function summarize(wf: Workflow): string {
   return lines.join("\n");
 }
 
-function portableStep({ id, title, instruction, position, backend, entry, startUrl, closeTabsAfter, components, vars }: Step): PortableStep {
+function portableStep({ id, title, instruction, position, backend, entry, startUrl, closeTabsAfter, appSize, components, vars }: Step): PortableStep {
   return {
     id,
     title,
@@ -116,6 +116,7 @@ function portableStep({ id, title, instruction, position, backend, entry, startU
     ...(entry ? { entry } : {}),
     ...(startUrl ? { startUrl } : {}),
     ...(closeTabsAfter ? { closeTabsAfter } : {}),
+    ...(appSize && appSize !== "panel" ? { appSize } : {}),
     components: components.map(portableComponent),
     ...portableVars(vars),
   };
@@ -284,7 +285,7 @@ function moduleRefs(v: unknown): ModuleRef[] {
 /** One step from a file, with a fresh id. Strict: unknown fields are refused. */
 function parseStep(s: unknown, at: string, index: number): { oldId: string; step: Step } {
   if (!isObj(s)) throw new Error(`${at} must be an object`);
-  only(s, ["id", "title", "instruction", "position", "backend", "entry", "startUrl", "closeTabsAfter", "components", "vars"], at);
+  only(s, ["id", "title", "instruction", "position", "backend", "entry", "startUrl", "closeTabsAfter", "appSize", "components", "vars"], at);
   const oldId = str(s.id, `${at}.id`, 64)!;
   const position = isObj(s.position) ? { x: num(s.position.x, `${at}.position.x`), y: num(s.position.y, `${at}.position.y`) } : { x: 360 + index * 320, y: 80 };
   const comps = components(s.components ?? [], `${at}.components`);
@@ -292,6 +293,7 @@ function parseStep(s: unknown, at: string, index: number): { oldId: string; step
   const entry = str(s.entry, `${at}.entry`, LIMITS.nameLength, true);
   if (entry !== undefined && !comps.some((c) => c.name === entry)) throw new Error(`${at}: entry "${entry}" is not one of its components`);
   if (s.closeTabsAfter !== undefined && typeof s.closeTabsAfter !== "boolean") throw new Error(`${at}.closeTabsAfter must be true or false`);
+  if (s.appSize !== undefined && !isAppSize(s.appSize)) throw new Error(`${at}.appSize must be panel, full or tab`);
   const backend = backendId(s.backend, `${at}.backend`);
   const startUrl = httpUrl(str(s.startUrl, `${at}.startUrl`, 2048, true), `${at}.startUrl`);
   return {
@@ -305,6 +307,7 @@ function parseStep(s: unknown, at: string, index: number): { oldId: string; step
       ...(entry ? { entry } : {}),
       ...(startUrl ? { startUrl } : {}),
       ...(s.closeTabsAfter ? { closeTabsAfter: true } : {}),
+      ...(isAppSize(s.appSize) && s.appSize !== "panel" ? { appSize: s.appSize } : {}),
       components: comps,
       ...(stepVars.length ? { vars: stepVars } : {}),
     },

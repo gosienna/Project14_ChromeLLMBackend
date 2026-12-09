@@ -5,7 +5,8 @@
 
 import { h } from "../dom";
 import { hasApp } from "./app";
-import { GLOBAL, previewValue, type Component, type Scope, type Step, type Variable, type Workflow } from "./model";
+import type { StepState } from "./runtime";
+import { GLOBAL, isAppStep, previewValue, type Component, type Scope, type Step, type Variable, type Workflow } from "./model";
 
 export interface CanvasEvents {
   select(scope: Scope): void;
@@ -39,7 +40,7 @@ export class Canvas {
   private zoomLabel = h("span", { class: "small muted" });
   private wf!: Workflow;
   private selected: Scope = GLOBAL;
-  private states = new Map<string, "running" | "idle">();
+  private states = new Map<string, StepState>();
   private nodes = new Map<string, HTMLElement>();
   private spaceDown = false;
 
@@ -56,7 +57,7 @@ export class Canvas {
     this.bindPanZoom();
   }
 
-  render(wf: Workflow, selected: Scope, states: Map<string, "running" | "idle">) {
+  render(wf: Workflow, selected: Scope, states: Map<string, StepState>) {
     this.wf = wf;
     this.selected = selected;
     this.states = states;
@@ -90,14 +91,15 @@ export class Canvas {
   }
 
   private stepNode(step: Step, index: number) {
-    const running = this.states.get(step.id) === "running";
-    const status = running ? "running…" : step.lastRun ? `${step.lastRun.status} · ${(step.lastRun.ms / 1000).toFixed(1)} s` : "not run";
+    const state = this.states.get(step.id) ?? "idle";
+    const running = state !== "idle";
+    const status = state === "waiting" ? "waiting for you…" : running ? "running…" : step.lastRun ? `${step.lastRun.status} · ${(step.lastRun.ms / 1000).toFixed(1)} s` : "not run";
     const head = h("header", { class: "wf-node-head", title: "Drag to move" },
       h("span", { class: "wf-step-num" }, String(index + 1)),
       h("strong", { class: "wf-step-title" }, step.title));
     const handle = h("span", { class: "wf-handle", title: "Drag onto another step: it runs after this one" }, "●");
     const el = h("section", {
-      class: `wf-node wf-step${this.selected === step.id ? " selected" : ""}${running ? " running" : ""}${step.lastRun?.status === "error" ? " failed" : ""}`,
+      class: `wf-node wf-step${this.selected === step.id ? " selected" : ""}${running ? " running" : ""}${state === "waiting" ? " waiting" : ""}${step.lastRun?.status === "error" ? " failed" : ""}`,
       style: `left:${step.position.x}px;top:${step.position.y}px;width:${NODE_W}px`,
       "data-scope": step.id,
     },
@@ -108,9 +110,10 @@ export class Canvas {
       varLines(step.vars),
       h("div", { class: "row wf-node-actions" },
         h("span", { class: "wf-badge", title: "Backend for this step's LLM calls" }, step.backend ?? "inherit"),
-        h("span", { class: `small wf-status wf-status-${running ? "running" : (step.lastRun?.status ?? "none")}` }, status),
+        h("span", { class: `small wf-status wf-status-${running ? state : (step.lastRun?.status ?? "none")}` }, status),
         h("span", { class: "pg-spacer" }),
         step.startUrl ? h("button", { type: "button", class: "small", title: "Open the start URL in a new tab and make it this step's current tab", onclick: (e: Event) => (e.stopPropagation(), this.on.openTab(step.id)) }, "Tab") : "",
+        isAppStep(this.wf, step) ? h("span", { class: "wf-badge", title: "App step: running it shows its app (index.html), which ends the step" }, "app") : "",
         hasApp(this.wf, step.id) ? h("button", { type: "button", class: "small", onclick: (e: Event) => (e.stopPropagation(), this.on.preview(step.id)) }, "App") : "",
         h("button", { type: "button", class: "small primary", disabled: running, onclick: (e: Event) => (e.stopPropagation(), this.on.runStep(step.id)) }, "Run")),
       handle);

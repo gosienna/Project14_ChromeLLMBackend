@@ -10,7 +10,8 @@ import type { ToolRecord } from "../tools/registry";
 import { runTool, Sandbox } from "../tools/run";
 import { activeModuleLib, ModuleToolRunner } from "./modules";
 import { blobToDataUrl, bytesToBase64, deleteFile, describeFile, readFile, saveFile, sniffImageMime, toBlob } from "./data-files";
-import { GLOBAL, predecessors, resolveBackend, resetVars, resolveComponent, resolveVar, runOrder, setVar, defineVar, deleteVar, visibleFiles, visibleVars, previewValue, VARIABLE_KINDS, type VariableKind, writeComponent, type RunRecord, type Scope, type Step, type Workflow } from "./model";
+import type { AppStepRun } from "./step-channel";
+import { GLOBAL, isAppStep, predecessors, resolveBackend, resetVars, resolveComponent, resolveVar, runOrder, setVar, defineVar, deleteVar, visibleFiles, visibleVars, previewValue, VARIABLE_KINDS, type VariableKind, writeComponent, type RunRecord, type Scope, type Step, type Workflow } from "./model";
 
 type Args = Record<string, unknown>;
 
@@ -35,9 +36,17 @@ export interface RuntimeHost {
   fallbackBackend(): string;
   /** Ask the user before a tool marked "ask first" runs from a step. */
   confirmTool(rec: ToolRecord, args: Args, stepId: string): Promise<boolean>;
+  /**
+   * Show an app step's app until it ends the step (workflowApi.step.done / fail); resolves with
+   * its output. `signal` aborts on Stop. Only the canvas runs app steps.
+   */
+  runApp?(run: AppStepRun, signal: AbortSignal): Promise<unknown>;
   onLog?(stepId: string, line: string): void;
-  onState?(stepId: string, state: "running" | "idle"): void;
+  onState?(stepId: string, state: StepState): void;
 }
+
+/** "waiting": an app step's app is waiting for the user. */
+export type StepState = "running" | "waiting" | "idle";
 
 /** Tabs opened by workflow runs on this page; `current` is what browser tools default to. */
 export class RunContext {
@@ -168,6 +177,8 @@ export class Runtime {
   /** Tools of the workflow's active modules (step scripts' api.tool and the canvas chat). */
   readonly moduleTools = new ModuleToolRunner();
   private requests = new Set<string>();
+  /** App steps in progress (Stop aborts them). */
+  private appRuns = new Set<AbortController>();
   private running: string | null = null;
   private stopped = false;
 
@@ -224,9 +235,10 @@ export class Runtime {
 
   /**
    * Serve one api call from a step script (`stepScope` = its step) or an app (`app` = true: only
-   * APP_METHODS). `opened` collects the tabs this step opened.
+   * APP_METHODS, unless `appStep`: the app is running as its step and gets the step methods too,
+   * except modules.code). `opened` collects the tabs this step opened.
    */
-  handler(scope: Scope, log: (line: string) => void, opts: { app?: boolean; opened?: Set<number>; stepId?: string } = {}) {
+  handler(scope: Scope, log: (line: string) => void, opts: { app?: boolean; appStep?: boolean; opened?: Set<number>; stepId?: string } = {}) {
     const wf = () => this.host.get();
     return async (method: string, a: unknown[]): Promise<unknown> => {
       switch (method) {
@@ -293,7 +305,7 @@ export class Runtime {
           return { ok: true, ...describeFile(r.file, r.scope) };
         }
       }
-      if (opts.app) throw new Error(`workflowApi.${method} is not available in apps`);
+      if (opts.app && !opts.appStep) throw new Error(`workflowApi.${method} works only while the app runs as its step`);
       switch (method) {
         case "vars.delete": {
           const found = resolveVar(wf(), scope, String(a[0] ?? ""));
@@ -410,8 +422,30 @@ export class Runtime {
           timeoutMs: STEP_TIMEOUT_MS,
           name: found.component.name,
         });
-      } else if (!step.startUrl) {
-        log("Nothing to run: give the step an entry script or a start URL");
+      }
+      if (isAppStep(wf, step)) {
+        if (!this.host.runApp) throw new Error("App steps run on the workflow canvas");
+        const ctrl = new AbortController();
+        this.appRuns.add(ctrl);
+        log("app started: waiting for the user");
+        this.host.onState?.(step.id, "waiting");
+        try {
+          output = await this.host.runApp(
+            {
+              // The app works on what the entry script returned, else on the step's input.
+              step: { id: step.id, title: step.title, input: step.entry ? output : input },
+              size: step.appSize ?? "panel",
+              handle: this.handler(step.id, log, { app: true, appStep: true, opened, stepId: step.id }),
+            },
+            ctrl.signal,
+          );
+        } finally {
+          this.appRuns.delete(ctrl);
+        }
+        // Never the output itself: an app may return what the user typed (a password, say).
+        log("app finished");
+      } else if (!step.entry && !step.startUrl) {
+        log("Nothing to run: give the step an entry script, a start URL or an app (a private index.html)");
       }
       record = { status: "ok", startedAt, ms: Date.now() - startedAt, input: recordedInput, output, logs };
     } catch (e) {
@@ -457,6 +491,8 @@ export class Runtime {
     this.stopped = true;
     for (const id of this.requests) this.host.client.abort(id);
     this.requests.clear();
+    for (const c of this.appRuns) c.abort();
+    this.appRuns.clear();
     this.sandbox.reset("Stopped");
     this.moduleTools.reset();
   }

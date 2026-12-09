@@ -285,6 +285,8 @@ button.pg-link:hover { text-decoration: underline; }
 .wf-status-ok { color: #2f9e44; }
 .wf-status-error { color: var(--danger); }
 .wf-status-running { color: var(--accent); }
+.wf-status-waiting { color: var(--accent); font-weight: 600; }
+.wf-node.waiting { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
 .wf-status-stopped, .wf-status-none { color: var(--muted); }
 .wf-handle { position: absolute; right: -9px; top: 46px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; line-height: 1; color: var(--accent); background: var(--bg); border: 1px solid var(--accent); cursor: crosshair; }
 
@@ -300,7 +302,8 @@ button.pg-link:hover { text-decoration: underline; }
 .wf-tabs { margin: 6px 0 0; padding: 0 8px; }
 .wf-panel > .small[role="status"] { margin: 4px 12px 0; }
 .wf-panel > .small[role="status"]:empty { display: none; }
-.wf-panel-body { min-height: 0; overflow: auto; padding: 10px 12px 12px; }
+.wf-panel-body { grid-row: 4; min-height: 0; overflow: auto; padding: 10px 12px 12px; }
+/* (grid-row: the status note above is hidden when empty; the body still takes the stretching row.) */
 .wf-section h3 { margin: 6px 0; font-size: 14px; }
 .wf-settings { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .wf-field { display: grid; gap: 2px; width: 100%; }
@@ -313,14 +316,19 @@ button.pg-link:hover { text-decoration: underline; }
 .wf-output { max-height: 260px; overflow: auto; font-size: 12px; background: var(--panel); padding: 8px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wf-run { padding: 10px 12px; }
 /* Chat and App fill the panel; the log scrolls inside it (flex columns with min-height: 0 all the way down). */
-.wf-panel-body:has(> .wf-chat), .wf-panel-body:has(> .wf-app) { display: flex; flex-direction: column; overflow: hidden; }
+.wf-panel-body:has(> .wf-chat), .wf-panel-body:has(> .wf-app:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; }
 .wf-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .wf-chat-logs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .wf-log { flex: 1; min-height: 0; overflow-y: auto; }
 .wf-app { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.wf-app[hidden] { display: none; }
 .wf-app .wf-app-frame { flex: 1; }
 .wf-app-frame { width: 100%; height: 100%; min-height: 320px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
-.wf-panel.wf-app-full { position: fixed; inset: 0; z-index: 10; }
+.wf-panel.wf-app-full { position: fixed; inset: 0; z-index: 10; grid-template-rows: minmax(0, 1fr); border-left: none; }
+/* Full size: the app covers the whole workflow page; only its bar (Exit full size, Cancel step) stays. */
+.wf-panel.wf-app-full > .wf-resizer, .wf-panel.wf-app-full > .wf-panel-head, .wf-panel.wf-app-full > .wf-tabs, .wf-panel.wf-app-full > .small[role="status"] { display: none; }
+.wf-panel.wf-app-full > .wf-panel-body { grid-row: 1; padding: 8px; }
+.wf-panel.wf-app-full .wf-app-frame { min-height: 0; }
 @media (max-width: 900px) {
   .wf-main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
   .wf-panel { border-left: none; border-top: 1px solid var(--line); }
