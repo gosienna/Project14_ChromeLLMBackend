@@ -146,6 +146,19 @@ test("a workflow activates a module: steps load it, apps get it, the chat calls 
   await say('/tool app_preview {"scope":"global"}', false);
   await expect(canvas.frameLocator(".wf-app-frame").frameLocator("#app").locator("h1")).toHaveText("APP");
 
+  // A workflow test (inline code) loads the module, calls its tool and checks the app that uses it.
+  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
+  await expect(canvas.getByRole("button", { name: "Send" })).toBeVisible();
+  const testCode = `test("fixture", async (t) => {
+  const F = await t.module("fixture");
+  expect(F.ok).toBe(true);
+  expect((await t.tool("fixture_shout", { text: "x" })).loud).toBe("X");
+  await t.app("global");
+  expect(await t.text("h1")).toBe("APP");
+});`;
+  await say(`/tool run_tests ${JSON.stringify({ scope: "global", code: testCode })}`);
+  expect(JSON.parse((await canvas.locator(".pg-tool-result").last().textContent())!)).toMatchObject({ passed: 1, total: 1 });
+
   // Export carries the reference, not the code.
   const [download] = await Promise.all([canvas.waitForEvent("download"), canvas.locator(".wf-head").getByRole("button", { name: "Export" }).click()]);
   const file = JSON.parse(await readFile((await download.path())!, "utf8"));

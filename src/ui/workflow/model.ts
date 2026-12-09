@@ -250,12 +250,16 @@ function appScriptNames(step: Step): Set<string> {
   return names;
 }
 
+/** Workflow test files (testing.ts): script components named *.test.js. Never an entry or app code. */
+export const isTestName = (name: string) => /\.test\.js$/i.test(name);
+
 /**
  * After `written` was saved in `step`: a step's first script becomes its entry, unless its own html
- * loads it as app code; and html that loads the entry script as app code takes it back out.
+ * loads it as app code or it is a test file; and html that loads the entry script as app code takes
+ * it back out.
  */
 export function syncEntry(step: Step, written: Component): void {
-  if (written.kind === "script" && !step.entry && !appScriptNames(step).has(written.name)) step.entry = written.name;
+  if (written.kind === "script" && !step.entry && !isTestName(written.name) && !appScriptNames(step).has(written.name)) step.entry = written.name;
   else if (written.kind === "html" && step.entry && appScriptNames(step).has(step.entry)) delete step.entry;
 }
 

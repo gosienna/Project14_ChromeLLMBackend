@@ -290,3 +290,25 @@ Plan: `docs/2026-12-09-0031-app-steps.md`. A step script runs to the end in a hi
 - **App tab no longer reloads.** The side panel keeps the App section attached (hidden on other tabs): detaching it reloaded the iframe and lost the app's state. It also re-sends the app when the sandbox page reports it is ready.
 - **Behaviour change.** Existing steps with a private `index.html` now wait for their app when run, and the app must call `workflowApi.step.done()`.
 - Unit: `isAppStep`, `syncEntry`, `appSize` export/import, `runAppStep` surface moves, cancel, Stop and the tab fallback. E2E: a form app step feeding the next step (no password in the log, step methods refused in a preview); fail, cancel, Stop, moving to a tab, `appSize: "tab"` and closing the tab.
+
+## Workflow tests: `run_tests` lets the workflow LLM test apps, step scripts and modules — done (unit + e2e tested)
+
+Plan: `docs/2026-12-10-0022-workflow-tests.md`. Before this, the canvas LLM could only `step_run` a step for real (spending tokens and writing data), and `app_preview` said `ok` or gave the first error message with no location. Now it writes tests next to its code and runs them. Each failure comes back with the component, line and source line, so the LLM can fix the right line.
+
+- **Test files.** Tests are script components named `*.test.js` (`isTestName`), in a step or in global. `syncEntry` never makes one the step's entry, and `composeApp` never inlines one. They are exported like any component. A file calls `test(name, async (t) => …)` and `describe`, and checks with `expect(v).toBe/toEqual/toContain/toMatch/…/toThrow`, each with `.not`.
+- **`t` helper** (`workflow/test-harness.ts`, a sandbox library in `ui/tool-sandbox.html`):
+  - Apps: `t.app()` renders an app off-screen; `click`, `type`, `select`, `check`, `press`, `waitFor`, `text`, `value`, `attr`, `count`, `exists`, `visible`, `outline`, `html` and `evaluate` drive and read it, served by the test agent (`workflow/test-agent.ts`) inside the app. `t.done()` returns an app step's `step.done` output.
+  - Step scripts: `t.step({ input })` runs a step script.
+  - Modules: `t.module` and `t.tool`.
+- **Fake calls by default** (`workflow/test-api.ts` `TestSession`):
+  - Reads see the real workflow. Writes (datasets, variables, files) go to an overlay that is thrown away after each test; `t.writes.*` shows it.
+  - `api.llm` answers from `t.mock.llm([...] | { match: reply })`; with no mock left it fails and says how to add one.
+  - Tools answer from `t.mock.tool`. Module tools run for real, since they have no side effects. Tabs are blocked.
+  - `t.real("llm" | "tool" | "tabs" | "writes")` asks the user once per run in the Run tab; auto-run skips the prompt.
+- **Runner** (`workflow/testing.ts`): one test file per sandbox run, a 30 s timeout per test (`t.timeout`) and 5 min per run. An uncaught app error fails the test unless `t.allowErrors()` is called. Tests are refused while the workflow is untrusted. The report is shortened to fit the model's context.
+- **Tool and UI.** The `run_tests` tool (group `workflow`, no prompt) takes `scope`, `file`, `name` (a filter) and `code` (one-off inline tests). The Run tab gains a Tests card with a **Run tests** button and the last report. The system prompt documents the whole API.
+- **Error locations everywhere** (`shared/stack.ts`, shared with `tool-sandbox.ts`):
+  - `composeApp` tags every inlined script, and inline `<script>`s written in `index.html`, with `//# sourceURL=component/<name>`. It returns `sources`. Chrome numbers lines from the script's own start.
+  - The shim reports errors with their stack, file and line; failed `workflowApi` calls carry the app's call site; `console.error/warn` reach the test log.
+  - `locateAppError` maps all of these. `app_preview`, the App tab and the app's own tab now show every load error as `TypeError: … at app.js line 7:11: <source line>`.
+- Unit: `test/workflow-tests.test.ts` (stack mapping, app sources, test file collection, the fake api, the harness run against a fake api). E2E: `e2e/workflow-tests.spec.ts` (an app test with fake writes, an assertion line, an app error line, a selector miss, a missing mock, `app_preview` locations, step tests, `t.real` asking first, the Run tab report) and an inline module test in `e2e/modules.spec.ts`.

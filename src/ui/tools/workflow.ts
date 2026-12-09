@@ -38,6 +38,7 @@ import { getModule, listModules, updateModule } from "../../shared/module-store"
 import { moduleRef, moduleToolDecls, moduleSize, validateTool, type BankModule } from "../../shared/modules";
 import { addModuleFromUrls } from "../module-bank";
 import { activeModules, isAppSize, isAppStep, setModuleActive, syncEntry } from "../workflow/model";
+import type { TestOptions, TestReport } from "../workflow/testing";
 
 type Args = Record<string, unknown>;
 
@@ -54,6 +55,8 @@ export interface WorkflowHost {
   previewApp(scope: Scope): Promise<string>;
   /** Open the app visible from `scope` in its own browser tab. */
   openAppTab?(scope: Scope): Promise<{ tabId: number; url: string }>;
+  /** Run *.test.js files (workflow/testing.ts) and report each test with mapped error locations. */
+  runTests?(opts: TestOptions): Promise<TestReport>;
   /** Backend ids the user has configured. */
   backends(): Promise<string[]>;
   /** A file's bytes (only file_info's image size reads them; the model never gets bytes). */
@@ -389,11 +392,36 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Render the app (index.html with its CSS and scripts) visible from a scope in the preview, and report errors.",
+    description: "Render the app (index.html with its CSS and scripts) visible from a scope in the preview. Returns \"ok\" or the errors it reported while loading, each with the component, line and source line where it happened. To check what the app does (click, type, read the page), write a *.test.js and use run_tests.",
     inputSchema: obj({ scope: SCOPE }),
     run: (args, ctx) => {
       const h = host(ctx);
       return h.previewApp(scopeOf(h, args.scope));
+    },
+  },
+  {
+    name: "run_tests",
+    group: "workflow",
+    // Calls are faked unless a test asks for real ones, and those ask the user themselves.
+    confirm: false,
+    defaultEnabled: true,
+    description:
+      "Run workflow tests: the *.test.js script components of a scope (global: the global ones and every step's), or one file, or test code given inline. Tests drive apps (t.app, t.click, t.type, t.waitFor, t.text, t.outline), run step scripts (t.step) and modules (t.module, t.tool) with the api faked (writes thrown away, api.llm and tools answer only what the test mocks). Returns { passed, failed, total, results: [{ file, scope, name, status: pass|fail|error, ms, error, appErrors, logs }] }; each error says the component, line and source line where it happened, so fix that and run again.",
+    inputSchema: obj({
+      scope: SCOPE,
+      file: { type: "string", description: "Run only this test file (component name)" },
+      name: { type: "string", description: "Run only tests whose name contains this" },
+      code: { type: "string", description: "Test code to run once without saving it (as a test file in the scope); prefer saving tests as *.test.js components" },
+    }),
+    run: async (args, ctx) => {
+      const h = host(ctx);
+      if (!h.runTests) throw new Error("Tests run on the workflow canvas");
+      return h.runTests({
+        scope: scopeOf(h, args.scope),
+        ...(str(args.file) ? { file: str(args.file) } : {}),
+        ...(str(args.name) ? { name: str(args.name) } : {}),
+        ...(typeof args.code === "string" ? { code: args.code } : {}),
+      });
     },
   },
   {

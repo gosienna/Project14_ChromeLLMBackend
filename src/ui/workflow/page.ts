@@ -21,7 +21,8 @@ import { runAppStep, TabSurface, type AppSurface } from "./step-channel";
 import { deleteFileBlobs, getFileBlob, getWorkflow, onWorkflowChange, saveWorkflow, TAB_ID } from "./store";
 import { listModules, onModulesChange } from "../../shared/module-store";
 import { describeModules, type BankModule } from "../../shared/modules";
-import { activeModuleTools } from "./modules";
+import { activeModuleTools, activeModulesWithCode } from "./modules";
+import { TestRunner, type TestOptions, type TestReport } from "./testing";
 import { activeModules } from "./model";
 
 const app = document.getElementById("app")!;
@@ -206,11 +207,41 @@ const workflowHost: WorkflowHost = {
   openTab: (stepId, url) => openStepTab(stepId, url),
   previewApp: (s) => panel.preview(s),
   openAppTab: (s) => openAppTab(s),
+  runTests: (opts) => runTests(opts),
   backends: async () => backends.map(([b]) => b),
   fileBlob: (fileId) => getFileBlob(wf.id, fileId),
   deleteFile: (s, name) => deleteFile(wf, s, name, commit),
   modulesChanged: () => modulesChanged(),
 };
+
+// ---- Tests -----------------------------------------------------------------------
+
+let testing = false;
+
+/** Run test files (testing.ts); the Run tab shows the report. One run at a time. */
+async function runTests(opts: TestOptions): Promise<TestReport> {
+  if (testing) throw new Error("Tests are already running");
+  testing = true;
+  panel.render();
+  const runner = new TestRunner({
+    get: () => wf,
+    runtime,
+    modules: () => activeModulesWithCode(wf).catch(() => []),
+    // Real calls from tests ask like a step's tools do; auto-run lets them go ahead.
+    confirmReal: (kinds) => (autoRuns(wf) ? Promise.resolve(true) : panel.confirmTool(`real ${kinds.join(", ")} calls`, { kinds }, { subject: "A test wants to make" })),
+  });
+  try {
+    const report = await runner.run(opts);
+    panel.showTests(opts.scope, { report });
+    return report;
+  } catch (e) {
+    panel.showTests(opts.scope, { error: (e as Error).message });
+    throw e;
+  } finally {
+    testing = false;
+    panel.render();
+  }
+}
 
 /** Save pending edits now: an app tab reads the stored workflow. */
 async function saveNow() {
@@ -274,12 +305,21 @@ App steps (how a step talks with the user): a step with its own private index.ht
 - While it runs as its step, the app also gets workflowApi.tool(name, args), workflowApi.tabs.open/list/close/use/current, workflowApi.vars.define/delete and workflowApi.files.delete, like a step script.
 - Talk with the LLM from the app: keep the messages in the page and call workflowApi.llm({ system, messages }) each turn.
 - Passwords and secrets: an <input type="password">; use the value in the app (e.g. workflowApi.tool("type_text", …)) rather than passing it to done(), since the step's output is saved as its last result. Never store it in variables or datasets.
-Example app.js: document.querySelector("form").onsubmit = (e) => { e.preventDefault(); workflowApi.step.done({ keyword: kw.value }); };`;
+Example app.js: document.querySelector("form").onsubmit = (e) => { e.preventDefault(); workflowApi.step.done({ keyword: kw.value }); };
+Tests (check your work: write them next to the code, then call run_tests after each change and fix what fails): script components whose name ends in .test.js (app.test.js, step.test.js), in the step's scope or global. They never run as the step's entry or as app code. A test file calls test(name, async (t) => { … }) (describe(name, fn) groups) and checks with expect(value).toBe / toEqual / toContain / toMatch / toBeTruthy / toBeFalsy / toBeNull / toHaveLength / toHaveProperty / toBeGreaterThan / toBeLessThan, each with .not; await expect(fn or promise).toThrow(text or /re/).
+- Apps: await t.app() renders this scope's app off-screen (t.app("global"), t.app({ scope, input }): an app step's app runs as its step with that input). Then await t.click(sel), t.type(sel, text), t.select(sel, value), t.check(sel, on), t.press(key, sel?), t.waitFor(sel or { text }, { timeout, gone }), t.text(sel?), t.value(sel), t.attr(sel, name), t.count(sel), t.exists(sel), t.visible(sel), t.outline(sel?) (a text tree of the page: use it to see what rendered), t.html(sel?), t.evaluate("js expression in the app"). await t.done() → an app step's output once the app calls workflowApi.step.done (throws on step.fail).
+- Step scripts: await t.step({ input }) runs this step's entry script and returns its output; t.step("Step 2", { input, script: "other.js" }).
+- Modules: await t.module("pdfjs") → the active module's global; await t.tool(name, args) → a tool's result.
+- Faked by default: api/workflowApi reads see the real data, but writes (data.set, vars.set, files.save…) go to a copy thrown away after the test: check them with await t.writes.data(name) / t.writes.vars(name) / t.writes.files(name). api.llm answers only what you mock: t.mock.llm(["first reply", "second"]) or t.mock.llm({ "text in the prompt": "reply" }); tools: t.mock.tool(name, result) (module tools run for real); tabs can't open. await t.calls("llm") lists the calls made. await t.real("llm" | "tool" | "tabs" | "writes") makes them real (the user is asked first); avoid it unless the user wants a live check.
+- An uncaught app error fails the test (t.allowErrors() if expected). Each test has 30 s (t.timeout(ms)).
+- run_tests returns each test's status and, on failure, the error with the file, line and source line where it happened (in the test, an app script or the step script), plus app errors and logs. Read the location, fix that component, run again.
+Example step.test.js: test("summarizes", async (t) => { t.mock.llm(["A short summary"]); const out = await t.step({ input: "long text" }); expect(out).toEqual({ summary: "A short summary" }); });
+Example app.test.js: test("adds an item", async (t) => { await t.app(); await t.type("#item", "milk"); await t.click("#add"); expect(await t.text("#list")).toContain("milk"); expect(await t.writes.data("items")).toEqual(["milk"]); });`;
 
 function systemPrompt(s: Scope): string {
   const summary = JSON.stringify(describeWorkflow(wf, s));
   return `You help the user build a workflow in a browser extension. A workflow is a canvas of steps that run in order; each step has private components, and global components are shared by every step. Components are scripts, html, css, datasets (JSON) and text.
-Use the workflow tools (workflow_get, step_create, step_update, step_open_tab, component_write, component_read, component_list, dataset_append, step_run, app_preview) to make changes instead of only describing them. Keep scripts small and focused; put shared helpers, styles and configuration in the global scope.
+Use the workflow tools (workflow_get, step_create, step_update, step_open_tab, component_write, component_read, component_list, dataset_append, step_run, app_preview, run_tests) to make changes instead of only describing them. Keep scripts small and focused; put shared helpers, styles and configuration in the global scope.
 This chat is on ${s === GLOBAL ? "the whole workflow (global scope)" : scopeLabel(wf, s)}: components you write without a scope go there.
 
 ${SCRIPT_API}
@@ -368,6 +408,8 @@ const panel = new SidePanel(
       }
     },
     logs: (stepId) => liveLogs.get(stepId) ?? [],
+    runTests: (s) => runTests({ scope: s }),
+    testing: () => testing,
     running: () => runtime.busy,
     modulesChanged: () => modulesChanged(),
     openAppTab: (s) => openAppTab(s),

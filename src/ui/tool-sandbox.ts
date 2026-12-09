@@ -13,6 +13,8 @@
 // so UMD builds define their globals (THREE, pdfjsLib). A result that is a canvas, ImageBitmap or
 // Blob comes back as a data: URL.
 
+import { describeStack, errorHead, sourceUrl, type SourceInfo } from "../shared/stack";
+
 type Message = {
   type?: string;
   id?: string;
@@ -43,13 +45,13 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
 // The body is wrapped as "(async function anonymous(<params>\n) {\n\"use strict\";\n<code>", so the
 // script's line 1 is the function source's line 4.
 const HEADER_LINES = 3;
-const sources = new Map<string, { name: string; lines: string[] }>();
+const sources = new Map<string, SourceInfo>();
 
 function compile(params: string[], code: string, name?: string) {
-  const url = name ? `script/${name.replace(/[^\w.-]/g, "_")}` : "";
+  const url = name ? sourceUrl("script", name) : "";
   try {
     const fn = new AsyncFunction(...params, `"use strict";\n${code}${url ? `\n//# sourceURL=${url}` : ""}`);
-    if (url) sources.set(url, { name: name!, lines: code.split("\n") });
+    if (url) sources.set(url, { name: name!, lines: code.split("\n"), offset: HEADER_LINES });
     return fn;
   } catch (e) {
     // Syntax errors carry no position; at least name the script.
@@ -61,19 +63,10 @@ function compile(params: string[], code: string, name?: string) {
 /** "TypeError: msg" plus up to 4 frames in the scripts' own line numbers, with the source line. */
 function describeError(e: unknown): string {
   if (!(e instanceof Error)) return String(e);
-  const head = e.name && e.name !== "Error" ? `${e.name}: ${e.message}` : e.message;
-  const frames: string[] = [];
-  for (const m of (e.stack ?? "").matchAll(/(script\/[\w.-]+):(\d+):(\d+)/g)) {
-    const src = sources.get(m[1]);
-    const line = Number(m[2]) - HEADER_LINES;
-    if (!src || line < 1 || line > src.lines.length) continue;
-    const text = src.lines[line - 1].trim();
-    const frame = `  at ${src.name} line ${line}:${m[3]}${text ? `: ${text.slice(0, 160)}` : ""}`;
-    if (!frames.includes(frame)) frames.push(frame);
-    if (frames.length >= 4) break;
-  }
-  return [head, ...frames].join("\n");
+  return describeStack(errorHead(e), e.stack, sources);
 }
+// Workflow tests (a library in this frame) report failures the same way.
+(globalThis as { __describeError?: (e: unknown) => string }).__describeError = describeError;
 
 const isBinary = (v: unknown) => v instanceof Blob || v instanceof ArrayBuffer || ArrayBuffer.isView(v);
 /** JSON-shaped values, keeping Blobs and bytes anywhere inside (e.g. api.llm({ images: [blob] })). */
