@@ -8,6 +8,8 @@ import {
   emptyWorkflow,
   GLOBAL,
   insertImportedStep,
+  isAppStep,
+  syncEntry,
   LIMITS,
   moveComponent,
   removeStep,
@@ -20,6 +22,7 @@ import {
   visibleComponents,
   writeComponent,
 } from "../src/ui/workflow/model";
+import { runAppStep, type AppRunEvents, type AppStepRun, type AppSurface } from "../src/ui/workflow/step-channel";
 import { backendsUsed, exportStep, exportWorkflow, importStep, importWorkflow, stepFileName, summarize, toolsUsed } from "../src/ui/workflow/portable";
 
 function sample() {
@@ -256,5 +259,116 @@ describe("step file", () => {
     for (let i = 0; i < LIMITS.steps; i++) full.steps.push({ ...imported.step, id: `s_${i}` });
     expect(() => insertImportedStep(full, imported)).toThrow(/at most/);
     expect(full.untrusted).toBeUndefined();
+  });
+});
+
+describe("app steps", () => {
+  it("is an app step only with its own html index.html", () => {
+    const wf = emptyWorkflow("w");
+    const s = addStep(wf, { title: "Ask" });
+    expect(isAppStep(wf, s)).toBe(false);
+    // A global index.html is the workflow's app, not the step's.
+    writeComponent(wf, GLOBAL, "index.html", "html", "<p>global</p>");
+    expect(isAppStep(wf, s)).toBe(false);
+    writeComponent(wf, s.id, "index.html", "html", "<form></form>");
+    expect(isAppStep(wf, s)).toBe(true);
+  });
+
+  it("doesn't make the app's own scripts the step's entry", () => {
+    const wf = emptyWorkflow("w");
+    const s = addStep(wf, { title: "Ask" });
+    // app.js first, then the html that loads it: app.js stops being the entry.
+    syncEntry(s, writeComponent(wf, s.id, "app.js", "script", "1"));
+    expect(s.entry).toBe("app.js");
+    syncEntry(s, writeComponent(wf, s.id, "index.html", "html", '<script src="./app.js"></script>'));
+    expect(s.entry).toBeUndefined();
+    syncEntry(s, writeComponent(wf, s.id, "more.js", "script", "2"));
+    expect(s.entry).toBe("more.js");
+    // html that doesn't load the entry leaves it.
+    syncEntry(s, writeComponent(wf, s.id, "index.html", "html", "<p>x</p>"));
+    expect(s.entry).toBe("more.js");
+  });
+
+  it("carries appSize through export and import, and refuses unknown sizes", () => {
+    const wf = emptyWorkflow("w");
+    const s = addStep(wf, { title: "Draw" });
+    s.appSize = "tab";
+    const t = addStep(wf, { title: "Ask" });
+    t.appSize = "panel";
+    const file = exportWorkflow(wf);
+    expect(file.workflow.steps.find((x) => x.title === "Ask")).not.toHaveProperty("appSize");
+    const back = importWorkflow(JSON.stringify(file));
+    expect(back.steps.find((x) => x.title === "Draw")?.appSize).toBe("tab");
+    expect(back.steps.find((x) => x.title === "Ask")?.appSize).toBeUndefined();
+    (file.workflow.steps[0] as { appSize?: string }).appSize = "huge";
+    expect(() => importWorkflow(JSON.stringify(file))).toThrow(/appSize/);
+  });
+});
+
+describe("runAppStep", () => {
+  const surface = () => {
+    const log: string[] = [];
+    let events: AppRunEvents | null = null;
+    const s: AppSurface & { log: string[]; events: () => AppRunEvents } = {
+      log,
+      events: () => events!,
+      start: (run, e) => {
+        events = e;
+        log.push(`start ${run.size}`);
+      },
+      resize: (size) => log.push(`resize ${size}`),
+      end: () => log.push("end"),
+    };
+    return s;
+  };
+  const run: AppStepRun = { step: { id: "s", title: "S", input: 1 }, size: "panel", handle: async () => null };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it("resolves with done and ends the surface", async () => {
+    const panel = surface();
+    const p = runAppStep(run, new AbortController().signal, { panel, tab: surface() });
+    await tick();
+    panel.events().done({ ok: 1 });
+    await expect(p).resolves.toEqual({ ok: 1 });
+    expect(panel.log).toEqual(["start panel", "end"]);
+  });
+
+  it("moves between panel and tab, ignoring the surface it left", async () => {
+    const panel = surface();
+    const tab = surface();
+    const p = runAppStep({ ...run, size: "tab" }, new AbortController().signal, { panel, tab });
+    await tick();
+    const old = tab.events();
+    old.resize("full");
+    await tick();
+    old.done("stale");
+    panel.events().resize("panel");
+    panel.events().fail("nope");
+    await expect(p).rejects.toThrow("nope");
+    expect(tab.log).toEqual(["start tab", "end"]);
+    expect(panel.log).toEqual(["start full", "resize panel", "end"]);
+  });
+
+  it("rejects with AbortError on Stop and on cancel", async () => {
+    const ctrl = new AbortController();
+    const panel = surface();
+    const p = runAppStep(run, ctrl.signal, { panel, tab: surface() });
+    await tick();
+    ctrl.abort();
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    const q = runAppStep(run, new AbortController().signal, { panel, tab: surface() });
+    await tick();
+    panel.events().cancel();
+    await expect(q).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("falls back to the panel when the tab can't open", async () => {
+    const panel = surface();
+    const tab = { start: () => Promise.reject(new Error("no tab")), end: () => {} };
+    const p = runAppStep({ ...run, size: "tab" }, new AbortController().signal, { panel, tab });
+    await tick();
+    await tick();
+    panel.events().done(2);
+    await expect(p).resolves.toBe(2);
   });
 });

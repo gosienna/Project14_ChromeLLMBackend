@@ -16,7 +16,8 @@ import { deleteFile } from "./data-files";
 import { downloadStep, downloadWorkflow, readStepFile } from "./files";
 import { addEdge, addStep, allFiles, autoRuns, GLOBAL, insertImportedStep, removeEdge, removeStep, resolveBackend, scopeLabel, type Scope, type Workflow } from "./model";
 import { SidePanel } from "./panel";
-import { Runtime } from "./runtime";
+import { Runtime, type StepState } from "./runtime";
+import { runAppStep, TabSurface, type AppSurface } from "./step-channel";
 import { deleteFileBlobs, getFileBlob, getWorkflow, onWorkflowChange, saveWorkflow, TAB_ID } from "./store";
 import { listModules, onModulesChange } from "../../shared/module-store";
 import { describeModules, type BankModule } from "../../shared/modules";
@@ -31,7 +32,7 @@ let scope: Scope = GLOBAL;
 let backends: Array<[string, string]> = [];
 /** The module bank without code, for the system prompt; refreshed when it changes. */
 let bank: BankModule[] = [];
-const states = new Map<string, "running" | "idle">();
+const states = new Map<string, StepState>();
 const liveLogs = new Map<string, string[]>();
 const client = new LlmClient();
 
@@ -120,7 +121,27 @@ const backendFor = (s: Scope) => resolveBackend(wf, s, fallbackBackend());
 
 // ---- Runtime --------------------------------------------------------------------
 
+/** App steps: their app runs in the side panel (or the whole page)… */
+const panelSurface: AppSurface = {
+  start: (run, events) => panel.startAppRun(run, events),
+  resize: (size) => panel.resizeAppRun(size),
+  end: () => panel.endAppRun(),
+};
+/** …or in its own tab, which this page serves over a BroadcastChannel; it closes when the step ends. */
+const tabSurface = new TabSurface(() => wf.id, {
+  open: async (s, token) => {
+    await saveNow();
+    const tab = await chrome.tabs.create({ url: `${appTabUrl(wf.id, s)}&run=${token}` });
+    return tab.id;
+  },
+  close: (tabId) => {
+    void chrome.tabs.remove(tabId).catch(() => {});
+    void chrome.tabs.getCurrent().then((t) => (t?.id != null ? chrome.tabs.update(t.id, { active: true }) : undefined)).catch(() => {});
+  },
+});
+
 const runtime = new Runtime({
+  runApp: (run, signal) => runAppStep(run, signal, { panel: panelSurface, tab: tabSurface }),
   get: () => wf,
   commit,
   client,
@@ -191,15 +212,19 @@ const workflowHost: WorkflowHost = {
   modulesChanged: () => modulesChanged(),
 };
 
+/** Save pending edits now: an app tab reads the stored workflow. */
+async function saveNow() {
+  if (!pendingSince) return;
+  pendingSince = 0;
+  clearTimeout(saveTimer);
+  await saveWorkflow(wf);
+  saveState.textContent = "Saved";
+}
+
 /** Save pending edits (the tab reads the stored workflow), then open `s`'s app in its own tab. */
 async function openAppTab(s: Scope): Promise<{ tabId: number; url: string }> {
   if (!hasApp(wf, s)) throw new Error(`No app in ${scopeLabel(wf, s)}: add an html component named index.html`);
-  if (pendingSince) {
-    pendingSince = 0;
-    clearTimeout(saveTimer);
-    await saveWorkflow(wf);
-    saveState.textContent = "Saved";
-  }
+  await saveNow();
   const url = appTabUrl(wf.id, s);
   const tab = await chrome.tabs.create({ url });
   return { tabId: tab.id ?? -1, url };
@@ -241,7 +266,15 @@ const SCRIPT_API = `Step scripts are the body of an async function; \`return\` t
 - Modules (libraries from the extension's module bank, e.g. three.js, PDF.js, Chart.js): const pdfjsLib = await api.module("pdfjs") → the active module's global. Tools of active modules work with api.tool(name, args).
 - api.log(...values)
 A step may also have a start URL: it opens in a new tab (the current tab) before the script runs; the user can log in there first.
-Apps: an html component named index.html, with <link rel="stylesheet" href="style.css"> and <script src="app.js"></script> naming other components; app code calls window.workflowApi.llm / data.get / data.set / vars.get / vars.set / vars.list / read / log / files.list / files.get / files.dataUrl / files.save (e.g. img.src = await workflowApi.files.dataUrl("shot.png")). Active modules are preloaded in apps as globals (THREE, pdfjsLib, PDFLib, Chart…) before the app's own scripts: use them directly, never <script src="https://…"> (blocked) or import. Apps can't download files: save output with workflowApi.files.save and the user downloads it from the Data tab.`;
+Apps: an html component named index.html, with <link rel="stylesheet" href="style.css"> and <script src="app.js"></script> naming other components; app code calls window.workflowApi.llm / data.get / data.set / vars.get / vars.set / vars.list / read / log / files.list / files.get / files.dataUrl / files.save (e.g. img.src = await workflowApi.files.dataUrl("shot.png")). Active modules are preloaded in apps as globals (THREE, pdfjsLib, PDFLib, Chart…) before the app's own scripts: use them directly, never <script src="https://…"> (blocked) or import. Apps can't download files: save output with workflowApi.files.save and the user downloads it from the Data tab.
+App steps (how a step talks with the user): a step with its own private index.html is an app step. Running it opens the start URL and runs the entry script (both optional), then shows the app and waits; the app does the step's work with the user and ends the step. There is no built-in input form: when a step needs the user (values to type, a choice, a password, a review, a drawing, a conversation with the LLM), write the step's app.
+- workflowApi.step.current() → { id, title, input } while the app runs as its step (input: the entry script's return value, else the step's input), null in a preview
+- workflowApi.step.done(output) ends the step with that output (the next steps get it); workflowApi.step.fail(message) ends it with an error
+- workflowApi.step.resize("panel" | "full" | "tab"): the side panel (default; a few values or keywords), the whole workflow page, or its own browser tab (drawing, editors, long text). Set where it opens with step_update appSize. Moving to or from a tab restarts the app with the same input.
+- While it runs as its step, the app also gets workflowApi.tool(name, args), workflowApi.tabs.open/list/close/use/current, workflowApi.vars.define/delete and workflowApi.files.delete, like a step script.
+- Talk with the LLM from the app: keep the messages in the page and call workflowApi.llm({ system, messages }) each turn.
+- Passwords and secrets: an <input type="password">; use the value in the app (e.g. workflowApi.tool("type_text", …)) rather than passing it to done(), since the step's output is saved as its last result. Never store it in variables or datasets.
+Example app.js: document.querySelector("form").onsubmit = (e) => { e.preventDefault(); workflowApi.step.done({ keyword: kw.value }); };`;
 
 function systemPrompt(s: Scope): string {
   const summary = JSON.stringify(describeWorkflow(wf, s));

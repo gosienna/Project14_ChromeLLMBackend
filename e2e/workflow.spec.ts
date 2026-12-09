@@ -80,7 +80,8 @@ test("build, run, preview, export and import a workflow", async ({ context, sw }
   await say(canvas, '/tool component_write {"name":"main","kind":"script","content":"return \\"got \\" + api.input;"}');
   await expect(canvas.locator(".wf-step").nth(1)).toContainText("main");
   await say(canvas, '/tool component_write {"name":"index.html","kind":"html","content":"<link rel=\\"stylesheet\\" href=\\"style.css\\"><h1 id=\\"t\\">App</h1><script src=\\"app.js\\"></script>"}');
-  await say(canvas, '/tool component_write {"name":"app.js","kind":"script","content":"workflowApi.llm(\\"x\\").then((t) => (document.getElementById(\\"t\\").textContent = t));"}');
+  // Step 2 has its own index.html, so it's an app step: running it shows the app, which ends it.
+  await say(canvas, '/tool component_write {"name":"app.js","kind":"script","content":"workflowApi.llm(\\"x\\").then((t) => { document.getElementById(\\"t\\").textContent = t; const s = workflowApi.step.current(); if (s) workflowApi.step.done(s.input); });"}');
 
   // Run the whole workflow: step 2 receives step 1's output.
   await canvas.locator(".wf-head").getByRole("button", { name: "Run workflow" }).click();
@@ -728,4 +729,129 @@ test("an app opens in its own tab, per step, and keeps using the workflow's data
   await tab(canvas, "Chat");
   const [global] = await Promise.all([context.waitForEvent("page"), say(canvas, '/tool app_open_tab {"scope":"global"}')]);
   await expect(global.frameLocator(".app-tab-frame").frameLocator("#app").locator("h1")).toHaveText("Global app");
+});
+
+test("an app step shows its app in the panel, which ends the step with what the user entered", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  await enableTools(canvas, ["read_page"]);
+
+  // Step 1: a script prepares the app's input, and its app asks the user.
+  await canvas.getByRole("button", { name: "+ Step" }).click();
+  await addComponent(canvas, "main", "script", 'return { hint: "pick one" };');
+  await canvas.getByLabel("Entry script").selectOption("main");
+  await addComponent(canvas, "index.html", "html", '<p id="hint"></p><form><input id="name"><input id="pw" type="password"><button>OK</button></form><script src="app.js"></script>');
+  await addComponent(canvas, "app.js", "script", `
+    const hint = document.getElementById("hint");
+    const s = workflowApi.step.current();
+    if (s) hint.textContent = s.input.hint;
+    else workflowApi.tool("read_page", {}).catch((e) => (hint.textContent = "preview: " + e.message));
+    document.querySelector("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("name").value;
+      const pw = document.getElementById("pw").value;
+      const r = await workflowApi.llm("hi " + name);
+      workflowApi.step.done({ name, pwLen: pw.length, r });
+    };`);
+  await expect(canvas.locator(".wf-step").first()).toContainText("app");
+
+  // Step 2: a plain script that uses the app's output.
+  await canvas.getByRole("button", { name: "+ Step" }).click();
+  await addComponent(canvas, "main", "script", 'return "got " + api.input.name;');
+
+  // A preview isn't a run: the step-only methods refuse.
+  const app = canvas.frameLocator(".wf-app-frame").frameLocator("#app");
+  await canvas.locator(".wf-step").first().getByRole("button", { name: "App" }).click();
+  await expect(app.locator("#hint")).toContainText("preview: workflowApi.tool works only while the app runs as its step");
+
+  // Run the workflow: step 1 waits for the user in the side panel.
+  await canvas.locator(".wf-head").getByRole("button", { name: "Run workflow" }).click();
+  await expect(canvas.locator(".wf-step").first()).toContainText("waiting for you");
+  await expect(app.locator("#hint")).toHaveText("pick one");
+  await expect(canvas.locator(".wf-app-run")).toContainText("Running: Step 1");
+  await app.locator("#name").fill("Ada");
+  await app.locator("#pw").fill("secret1");
+  await app.getByRole("button", { name: "OK" }).click();
+  await expect(canvas.locator(".wf-step").nth(1)).toContainText("ok");
+
+  await canvas.locator(".wf-step").nth(1).click();
+  await tab(canvas, "Run");
+  await expect(canvas.locator(".wf-run").first()).toContainText("got Ada");
+  await canvas.locator(".wf-step").first().click();
+  const run = canvas.locator(".wf-run").first();
+  await expect(run).toContainText('"pwLen": 7');
+  await expect(run).toContainText("Echo #1: hi Ada");
+  await expect(run).toContainText("app finished");
+  await expect(run).not.toContainText("secret1");
+});
+
+test("an app step can fail, be cancelled or stopped, and run in its own tab", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  await canvas.getByRole("button", { name: "+ Step" }).click();
+  await addComponent(canvas, "index.html", "html", '<button id="ok">Done</button><button id="no">Fail</button><button id="big">Tab</button><script src="app.js"></script>');
+  await addComponent(canvas, "app.js", "script", `
+    document.getElementById("ok").onclick = () => workflowApi.step.done("finished in " + (location.ancestorOrigins.length ? "frame" : "?"));
+    document.getElementById("no").onclick = () => workflowApi.step.fail("nope");
+    document.getElementById("big").onclick = () => workflowApi.step.resize("tab");`);
+  const app = canvas.frameLocator(".wf-app-frame").frameLocator("#app");
+  const run = canvas.locator(".wf-run").first();
+  const runStep = async () => {
+    await tab(canvas, "Run");
+    await canvas.getByRole("button", { name: "Run step" }).click();
+    await expect(canvas.locator(".wf-app-run")).toBeVisible();
+  };
+
+  // fail(message) → error.
+  await runStep();
+  await app.locator("#no").click();
+  await tab(canvas, "Run");
+  await expect(run).toContainText("nope");
+  await expect(canvas.locator(".wf-step").first()).toContainText("error");
+
+  // Cancel → stopped.
+  await runStep();
+  await canvas.getByRole("button", { name: "Cancel step" }).click();
+  await expect(canvas.locator(".wf-step").first()).toContainText("stopped");
+
+  // Stop → stopped.
+  await runStep();
+  await tab(canvas, "Run");
+  await canvas.getByRole("button", { name: "Stop" }).click();
+  await expect(canvas.locator(".wf-step").first()).toContainText("stopped");
+
+  // The app moves itself to its own tab; done there ends the step on the canvas and closes the tab.
+  await runStep();
+  const [appTab] = await Promise.all([context.waitForEvent("page"), app.locator("#big").click()]);
+  await expect(appTab).toHaveURL(/ui\/app\.html\?id=.+&scope=s_.+&run=/);
+  const inTab = appTab.frameLocator(".app-tab-frame").frameLocator("#app");
+  await inTab.locator("#ok").click();
+  await expect(canvas.locator(".wf-step").first()).toContainText("ok");
+  await expect.poll(() => appTab.isClosed()).toBe(true);
+  await tab(canvas, "Run");
+  await expect(run).toContainText("finished in frame");
+
+  // appSize "tab" opens it there from the start; closing the tab brings it back to the panel.
+  await tab(canvas, "Components");
+  await canvas.getByLabel("Where the app opens").selectOption("tab");
+  await tab(canvas, "Run");
+  const [second] = await Promise.all([context.waitForEvent("page"), canvas.getByRole("button", { name: "Run step" }).click()]);
+  await expect(second.frameLocator(".app-tab-frame").frameLocator("#app").locator("#ok")).toBeVisible();
+  await second.close();
+  await app.locator("#ok").click();
+  await expect(canvas.locator(".wf-step").first()).toContainText("ok");
+
+  // appSize "full": the app covers the whole workflow page, without the panel's header and tabs.
+  await tab(canvas, "Components");
+  await canvas.getByLabel("Where the app opens").selectOption("full");
+  await tab(canvas, "Run");
+  await canvas.getByRole("button", { name: "Run step" }).click();
+  await expect(canvas.locator(".wf-app-run")).toBeVisible();
+  await expect(canvas.locator(".wf-tabs")).toBeHidden();
+  const viewport = canvas.viewportSize()!;
+  await expect.poll(async () => (await canvas.locator(".wf-app-frame").boundingBox())?.height ?? 0).toBeGreaterThan(viewport.height * 0.8);
+  expect((await canvas.locator(".wf-app-frame").boundingBox())!.width).toBeGreaterThan(viewport.width * 0.95);
+  await app.locator("#ok").click();
+  await expect(canvas.locator(".wf-step").first()).toContainText("ok");
+  await expect(canvas.locator(".wf-tabs")).toBeVisible();
 });
