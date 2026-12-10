@@ -37,7 +37,14 @@ export interface Settings {
     /** Let reasoning models think before answering (slower, better answers). */
     reasoning: boolean;
   };
-  providers: Record<string, { enabled: boolean; model: string; monthlyTokenCap: number }>;
+  providers: Record<string, {
+    enabled: boolean;
+    model: string;
+    /** Ignored while `monthlyTokenUnlimited` is set. */
+    monthlyTokenCap: number;
+    /** No monthly token cap for this provider. `monthlyTokenCap` is kept for when this is turned off. */
+    monthlyTokenUnlimited?: boolean;
+  }>;
   customProviders: ProviderDef[];
   /** User's own Ollama server. `url` is empty until they connect. */
   ollama: OllamaSettings;
@@ -79,7 +86,12 @@ export const DEFAULT_SETTINGS: Settings = {
   overrideNative: false,
   local: { modelId: "qwen2.5-0.5b-instruct", enginePin: {}, reasoning: true },
   providers: Object.fromEntries(
-    BUILTIN_PROVIDERS.map((p) => [p.id, { enabled: false, model: p.defaultModel, monthlyTokenCap: 2_000_000 }]),
+    BUILTIN_PROVIDERS.map((p) => [p.id, {
+      enabled: false,
+      model: p.defaultModel,
+      monthlyTokenCap: 2_000_000,
+      monthlyTokenUnlimited: true,
+    }]),
   ),
   customProviders: [],
   ollama: { url: "", model: "", models: [] },
@@ -127,7 +139,12 @@ export async function getSettings(area: Area = local()): Promise<Settings> {
     const prev = providers.ollama;
     const model = ollama.model || prev?.model || ollama.models[0] || "";
     ollama.model = model;
-    providers.ollama = { enabled: true, model, monthlyTokenCap: prev?.monthlyTokenCap ?? 0 };
+    providers.ollama = {
+      enabled: true,
+      model,
+      monthlyTokenCap: prev?.monthlyTokenCap || 2_000_000,
+      monthlyTokenUnlimited: prev?.monthlyTokenUnlimited ?? !prev?.monthlyTokenCap,
+    };
   }
   return {
     ...DEFAULT_SETTINGS,
@@ -150,6 +167,13 @@ function migrateModels(providers: Settings["providers"]): Settings["providers"] 
     const cfg = providers[id];
     const next = cfg && renames[cfg.model];
     if (next) providers[id] = { ...cfg, model: next };
+  }
+  // Old default was a hard 2M monthly cap. Missing unlimited flag + that stock
+  // value (or 0, which already meant uncapped) becomes unlimited; custom caps stay.
+  for (const [id, cfg] of Object.entries(providers)) {
+    if (cfg.monthlyTokenUnlimited !== undefined) continue;
+    const stock = !cfg.monthlyTokenCap || cfg.monthlyTokenCap === 2_000_000;
+    providers[id] = { ...cfg, monthlyTokenUnlimited: stock };
   }
   return providers;
 }

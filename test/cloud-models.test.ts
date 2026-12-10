@@ -86,9 +86,9 @@ describe("settings migration", () => {
     };
     await saveSettings({ ...DEFAULT_SETTINGS, providers }, area);
     const s = await getSettings(area);
-    expect(s.providers.xai).toEqual({ enabled: true, model: "grok-4.3", monthlyTokenCap: 5 });
-    expect(s.providers.deepseek.model).toBe("deepseek-flash");
-    expect(s.providers.openai.model).toBe("gpt-4o-mini");
+    expect(s.providers.xai).toEqual({ enabled: true, model: "grok-4.3", monthlyTokenCap: 5, monthlyTokenUnlimited: false });
+    expect(s.providers.deepseek).toMatchObject({ model: "deepseek-flash", monthlyTokenUnlimited: true });
+    expect(s.providers.openai).toMatchObject({ model: "gpt-4o-mini", monthlyTokenUnlimited: true });
   });
   it("enables ollama when a server URL is saved", async () => {
     const area = fakeArea();
@@ -98,7 +98,12 @@ describe("settings migration", () => {
       ollama: { url, model: "qwen3.8-flash-next:125b-mlx", models: ["qwen3.8-flash-next:125b-mlx"] },
     }, area);
     const s = await getSettings(area);
-    expect(s.providers.ollama).toEqual({ enabled: true, model: "qwen3.8-flash-next:125b-mlx", monthlyTokenCap: 0 });
+    expect(s.providers.ollama).toEqual({
+      enabled: true,
+      model: "qwen3.8-flash-next:125b-mlx",
+      monthlyTokenCap: 2_000_000,
+      monthlyTokenUnlimited: true,
+    });
     expect(allProviders(s).some((p) => p.id === "ollama")).toBe(true);
     expect(allProviders({ ...s, ollama: { url: "", model: "", models: [] } }).some((p) => p.id === "ollama")).toBe(false);
   });

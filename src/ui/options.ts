@@ -488,7 +488,13 @@ function ollamaBlock(): HTMLElement {
     const chosen = typed || models[0] || "";
     await save((s) => {
       s.ollama = { url: baseUrl, model: chosen, models };
-      s.providers[OLLAMA_ID] = { enabled: true, model: chosen, monthlyTokenCap: s.providers[OLLAMA_ID]?.monthlyTokenCap ?? 0 };
+      const prev = s.providers[OLLAMA_ID];
+      s.providers[OLLAMA_ID] = {
+        enabled: true,
+        model: chosen,
+        monthlyTokenCap: prev?.monthlyTokenCap || 2_000_000,
+        monthlyTokenUnlimited: prev?.monthlyTokenUnlimited ?? true,
+      };
     });
     ollamaNotice = tagError || "Connected";
     if (isMagicDnsHost(baseUrl)) ollamaNotice = `${ollamaNotice}. Use the Tailscale IP, not the .ts.net name.`;
@@ -553,7 +559,12 @@ async function discoverModels(): Promise<Map<string, string[]>> {
 /** One table row per provider: enable, model, API key, monthly cap. */
 function providerTable(providers: ProviderDef[], ks: KeyStatus, discovered: Map<string, string[]>): HTMLElement {
   const rows = providers.map((p) => {
-    const cfg = settings.providers[p.id] ?? { enabled: false, model: p.defaultModel, monthlyTokenCap: 2_000_000 };
+    const cfg = settings.providers[p.id] ?? {
+      enabled: false,
+      model: p.defaultModel,
+      monthlyTokenCap: 2_000_000,
+      monthlyTokenUnlimited: true,
+    };
     const keyInput = h("input", { type: "password", placeholder: ks.providers.includes(p.id) ? "•••••••• (saved)" : "API key", size: 22, autocomplete: "off" });
     const msg = h("span", { class: "small muted" });
     const builtin = BUILTIN_PROVIDERS.some((b) => b.id === p.id);
@@ -561,6 +572,30 @@ function providerTable(providers: ProviderDef[], ks: KeyStatus, discovered: Map<
       class: "danger",
       onclick: async () => { await save((s) => { s.customProviders = s.customProviders.filter((c) => c.id !== p.id); delete s.providers[p.id]; }); await deleteKey(p.id); render(); },
     }, "Remove");
+    // Cap 0 (older custom/Ollama defaults) and the unlimited flag both mean no monthly limit.
+    const uncapped = !!cfg.monthlyTokenUnlimited || !cfg.monthlyTokenCap;
+    const cap = h("input", {
+      type: "number", min: 0, step: 100000, value: cfg.monthlyTokenCap || 2_000_000,
+      disabled: uncapped,
+      onchange: (e) => {
+        const n = Number((e.target as HTMLInputElement).value);
+        if (!Number.isFinite(n) || n < 0) return;
+        return save((s) => (s.providers[p.id] = { ...cfg, monthlyTokenCap: n, monthlyTokenUnlimited: false }));
+      },
+    });
+    const unlimited = h("label", { class: "small" }, h("input", {
+      type: "checkbox",
+      checked: uncapped,
+      onchange: (e) => {
+        const on = (e.target as HTMLInputElement).checked;
+        cap.disabled = on;
+        return save((s) => (s.providers[p.id] = {
+          ...cfg,
+          monthlyTokenUnlimited: on,
+          monthlyTokenCap: cfg.monthlyTokenCap || 2_000_000,
+        }));
+      },
+    }), "Unlimited");
     return h("tr", {},
       h("td", {}, h("strong", {}, p.name), h("div", { class: "small muted" }, p.baseUrl), remove),
       h("td", {}, h("input", {
@@ -591,10 +626,7 @@ function providerTable(providers: ProviderDef[], ks: KeyStatus, discovered: Map<
         }, "Save"),
         ks.providers.includes(p.id) ? h("button", { class: "danger", onclick: async () => { await deleteKey(p.id); render(); } }, "Delete") : null,
         msg)),
-      h("td", {}, h("input", {
-        type: "number", min: 0, step: 100000, value: cfg.monthlyTokenCap,
-        onchange: (e) => save((s) => (s.providers[p.id] = { ...cfg, monthlyTokenCap: Number((e.target as HTMLInputElement).value) })),
-      })),
+      h("td", {}, h("div", { class: "row" }, cap, unlimited)),
     );
   });
   return h("div", { class: "table-wrap" }, h("table", {},
@@ -644,7 +676,7 @@ function customPanel(ks: KeyStatus, discovered: Map<string, string[]>): HTMLElem
       if (!(await chrome.permissions.request({ origins: [def.hostPattern] }))) return toast(msg, "Permission not granted");
       await save((s) => {
         s.customProviders.push(def);
-        s.providers[id] = { enabled: true, model: def.defaultModel, monthlyTokenCap: 0 };
+        s.providers[id] = { enabled: true, model: def.defaultModel, monthlyTokenCap: 2_000_000, monthlyTokenUnlimited: true };
       });
       render();
     } catch (e) {

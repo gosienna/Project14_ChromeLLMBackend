@@ -392,7 +392,7 @@ The user can change all of these in the extension's options; the defaults are:
 | Max context per session (local models) | 8,192 tokens; can be set to unlimited | Oldest turns dropped; `QuotaExceededError` if one prompt is too large |
 | Max output per reply (local models) | 16,384 tokens; can be set to unlimited | Reply stops at the cap |
 | Context and output for cloud models | The model's own limits | Not configurable |
-| Monthly tokens per cloud provider | 2,000,000 | `QuotaExceededError` |
+| Monthly tokens per cloud provider | Unlimited (optional cap; kept value defaults to 2,000,000) | `QuotaExceededError` |
 | Web searches per minute per site | 10 (fixed) | `QuotaExceededError` on `localLLM.search()` |
 
 Also:

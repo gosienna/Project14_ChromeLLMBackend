@@ -310,8 +310,9 @@ async function toolResult(conn: PageConn, req: Extract<PageRequest, { kind: "too
 }
 
 function checkProviderCap(usage: UsageEntry[], backend: string, est: number, settings: Settings) {
-  const cap = settings.providers[backend]?.monthlyTokenCap;
-  if (backend !== "local" && cap && providerTokensThisMonth(usage, backend, Date.now()) + est > cap) {
+  const cfg = settings.providers[backend];
+  if (backend === "local" || !cfg || cfg.monthlyTokenUnlimited || !cfg.monthlyTokenCap) return;
+  if (providerTokensThisMonth(usage, backend, Date.now()) + est > cfg.monthlyTokenCap) {
     throw new LLMError("QuotaExceededError", `Monthly token cap for ${backendName(backend, settings)} reached`);
   }
 }
