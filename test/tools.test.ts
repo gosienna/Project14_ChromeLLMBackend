@@ -30,6 +30,11 @@ describe("tool protocol", () => {
     expect(parsePageRequest(create([{ ...weather, inputSchema: { big: "x".repeat(70_000) } }]))).toBeNull();
     expect(parsePageRequest(create(Array.from({ length: 33 }, (_, i) => ({ ...weather, name: `t${i}` }))))).toBeNull();
   });
+  it("caps tools for web pages only, not for the extension's own pages", () => {
+    const many = create(Array.from({ length: 60 }, (_, i) => ({ ...weather, name: `t${i}` })));
+    expect(parsePageRequest(many)).toBeNull();
+    expect(parsePageRequest(many, { ui: true })).not.toBeNull();
+  });
   it("validates tool results and tool calls", () => {
     expect(parsePageRequest({ kind: "tool-result", id: "r2", target: "r1", callId: "abc", result: "sunny", isError: false })).not.toBeNull();
     expect(parsePageRequest({ kind: "tool-result", id: "r2", target: "r1", callId: "abc", result: 5, isError: false })).toBeNull();

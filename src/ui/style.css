@@ -415,12 +415,15 @@ body:has(.wf-app-full) .wf-frame-layer { z-index: 11; }
 .wf-node-vars li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Workflow chat: Context panel (what the model sees) */
-.wf-ctx { max-height: 45vh; overflow: auto; flex-shrink: 0; }
+.wf-ctx { height: 45vh; min-height: 120px; max-height: 90vh; overflow: auto; flex-shrink: 0; resize: vertical; align-content: start; }
 .wf-ctx-section > summary { cursor: pointer; font-weight: 600; }
 .wf-ctx-body { display: grid; gap: 6px; margin-top: 6px; min-width: 0; }
 .wf-ctx-body h4 { margin: 4px 0 0; font-weight: 600; }
 .wf-ctx-tools { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.wf-ctx-tools summary { cursor: pointer; overflow-wrap: anywhere; }
+.wf-ctx-tools { gap: 1px; }
+.wf-ctx-tools summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-ctx-tools details[open] > summary .wf-ctx-line { display: none; }
+.wf-ctx-desc { margin: 2px 0 4px 1em; overflow-wrap: anywhere; }
 
 /* Settings → Tools → Modules (module bank) and the canvas Modules tab */
 .module-bank h2 { margin: 0; font-size: 16px; }

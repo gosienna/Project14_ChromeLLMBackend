@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { fileURLToPath } from "node:url";
 import { PAGE, expect, test } from "./fixtures";
 
 // The echo engine calls a tool when the message is "/tool <name> <json>" and the tool was offered.
@@ -103,6 +104,105 @@ test("browser tools read the most recently used web page", async ({ context, sw 
   await expect(page.locator(".pg-assistant > .pg-text").last()).toHaveText("Tool read_page said: test page");
   await say(page, "/tool list_tabs {}");
   await expect(page.locator(".pg-assistant > .pg-text").last()).toContainText("e2e page");
+});
+
+test("press_key types, submits with Enter and delivers arrow keys to the page", async ({ context, sw }) => {
+  const site = await context.newPage();
+  await site.goto(PAGE);
+  await site.evaluate(() => {
+    document.body.innerHTML = `<form id="f"><input id="q" name="q"></form><ul id="log"></ul>`;
+    const log = (t: string) => document.getElementById("log")!.insertAdjacentHTML("beforeend", `<li>${t}</li>`);
+    document.getElementById("f")!.addEventListener("submit", (e) => (e.preventDefault(), log(`submit ${(document.getElementById("q") as HTMLInputElement).value}`)));
+    document.addEventListener("keydown", (e) => e.key.startsWith("Arrow") && log(`key ${e.key}`));
+  });
+  const page = await openPlayground(context, new URL(sw.url()).host);
+  await enableTools(page, ["press_key"]);
+  await say(page, '/tool press_key {"target":"#q","keys":["h","i","Enter"]}');
+  await expect(site.locator("#log")).toContainText("submit hi");
+  await expect(site.locator("#q")).toHaveValue("hi");
+  await say(page, '/tool press_key {"key":"up","repeat":2}');
+  await expect(site.locator("#log li")).toHaveText(["submit hi", "key ArrowUp", "key ArrowUp"]);
+  await expect(page.locator(".pg-assistant > .pg-text").last()).toContainText("ArrowUp");
+});
+
+const QUILL = { 1: fileURLToPath(import.meta.resolve("quill1/dist/quill.js")), 2: fileURLToPath(import.meta.resolve("quill/dist/quill.js")) };
+
+/** A web page with a Quill editor (version 1 like gemini.google.com's prompt box, or 2) holding "Hello". */
+async function quillPage(context: import("@playwright/test").BrowserContext, version: 1 | 2) {
+  const site = await context.newPage();
+  await site.goto(PAGE);
+  await site.evaluate(() => (document.body.innerHTML = `<div id="ed"><p>Hello</p></div>`));
+  await site.addScriptTag({ path: QUILL[version] });
+  await site.evaluate(() => {
+    const w = window as any;
+    w.q = new w.Quill("#ed");
+    w.pastes = 0;
+    document.addEventListener("paste", () => w.pastes++, true);
+  });
+  return { site, text: () => site.evaluate(() => (window as any).q.getText() as string), ops: () => site.evaluate(() => (window as any).q.getContents().ops as any[]) };
+}
+
+const lastReply = (page: Page) => page.locator(".pg-assistant > .pg-text").last();
+
+/** Call type_text through the echo engine and wait for the finished reply, so the next message isn't sent mid-turn. */
+async function typeText(page: Page, args: Record<string, unknown>) {
+  const replies = page.locator(".pg-assistant > .pg-text:not(.pg-live)");
+  const before = await replies.count();
+  await say(page, `/tool type_text ${JSON.stringify(args)}`);
+  await expect(replies).toHaveCount(before + 1);
+  return (await replies.last().innerText()).replace(/^Tool type_text said: /, "");
+}
+
+test("type_text writes into a Quill 1 editor (as on Gemini) as typed text", async ({ context, sw }) => {
+  const { site, text } = await quillPage(context, 1);
+  const page = await openPlayground(context, new URL(sw.url()).host);
+  await enableTools(page, ["type_text"]);
+  expect(JSON.parse(await typeText(page, { target: ".ql-container", text: "line 1\nline 2" }))).toMatchObject({ ok: true, editor: "quill", mode: "text", text: "line 1\nline 2" });
+  await expect.poll(text).toBe("line 1\nline 2\n");
+  await typeText(page, { target: ".ql-editor", text: " END", at: "end" });
+  await expect.poll(text).toBe("line 1\nline 2 END\n");
+  await typeText(page, { target: ".ql-editor", text: "START ", at: "start" });
+  await expect.poll(text).toBe("START line 1\nline 2 END\n");
+  // HTML: no script-made paste reaches Quill 1 (it would drop the selection); the text goes in.
+  await typeText(page, { target: ".ql-editor", html: "<p>more <b>bold</b></p>", at: "end" });
+  await expect.poll(text).toContain("more bold");
+  expect(await text()).toContain("START line 1");
+  expect(await site.evaluate(() => (window as any).pastes)).toBe(0);
+});
+
+test("type_text pastes HTML into a Quill 2 editor, which keeps its formatting", async ({ context, sw }) => {
+  const { ops } = await quillPage(context, 2);
+  const page = await openPlayground(context, new URL(sw.url()).host);
+  await enableTools(page, ["type_text"]);
+  await typeText(page, { target: "#ed", html: "<h1>Title</h1><p>Some <strong>bold</strong></p><ul><li>one</li></ul>", at: "end" });
+  await expect(lastReply(page)).toContainText('"mode":"html"');
+  await expect.poll(async () => JSON.stringify(await ops())).toContain('"header":1');
+  const delta = JSON.stringify(await ops());
+  expect(delta).toContain('"bold":true');
+  expect(delta).toContain('"list":"bullet"');
+  expect(delta.indexOf("Hello")).toBeLessThan(delta.indexOf("Title"));
+});
+
+test("type_text appends to inputs and plain editable elements, and refuses other elements", async ({ context, sw }) => {
+  const site = await context.newPage();
+  await site.goto(PAGE);
+  await site.evaluate(() => {
+    document.body.innerHTML = `<input id="i" value="abc"><div id="ce" contenteditable="true">one</div><p id="p">text</p>`;
+    (window as any).inputs = 0;
+    document.getElementById("ce")!.addEventListener("input", () => (window as any).inputs++);
+  });
+  const page = await openPlayground(context, new URL(sw.url()).host);
+  await enableTools(page, ["type_text"]);
+  await typeText(page, { selector: "#i", text: "xyz" });
+  await expect(site.locator("#i")).toHaveValue("xyz");
+  await typeText(page, { target: "#i", text: "!", at: "end" });
+  await expect(site.locator("#i")).toHaveValue("xyz!");
+  await typeText(page, { target: "#ce", text: " two", at: "end" });
+  await expect(site.locator("#ce")).toHaveText("one two");
+  expect(await site.evaluate(() => (window as any).inputs)).toBeGreaterThan(0);
+  await typeText(page, { target: "#p", text: "x" });
+  await expect(lastReply(page)).toContainText("is not a text field or editor");
+  await expect(site.locator("#p")).toHaveText("text");
 });
 
 test("web_search results with images show a thumbnail grid", async ({ context, sw }) => {

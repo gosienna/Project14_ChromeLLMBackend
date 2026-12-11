@@ -149,6 +149,90 @@ export async function browser_click(args: Args) {
   );
 }
 
+// ---- Keyboard -----------------------------------------------------------------
+
+export interface KeyPress { key: string; code: string; keyCode: number; modifiers: string[] }
+
+const MODIFIER_NAMES: Record<string, string> = {
+  ctrl: "Control", control: "Control", alt: "Alt", option: "Alt", opt: "Alt",
+  shift: "Shift", meta: "Meta", cmd: "Meta", command: "Meta", super: "Meta", win: "Meta",
+};
+const NAMED_KEYS: Record<string, [key: string, code: string, keyCode: number]> = {
+  enter: ["Enter", "Enter", 13], return: ["Enter", "Enter", 13],
+  tab: ["Tab", "Tab", 9],
+  space: [" ", "Space", 32], spacebar: [" ", "Space", 32], " ": [" ", "Space", 32],
+  escape: ["Escape", "Escape", 27], esc: ["Escape", "Escape", 27],
+  backspace: ["Backspace", "Backspace", 8],
+  delete: ["Delete", "Delete", 46], del: ["Delete", "Delete", 46],
+  up: ["ArrowUp", "ArrowUp", 38], arrowup: ["ArrowUp", "ArrowUp", 38],
+  down: ["ArrowDown", "ArrowDown", 40], arrowdown: ["ArrowDown", "ArrowDown", 40],
+  left: ["ArrowLeft", "ArrowLeft", 37], arrowleft: ["ArrowLeft", "ArrowLeft", 37],
+  right: ["ArrowRight", "ArrowRight", 39], arrowright: ["ArrowRight", "ArrowRight", 39],
+  home: ["Home", "Home", 36], end: ["End", "End", 35],
+  pageup: ["PageUp", "PageUp", 33], pgup: ["PageUp", "PageUp", 33],
+  pagedown: ["PageDown", "PageDown", 34], pgdn: ["PageDown", "PageDown", 34],
+  insert: ["Insert", "Insert", 45],
+};
+const PUNCT_CODES: Record<string, [code: string, keyCode: number]> = {
+  "-": ["Minus", 189], "=": ["Equal", 187], "[": ["BracketLeft", 219], "]": ["BracketRight", 221],
+  "\\": ["Backslash", 220], ";": ["Semicolon", 186], "'": ["Quote", 222], ",": ["Comma", 188],
+  ".": ["Period", 190], "/": ["Slash", 191], "`": ["Backquote", 192],
+};
+
+/**
+ * One key press from a name such as "Enter", "up", "space", "a", "F5" or a combination such as
+ * "Control+a" or "Shift+Tab" (names are case-insensitive; "+" alone is the plus key).
+ */
+export function parseKeyCombo(combo: string): KeyPress {
+  if (typeof combo !== "string" || combo === "") throw new Error("key is required");
+  const parts = combo === "+" ? ["+"] : combo.split(/\+(?!$)/);
+  const name = parts.pop()!;
+  const modifiers: string[] = [];
+  for (const p of parts) {
+    const m = MODIFIER_NAMES[p.trim().toLowerCase()];
+    if (!m) throw new Error(`Unknown modifier "${p}" in "${combo}" — use Control, Alt, Shift or Meta`);
+    if (!modifiers.includes(m)) modifiers.push(m);
+  }
+  const lower = name === " " ? " " : name.trim().toLowerCase();
+  const named = NAMED_KEYS[lower];
+  if (named) return { key: named[0], code: named[1], keyCode: named[2], modifiers };
+  const fn = /^f([1-9]|1[0-2])$/.exec(lower);
+  if (fn) return { key: `F${fn[1]}`, code: `F${fn[1]}`, keyCode: 111 + Number(fn[1]), modifiers };
+  if ([...name].length === 1) {
+    if (/^[a-z]$/i.test(name)) {
+      const upper = name.toUpperCase();
+      return { key: modifiers.includes("Shift") ? upper : name.toLowerCase(), code: `Key${upper}`, keyCode: upper.charCodeAt(0), modifiers };
+    }
+    if (/^\d$/.test(name)) return { key: name, code: `Digit${name}`, keyCode: name.charCodeAt(0), modifiers };
+    const p = PUNCT_CODES[name];
+    return { key: name, code: p?.[0] ?? "", keyCode: p?.[1] ?? 0, modifiers };
+  }
+  throw new Error(`Unknown key "${name}" — use a single character or a name such as Enter, Tab, Space, Escape, Backspace, Delete, ArrowUp, Home, PageDown or F5`);
+}
+
+const MAX_KEY_PRESSES = 50;
+
+export async function press_key(args: Args) {
+  const combos = Array.isArray(args.keys) ? args.keys.map(String) : typeof args.key === "string" ? [args.key] : [];
+  if (!combos.length) return { ok: false, error: "key is required" };
+  let keys: KeyPress[];
+  try {
+    keys = combos.map(parseKeyCombo);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  const repeat = Math.min(num(args.repeat, 1), MAX_KEY_PRESSES);
+  keys = Array.from({ length: repeat }, () => keys).flat();
+  if (keys.length > MAX_KEY_PRESSES) return { ok: false, error: `At most ${MAX_KEY_PRESSES} key presses per call` };
+  const tabId = await ensureInjected(args);
+  const target = typeof args.target === "string" && args.target ? args.target : undefined;
+  return runInTab(
+    { tabId },
+    (opts) => (globalThis as unknown as { __llmPressKey: (o: unknown) => unknown }).__llmPressKey(opts),
+    [{ keys, target, generation: target && refOf(target) ? generations.get(tabId) : undefined }],
+  );
+}
+
 // ---- Page reading and actions -------------------------------------------------
 
 export async function read_page(args: Args) {
@@ -217,18 +301,22 @@ export async function click(args: Args) {
 }
 
 export async function type_text(args: Args) {
+  const target = typeof args.target === "string" && args.target ? args.target : typeof args.selector === "string" && args.selector ? args.selector : undefined;
+  if (!target) return { ok: false, error: "target (or selector) is required" };
+  const hasText = typeof args.text === "string";
+  const hasHtml = typeof args.html === "string";
+  if (hasText === hasHtml) return { ok: false, error: "Give exactly one of text or html" };
+  if (args.at != null && !["replace", "end", "start"].includes(String(args.at))) return { ok: false, error: 'at must be "replace", "end" or "start"' };
+  const tabId = await ensureInjected(args);
   return runInTab(
-    args,
-    (sel: string, value: string) => {
-      const el = document.querySelector<HTMLInputElement>(sel);
-      if (!el) return { ok: false, error: `No element matched "${sel}"` };
-      el.focus();
-      el.value = value;
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-      return { ok: true };
-    },
-    [String(args.selector ?? ""), String(args.text ?? "")],
+    { tabId },
+    (opts) => (globalThis as unknown as { __llmTypeText: (o: unknown) => unknown }).__llmTypeText(opts),
+    [{
+      target,
+      generation: refOf(target) ? generations.get(tabId) : undefined,
+      ...(hasHtml ? { html: args.html } : { text: args.text }),
+      at: args.at ?? "replace",
+    }],
   );
 }
 

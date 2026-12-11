@@ -205,6 +205,7 @@ const MAX_MESSAGES = 1000;
 /** Base64 length of a ~5 MB image, the smallest per-image limit among the cloud providers. */
 export const MAX_IMAGE_BASE64 = 7_000_000;
 export const MAX_IMAGES_PER_MESSAGE = 8;
+/** Tools a web page may declare per session. The extension's own pages have no cap. */
 export const MAX_TOOLS = 32;
 const MAX_TOOL_DESCRIPTION = 4096;
 const MAX_TOOL_SCHEMA = 65_536;
@@ -255,8 +256,8 @@ function jsonSize(v: unknown): number {
   }
 }
 
-function isTools(v: unknown): v is ToolDecl[] {
-  if (!Array.isArray(v) || v.length > MAX_TOOLS) return false;
+function isTools(v: unknown, max: number): v is ToolDecl[] {
+  if (!Array.isArray(v) || v.length > max) return false;
   const names = new Set<string>();
   for (const t of v) {
     if (!isObj(t) || Object.keys(t).some((k) => k !== "name" && k !== "description" && k !== "inputSchema")) return false;
@@ -272,11 +273,11 @@ function isTools(v: unknown): v is ToolDecl[] {
 const isModelId = (v: unknown): v is string =>
   typeof v === "string" && v.length > 0 && v.length <= MAX_MODEL_ID && !/[\u0000-\u001f\u007f]/.test(v);
 
-function isSessionOptions(v: unknown): v is SessionOptions {
+function isSessionOptions(v: unknown, maxTools: number): v is SessionOptions {
   if (!isObj(v)) return false;
   if (Object.keys(v).some((k) => !["initialPrompts", "temperature", "topK", "tools", "model", "reasoning"].includes(k))) return false;
   if (v.initialPrompts !== undefined && !isMessages(v.initialPrompts, false)) return false;
-  if (v.tools !== undefined && !isTools(v.tools)) return false;
+  if (v.tools !== undefined && !isTools(v.tools, maxTools)) return false;
   if (v.model !== undefined && !isModelId(v.model)) return false;
   if (v.reasoning !== undefined && typeof v.reasoning !== "boolean") return false;
   return isOptNum(v.temperature, 0, 2) && isOptNum(v.topK, 1, 1000);
@@ -302,10 +303,12 @@ const FIELDS: Record<PageRequestKind, string[]> = {
 };
 
 /**
- * Strictly validate a page request. Unknown kinds or extra fields are rejected. `images` allows
- * image attachments on prompt/append/measure input; only the extension's playground sets it.
+ * Strictly validate a page request. Unknown kinds or extra fields are rejected. `ui` is set only for
+ * the extension's own playground and workflow pages: it allows image attachments on
+ * prompt/append/measure input and lifts the MAX_TOOLS cap (web pages keep it).
  */
-export function parsePageRequest(v: unknown, { images = false }: { images?: boolean } = {}): PageRequest | null {
+export function parsePageRequest(v: unknown, { ui = false }: { ui?: boolean } = {}): PageRequest | null {
+  const images = ui;
   if (!isObj(v) || typeof v.kind !== "string" || !(v.kind in FIELDS) || !isId(v.id)) return null;
   const kind = v.kind as PageRequestKind;
   const allowed = new Set(["kind", "id", ...FIELDS[kind]]);
@@ -322,7 +325,7 @@ export function parsePageRequest(v: unknown, { images = false }: { images?: bool
     case "module-call":
       return typeof v.tool === "string" && TOOL_NAME.test(v.tool) && isObj(v.args) && jsonSize(v.args) <= MAX_MODULE_ARGS ? (v as PageRequest) : null;
     case "create":
-      return isSessionOptions(v.options) && typeof v.monitor === "boolean" ? (v as PageRequest) : null;
+      return isSessionOptions(v.options, ui ? Infinity : MAX_TOOLS) && typeof v.monitor === "boolean" ? (v as PageRequest) : null;
     case "clone":
     case "destroy":
       return isId(v.sessionId) ? (v as PageRequest) : null;

@@ -3,7 +3,7 @@
 // live in code (builtin.ts); a stored record holds what can be edited: description, schema,
 // enabled and "ask before running".
 
-import { MAX_TOOLS, TOOL_NAME, type ToolDecl } from "../../shared/protocol";
+import { TOOL_NAME, type ToolDecl } from "../../shared/protocol";
 import { BUILTIN_TOOLS, findBuiltin, type ToolGroup } from "./builtin";
 
 const DB_NAME = "local-llm-tools";
@@ -138,14 +138,13 @@ export async function resetTool(name: string): Promise<ToolRecord> {
 }
 
 /**
- * What a session is created with: the enabled tools' declarations (at most MAX_TOOLS). Workflow
- * tools are offered only on the workflow canvas.
+ * What a session is created with: every enabled tool's declaration. Workflow tools are offered
+ * only on the workflow canvas.
  */
 export function declarations(tools: ToolRecord[], opts: { workflow?: boolean } = {}): ToolDecl[] {
   return tools
     .filter((t) => t.enabled && (opts.workflow || t.group !== "workflow"))
-    // On the canvas the workflow tools come first, so the cap never drops them.
+    // On the canvas the workflow tools come first.
     .sort((a, b) => Number(b.group === "workflow") - Number(a.group === "workflow"))
-    .slice(0, MAX_TOOLS)
     .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
 }

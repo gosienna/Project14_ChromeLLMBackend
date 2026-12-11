@@ -154,3 +154,40 @@ describe("edited request payload", () => {
     expect(ok({ messages: [{ role: "user", content: "a" }], temperature: 1 })).toMatchObject({ error: expect.stringMatching(/Unknown field/) });
   });
 });
+
+describe("press_key key names", () => {
+  it("maps names, aliases and single characters to key, code and keyCode", async () => {
+    const { parseKeyCombo } = await import("../src/ui/tools/browser");
+    expect(parseKeyCombo("enter")).toEqual({ key: "Enter", code: "Enter", keyCode: 13, modifiers: [] });
+    expect(parseKeyCombo("up")).toMatchObject({ key: "ArrowUp", keyCode: 38 });
+    expect(parseKeyCombo("Space")).toMatchObject({ key: " ", code: "Space", keyCode: 32 });
+    expect(parseKeyCombo(" ")).toMatchObject({ key: " ", code: "Space" });
+    expect(parseKeyCombo("esc")).toMatchObject({ key: "Escape" });
+    expect(parseKeyCombo("F5")).toMatchObject({ key: "F5", keyCode: 116 });
+    expect(parseKeyCombo("a")).toEqual({ key: "a", code: "KeyA", keyCode: 65, modifiers: [] });
+    expect(parseKeyCombo("7")).toMatchObject({ key: "7", code: "Digit7" });
+    expect(parseKeyCombo("/")).toMatchObject({ key: "/", code: "Slash" });
+  });
+
+  it("parses modifier combinations and the plus key", async () => {
+    const { parseKeyCombo } = await import("../src/ui/tools/browser");
+    expect(parseKeyCombo("Ctrl+a")).toMatchObject({ key: "a", modifiers: ["Control"] });
+    expect(parseKeyCombo("shift+tab")).toMatchObject({ key: "Tab", modifiers: ["Shift"] });
+    expect(parseKeyCombo("Shift+a")).toMatchObject({ key: "A", code: "KeyA" });
+    expect(parseKeyCombo("Cmd+Shift+z")).toMatchObject({ key: "Z", modifiers: ["Meta", "Shift"] });
+    expect(parseKeyCombo("+")).toMatchObject({ key: "+", modifiers: [] });
+    expect(parseKeyCombo("Control++")).toMatchObject({ key: "+", modifiers: ["Control"] });
+  });
+
+  it("rejects unknown keys and modifiers", async () => {
+    const { parseKeyCombo } = await import("../src/ui/tools/browser");
+    expect(() => parseKeyCombo("Hyper+a")).toThrow(/Unknown modifier/);
+    expect(() => parseKeyCombo("blorp")).toThrow(/Unknown key/);
+    expect(() => parseKeyCombo("")).toThrow();
+  });
+
+  it("is a browser tool that asks first", () => {
+    const t = BUILTIN_TOOLS.find((b) => b.name === "press_key");
+    expect(t).toMatchObject({ group: "browser", confirm: true });
+  });
+});

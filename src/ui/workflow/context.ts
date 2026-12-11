@@ -111,9 +111,11 @@ export class ChatContext {
       shown.tools.length
         ? h("ul", { class: "wf-ctx-tools" }, ...shown.tools.map((t) => {
           const schema = h("div", { class: "pg-tree" });
-          mountJsonTree(schema, t.inputSchema, { expandDepth: 1 });
+          const desc = h("div", { class: "small muted wf-ctx-desc" }, t.description);
           return h("li", {},
-            h("details", {}, h("summary", { class: "small" }, h("code", {}, t.name), " ", h("span", { class: "muted" }, t.description)), schema));
+            h("details", { ontoggle: (e: Event) => {
+              if ((e.currentTarget as HTMLDetailsElement).open && !schema.childElementCount) mountJsonTree(schema, t.inputSchema, { expandDepth: 1 });
+            } }, h("summary", { class: "small", title: t.description }, h("code", {}, t.name), " ", h("span", { class: "muted wf-ctx-line" }, t.description)), desc, schema));
         }))
         : h("p", { class: "small muted" }, "No tools enabled."),
       h("p", { class: "small muted" }, "Cloud providers get these as tool definitions; local models get them written into the prompt (see the last request)."),
