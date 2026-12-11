@@ -15,6 +15,10 @@ async function newWorkflow(context: BrowserContext, extId: string): Promise<{ li
   return { list, canvas };
 }
 
+/** The block UI on show (the App tab, or under its node on the canvas): its sandbox frame, then the document inside it. */
+const shownApp = (page: Page, title?: string) =>
+  (title ? page.locator(`.wf-frame-box:not(.wf-frame-hidden)[data-title="${title}"]`) : page.locator(".wf-frame-box:not(.wf-frame-hidden)")).frameLocator(".wf-block-frame").frameLocator("#app");
+
 async function say(page: Page, text: string) {
   const message = page.getByLabel("Message", { exact: true });
   await message.fill(text);
@@ -64,34 +68,33 @@ test("build, run, preview, export and import a workflow", async ({ context, sw }
   await expect(canvas.locator(".pg-toolcall").last()).toContainText("done");
   await expect(canvas.locator(".wf-global")).toContainText("style.css");
 
-  // Step 1, by hand: calls the LLM and stores a dataset.
-  await canvas.getByRole("button", { name: "+ Step" }).click();
-  await expect(canvas.locator(".wf-step")).toHaveCount(1);
-  await addComponent(canvas, "main", "script", 'api.log("calling"); const r = await api.llm("hello"); await api.data.set("result", { r }); return r;');
+  // Block 1, by hand: calls the LLM and stores a dataset.
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await expect(canvas.locator(".wf-block")).toHaveCount(1);
+  await addComponent(canvas, "main.js", "script", 'api.log("calling"); const r = await api.llm("hello"); await api.data.set("result", { r }); return r;');
   await tab(canvas, "Run");
-  await canvas.getByRole("button", { name: "Run step" }).click();
+  await canvas.getByRole("button", { name: "Run block" }).click();
   await expect(canvas.locator(".wf-run").first()).toContainText("Echo #1: hello");
-  await expect(canvas.locator(".wf-step").first()).toContainText("result");
+  await expect(canvas.locator(".wf-block").first()).toContainText("result");
 
-  // Step 2, by the model in the step's chat: uses step 1's output.
-  await canvas.getByRole("button", { name: "+ Step" }).click();
-  await expect(canvas.locator(".wf-step")).toHaveCount(2);
+  // Block 2, by the model in the block's chat: uses block 1's output.
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await expect(canvas.locator(".wf-block")).toHaveCount(2);
   await tab(canvas, "Chat");
-  await say(canvas, '/tool component_write {"name":"main","kind":"script","content":"return \\"got \\" + api.input;"}');
-  await expect(canvas.locator(".wf-step").nth(1)).toContainText("main");
   await say(canvas, '/tool component_write {"name":"index.html","kind":"html","content":"<link rel=\\"stylesheet\\" href=\\"style.css\\"><h1 id=\\"t\\">App</h1><script src=\\"app.js\\"></script>"}');
-  // Step 2 has its own index.html, so it's an app step: running it shows the app, which ends it.
-  await say(canvas, '/tool component_write {"name":"app.js","kind":"script","content":"workflowApi.llm(\\"x\\").then((t) => { document.getElementById(\\"t\\").textContent = t; const s = workflowApi.step.current(); if (s) workflowApi.step.done(s.input); });"}');
+  await expect(canvas.locator(".wf-block").nth(1)).toContainText("index.html");
+  // Block 2 has its own index.html, so it's a UI block: running it shows the UI, which ends it.
+  await say(canvas, '/tool component_write {"name":"app.js","kind":"script","content":"api.llm(\\"x\\").then((t) => { document.getElementById(\\"t\\").textContent = t; if (api.running) api.done(\\"got \\" + api.input); });"}');
 
-  // Run the whole workflow: step 2 receives step 1's output.
+  // Run the whole workflow: block 2 receives block 1's output.
   await canvas.locator(".wf-head").getByRole("button", { name: "Run workflow" }).click();
-  await expect(canvas.locator(".wf-step").nth(1)).toContainText("ok");
+  await expect(canvas.locator(".wf-block").nth(1)).toContainText("ok");
   await tab(canvas, "Run");
   await expect(canvas.locator(".wf-run").first()).toContainText("got Echo #1: hello");
 
-  // The app renders in the sandbox with the global CSS and reaches the LLM.
-  await canvas.locator(".wf-step").nth(1).getByRole("button", { name: "App" }).click();
-  const heading = canvas.frameLocator(".wf-app-frame").frameLocator("#app").locator("h1");
+  // The UI renders in the sandbox with the global CSS and reaches the LLM.
+  await canvas.locator(".wf-block").nth(1).getByRole("button", { name: "View" }).click();
+  const heading = shownApp(canvas).locator("h1");
   await expect(heading).toHaveText("Echo #1: x");
   await expect(heading).toHaveCSS("color", "rgb(255, 0, 0)");
 
@@ -100,7 +103,7 @@ test("build, run, preview, export and import a workflow", async ({ context, sw }
   expect(download.suggestedFilename()).toBe("untitled-workflow.workflow.json");
   const file = JSON.parse(await readFile((await download.path())!, "utf8"));
   expect(file.format).toBe("agent-browser-toolkit/workflow");
-  expect(file.summary).toContain("## Steps (run order)");
+  expect(file.summary).toContain("## Blocks (run order)");
   expect(JSON.stringify(file)).not.toContain("lastRun");
   await list.locator('input[type="file"]').setInputFiles((await download.path())!);
   await expect(list.locator('[role="status"]')).toContainText("Imported");
@@ -110,61 +113,61 @@ test("build, run, preview, export and import a workflow", async ({ context, sw }
   await expect(imported).toHaveCount(1);
 
   // An imported workflow doesn't run until scripts are allowed.
-  const [copy] = await Promise.all([context.waitForEvent("page"), imported.getByRole("button", { name: "Open" }).click()]);
-  await copy.locator(".wf-step").first().click();
+  const [copy] = await Promise.all([context.waitForEvent("page"), imported.getByRole("button", { name: "Open", exact: true }).click()]);
+  await copy.locator(".wf-block").first().click();
   await tab(copy, "Run");
-  await expect(copy.locator(".warn")).toContainText("Allow scripts");
-  await expect(copy.getByRole("button", { name: "Run step" })).toBeDisabled();
+  await expect(copy.locator(".wf-panel .warn")).toContainText("Allow scripts");
+  await expect(copy.getByRole("button", { name: "Run block" })).toBeDisabled();
   await copy.getByRole("button", { name: "Allow scripts" }).click();
-  await expect(copy.getByRole("button", { name: "Run step" })).toBeEnabled();
+  await expect(copy.getByRole("button", { name: "Run block" })).toBeEnabled();
 });
 
-test("export one step and import it into another workflow", async ({ context, sw }) => {
+test("export one block and import it into another workflow", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { list, canvas } = await newWorkflow(context, extId);
   await say(canvas, '/tool component_write {"name":"style.css","kind":"css","content":"h1 { color: red; }"}');
   await expect(canvas.locator(".wf-global")).toContainText("style.css");
-  await canvas.getByRole("button", { name: "+ Step" }).click();
-  await addComponent(canvas, "main", "script", 'return "from the step";');
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await addComponent(canvas, "main.js", "script", 'return "from the block";');
 
-  const [download] = await Promise.all([canvas.waitForEvent("download"), canvas.getByRole("button", { name: "Export step" }).click()]);
-  expect(download.suggestedFilename()).toBe("step-1.step.json");
+  const [download] = await Promise.all([canvas.waitForEvent("download"), canvas.getByRole("button", { name: "Export block" }).click()]);
+  expect(download.suggestedFilename()).toBe("block-1.block.json");
   const file = JSON.parse(await readFile((await download.path())!, "utf8"));
-  expect(file.format).toBe("agent-browser-toolkit/workflow-step");
+  expect(file.format).toBe("agent-browser-toolkit/workflow-block");
   expect(file.globals.map((c: { name: string }) => c.name)).toEqual(["style.css"]);
 
-  // A step file isn't a workflow file.
+  // A block file isn't a workflow file.
   await list.locator('input[type="file"]').setInputFiles((await download.path())!);
-  await expect(list.locator('[role="status"]')).toContainText("step file");
+  await expect(list.locator('[role="status"]')).toContainText("block file");
 
   // Import into a second workflow that already allows its scripts: it locks again.
   const [other] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New workflow" }).click()]);
   await other.setViewportSize({ width: 1400, height: 900 });
-  await other.getByRole("button", { name: "+ Step" }).click();
-  await expect(other.locator(".wf-step")).toHaveCount(1);
+  await other.getByRole("button", { name: "+ Block" }).click();
+  await expect(other.locator(".wf-block")).toHaveCount(1);
   await other.locator(".wf-head input[type=file]").setInputFiles((await download.path())!);
-  await expect(other.locator(".wf-step")).toHaveCount(2);
+  await expect(other.locator(".wf-block")).toHaveCount(2);
   await expect(other.locator(".wf-global")).toContainText("style.css");
   await tab(other, "Run");
-  await expect(other.locator(".warn")).toContainText("Allow scripts");
-  await expect(other.getByRole("button", { name: "Run step" })).toBeDisabled();
+  await expect(other.locator(".wf-panel .warn")).toContainText("Allow scripts");
+  await expect(other.getByRole("button", { name: "Run block" })).toBeDisabled();
   await other.getByRole("button", { name: "Allow scripts" }).click();
-  await other.getByRole("button", { name: "Run step" }).click();
-  await expect(other.locator(".wf-run").first()).toContainText("from the step");
+  await other.getByRole("button", { name: "Run block" }).click();
+  await expect(other.locator(".wf-run").first()).toContainText("from the block");
 });
 
-test("a step opens its start URL in a new tab and browser tools act on it", async ({ context, sw }) => {
+test("a block opens its start URL in a new tab and browser tools act on it", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
   await enableTools(canvas, ["read_page"]);
-  await canvas.getByRole("button", { name: "+ Step" }).click();
+  await canvas.getByRole("button", { name: "+ Block" }).click();
   await tab(canvas, "Components");
   const url = canvas.getByLabel("Start URL");
   await url.fill(PAGE);
   await url.press("Tab");
-  await addComponent(canvas, "main", "script", 'const tab = await api.tabs.current(); const text = await api.tool("read_page", {}); return { tab, text };');
+  await addComponent(canvas, "main.js", "script", 'const tab = await api.tabs.current(); const text = await api.tool("read_page", {}); return { tab, text };');
   await tab(canvas, "Run");
-  await canvas.getByRole("button", { name: "Run step" }).click();
+  await canvas.getByRole("button", { name: "Run block" }).click();
   await expect(canvas.locator(".wf-run").first()).toContainText("test page");
   expect(context.pages().some((p) => p.url() === PAGE)).toBe(true);
 });
@@ -173,23 +176,23 @@ test("auto-run lets a workflow's scripts call “Ask first” tools without the 
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
   await enableTools(canvas, ["read_page"], true);
-  await canvas.getByRole("button", { name: "+ Step" }).click();
+  await canvas.getByRole("button", { name: "+ Block" }).click();
   await tab(canvas, "Components");
   const url = canvas.getByLabel("Start URL");
   await url.fill(PAGE);
   await url.press("Tab");
-  await addComponent(canvas, "main", "script", 'return await api.tool("read_page", {});');
+  await addComponent(canvas, "main.js", "script", 'return await api.tool("read_page", {});');
   await tab(canvas, "Run");
   const auto = canvas.getByLabel(/Auto-run/);
   await expect(auto).not.toBeChecked();
-  await canvas.getByRole("button", { name: "Run step" }).click();
+  await canvas.getByRole("button", { name: "Run block" }).click();
   const prompt = canvas.locator(".wf-confirms .warn");
   await expect(prompt).toContainText("read_page");
   await prompt.getByRole("button", { name: "Deny" }).click();
   await expect(canvas.locator(".wf-run").first()).toContainText("declined");
 
   await auto.check();
-  await canvas.getByRole("button", { name: "Run step" }).click();
+  await canvas.getByRole("button", { name: "Run block" }).click();
   await expect(canvas.locator(".wf-run").first()).toContainText("test page");
   await expect(prompt).toHaveCount(0);
   await expect(canvas.getByRole("status").filter({ hasText: /^Saved$/ })).toBeVisible();
@@ -232,7 +235,7 @@ test("the chat keeps answering after tool calls, a tools change and scope switch
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
   await say(canvas, "one");
-  await say(canvas, '/tool step_create {"title":"A"}');
+  await say(canvas, '/tool block_create {"title":"A"}');
   await say(canvas, "two");
   await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("two");
   // The Tools tab lists the built-ins on a first open; toggling one rebuilds the session.
@@ -242,12 +245,12 @@ test("the chat keeps answering after tool calls, a tools change and scope switch
   await tab(canvas, "Chat");
   await say(canvas, "three");
   await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("three");
-  // The step's own chat, then back to the workflow's.
-  await canvas.locator(".wf-step").first().click();
+  // The block's own chat, then back to the workflow's.
+  await canvas.locator(".wf-block").first().click();
   await tab(canvas, "Chat");
-  await say(canvas, "step one");
-  await say(canvas, "step two");
-  await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("step two");
+  await say(canvas, "block one");
+  await say(canvas, "block two");
+  await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("block two");
   await canvas.locator(".wf-global").click();
   await tab(canvas, "Chat");
   await say(canvas, "four");
@@ -305,6 +308,12 @@ test("auto-run lets the chat's script tools run without asking", async ({ contex
   await say(canvas, '/tool add {"a":2,"b":3}');
   await expect(chat.locator(".wf-log .pg-assistant > .pg-text").last()).toHaveText('Tool add said: {"sum":5}');
   await expect(chat.getByText("Run add?")).toHaveCount(0);
+  // Deleting parts of the workflow doesn't ask either.
+  await say(canvas, '/tool component_write {"name":"notes.txt","kind":"text","content":"x"}');
+  await say(canvas, '/tool component_delete {"name":"notes.txt"}');
+  await expect(chat.locator(".pg-toolcall").last()).toContainText("done");
+  await expect(canvas.locator(".wf-global")).not.toContainText("notes.txt");
+  await expect(chat.locator(".pg-toolcall .row:not([hidden])").getByRole("button", { name: "Run" })).toHaveCount(0);
 });
 
 test("the canvas chat sends images like the playground", async ({ context, sw }) => {
@@ -410,40 +419,41 @@ test("the chat starts its session again when the host no longer has it", async (
   await expect(canvas.locator(".wf-log .warn")).toHaveCount(0);
 });
 
-test("step_run from the step's chat reports the error with the script line", async ({ context, sw }) => {
+test("block_run from the block's chat reports the error with the script line", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
-  await canvas.getByRole("button", { name: "+ Step" }).click();
+  await canvas.getByRole("button", { name: "+ Block" }).click();
   await tab(canvas, "Chat");
   const write = (name: string, content: string) => say(canvas, `/tool component_write ${JSON.stringify({ name, kind: "script", content })}`);
   const run = async () => {
     const message = canvas.getByLabel("Message", { exact: true });
-    await message.fill("/tool step_run {}");
+    await message.fill("/tool block_run {}");
     await message.press("Enter");
     await canvas.locator(".pg-toolcall .row:not([hidden])").getByRole("button", { name: "Run" }).click();
     await expect(canvas.getByRole("button", { name: "Send" })).toBeVisible();
     await expect(canvas.locator(".pg-toolcall").last()).toContainText("done");
     return JSON.parse((await canvas.locator(".pg-tool-result").last().textContent())!);
   };
-  await write("main", 'api.log("before");\nconst x = null;\nreturn x.foo;');
+  await write("main.js", 'api.log("before");\nconst x = null;\nreturn x.foo;');
   let r = await run();
   expect(r.status).toBe("error");
   expect(r.error).toContain("TypeError: Cannot read properties of null");
-  expect(r.error).toContain("at main line 3:10: return x.foo;");
+  expect(r.error).toContain("at main.js line 3:10: return x.foo;");
   expect(r.logs).toEqual(["before"]);
 
   // Through a library, and from a failed api call.
   await write("helpers", "function parse(s) {\n  return JSON.parse(s);\n}\nreturn { parse };");
-  await write("main", 'const { parse } = await api.lib("helpers");\n\nreturn parse("{bad");');
+  await write("main.js", 'const { parse } = await api.lib("helpers");\n\nreturn parse("{bad");');
   r = await run();
   expect(r.error).toContain("at helpers line 2:15: return JSON.parse(s);");
-  expect(r.error).toContain('at main line 3:8: return parse("{bad");');
-  await write("main", 'return await api.tool("no_such_tool", {});');
+  expect(r.error).toContain('at main.js line 3:8: return parse("{bad");');
+  await write("main.js", 'return await api.tool("no_such_tool", {});');
   r = await run();
-  expect(r.error).toContain("at main line 1:");
-  await write("main", "const a = ;");
+  expect(r.error).toContain("at main.js line 1:");
+  await write("main.js", "const a = ;");
   r = await run();
-  expect(r.error).toContain("(in main)");
+  expect(r.error).toContain("SyntaxError");
+  expect(r.error).toContain("(in main.js)");
 });
 
 const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -488,15 +498,15 @@ test("files: upload and preview images, scripts and apps save and read them, too
   expect(download.suggestedFilename()).toBe("report.pdf");
   expect((await readFile((await download.path())!)).toString()).toContain("%PDF-1.4");
 
-  // A step script saves a file, reads it back and lists what it sees.
-  await canvas.getByRole("button", { name: "+ Step" }).click();
-  await addComponent(canvas, "main", "script", `
+  // A block script saves a file, reads it back and lists what it sees.
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await addComponent(canvas, "main.js", "script", `
     const saved = await api.files.save("shot.png", "data:image/png;base64,${PNG_1PX}");
     const blob = await api.files.get("shot.png");
     const url = await api.files.dataUrl("red_dot.png");
     return { saved: saved.scope, size: blob.size, type: blob.type, url: url.slice(0, 22), names: (await api.files.list()).map((f) => f.name) };`);
   await tab(canvas, "Run");
-  await canvas.getByRole("button", { name: "Run step" }).click();
+  await canvas.getByRole("button", { name: "Run block" }).click();
   const run = canvas.locator(".wf-run").first();
   await expect(run).toContainText('"saved": "private"');
   await expect(run).toContainText(`"size": ${Buffer.from(PNG_1PX, "base64").length}`);
@@ -508,12 +518,12 @@ test("files: upload and preview images, scripts and apps save and read them, too
 
   // An app shows a stored image.
   await addComponent(canvas, "index.html", "html", '<img id="pic"><script src="app.js"></script>');
-  await addComponent(canvas, "app.js", "script", 'workflowApi.files.dataUrl("shot.png").then((u) => (document.getElementById("pic").src = u));');
-  await canvas.locator(".wf-step").first().getByRole("button", { name: "App" }).click();
-  const pic = canvas.frameLocator(".wf-app-frame").frameLocator("#app").locator("#pic");
+  await addComponent(canvas, "app.js", "script", 'api.files.dataUrl("shot.png").then((u) => (document.getElementById("pic").src = u));');
+  await canvas.locator(".wf-block").first().getByRole("button", { name: "View" }).click();
+  const pic = shownApp(canvas).locator("#pic");
   await expect.poll(() => pic.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(1);
 
-  // Make the step's file global, then the chat lists and deletes files.
+  // Make the block's file global, then the chat lists and deletes files.
   await tab(canvas, "Data");
   await shot.getByRole("button", { name: "Make global" }).click();
   await expect(canvas.locator(".wf-inherited")).toContainText("shot.png");
@@ -553,35 +563,35 @@ test("api.llm sends images from files, data: URLs and Blobs; apps can too", asyn
   await tab(canvas, "Data");
   await canvas.getByLabel("Upload files").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: Buffer.from(PNG_1PX, "base64") });
   await expect(canvas.locator('.wf-file[data-file="dot.png"]')).toBeVisible();
-  await canvas.getByRole("button", { name: "+ Step" }).click();
-  await addComponent(canvas, "main", "script", `
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await addComponent(canvas, "main.js", "script", `
     const blob = await api.files.get("dot.png");
     const a = await api.llm({ prompt: "what is this", images: ["dot.png", "data:image/png;base64,${PNG_1PX}", blob] });
     let err = "";
     try { await api.llm({ prompt: "x", images: [new Blob(["<svg/>"], { type: "image/svg+xml" })] }); } catch (e) { err = e.message; }
     return { a, err };`);
   await tab(canvas, "Run");
-  await canvas.getByRole("button", { name: "Run step" }).click();
+  await canvas.getByRole("button", { name: "Run block" }).click();
   const run = canvas.locator(".wf-run").first();
   await expect(run).toContainText("Echo #1: what is this [image/png, image/png, image/png]");
   await expect(run).toContainText("not a PNG, JPEG, WebP or GIF image (it is image/svg+xml)");
 
   await addComponent(canvas, "index.html", "html", '<h1 id="t">…</h1><script src="app.js"></script>');
-  await addComponent(canvas, "app.js", "script", 'workflowApi.llm({ prompt: "seen", images: ["dot.png"] }).then((t) => (document.getElementById("t").textContent = t));');
-  await canvas.locator(".wf-step").first().getByRole("button", { name: "App" }).click();
-  await expect(canvas.frameLocator(".wf-app-frame").frameLocator("#app").locator("#t")).toHaveText("Echo #1: seen [image/png]");
+  await addComponent(canvas, "app.js", "script", 'api.llm({ prompt: "seen", images: ["dot.png"] }).then((t) => (document.getElementById("t").textContent = t));');
+  await canvas.locator(".wf-block").first().getByRole("button", { name: "View" }).click();
+  await expect(shownApp(canvas).locator("#t")).toHaveText("Echo #1: seen [image/png]");
 });
 
 test("variables: the model defines them, scripts update them, dynamic ones reset, the user watches and edits them", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
-  await canvas.getByRole("button", { name: "+ Step" }).click();
+  await canvas.getByRole("button", { name: "+ Block" }).click();
   await tab(canvas, "Chat");
-  await say(canvas, '/tool var_define {"name":"runs","kind":"persistent","initial":0,"scope":"global","description":"times the step ran"}');
+  await say(canvas, '/tool var_define {"name":"runs","kind":"persistent","initial":0,"scope":"global","description":"times the block ran"}');
   await say(canvas, '/tool var_define {"name":"g","initial":0,"scope":"global"}');
   await say(canvas, '/tool var_define {"name":"page","initial":1}');
   await expect(canvas.locator(".pg-toolcall").last()).toContainText("done");
-  await addComponent(canvas, "main", "script", `
+  await addComponent(canvas, "main.js", "script", `
     const runs = (await api.vars.get("runs")) + 1; await api.vars.set("runs", runs);
     const page = (await api.vars.get("page")) + 1; await api.vars.set("page", page);
     const g = (await api.vars.get("g")) + 1; await api.vars.set("g", g);
@@ -590,7 +600,7 @@ test("variables: the model defines them, scripts update them, dynamic ones reset
 
   const runOnce = async (expected: string) => {
     await tab(canvas, "Run");
-    await canvas.getByRole("button", { name: "Run step" }).click();
+    await canvas.getByRole("button", { name: "Run block" }).click();
     await expect(canvas.locator(".wf-run").first()).toContainText(expected);
   };
   // page (dynamic, private) restarts at each run; runs (persistent) and g (global dynamic) keep counting.
@@ -605,7 +615,7 @@ test("variables: the model defines them, scripts update them, dynamic ones reset
   await expect(run).toContainText('"g": 1');
   await expect(run).toContainText('"page": 2');
 
-  // The Data tab shows them live, with the step's run info; an unknown name became a private dynamic one.
+  // The Data tab shows them live, with the block's run info; an unknown name became a private dynamic one.
   await tab(canvas, "Data");
   await expect(canvas.locator('.wf-var[data-var="page"]')).toContainText("dynamic");
   await expect(canvas.locator('.wf-var[data-var="seen"]')).toContainText('"yes"');
@@ -614,7 +624,7 @@ test("variables: the model defines them, scripts update them, dynamic ones reset
   await expect(canvas.locator('[data-info="output"]')).toContainText('"runs":3');
   await expect(canvas.locator('[data-info="input"]')).toContainText("null");
   // The canvas cards show them.
-  await expect(canvas.locator('.wf-step .wf-node-vars [data-var="page"]')).toHaveText("page = 2");
+  await expect(canvas.locator('.wf-block .wf-node-vars [data-var="page"]')).toHaveText("page = 2");
   await expect(canvas.locator('.wf-global .wf-node-vars [data-var="runs"]')).toHaveText("runs = 3");
 
   // The user edits a global value; the next run reads it.
@@ -626,14 +636,14 @@ test("variables: the model defines them, scripts update them, dynamic ones reset
   await input.fill("100");
   await input.press("Enter");
   await expect(runsRow.locator(".wf-var-value")).toHaveText("100");
-  await canvas.locator(".wf-step").first().click();
+  await canvas.locator(".wf-block").first().click();
   await runOnce('"runs": 101');
 
   // An app reads a variable.
   await addComponent(canvas, "index.html", "html", '<h1 id="t">…</h1><script src="app.js"></script>');
-  await addComponent(canvas, "app.js", "script", 'workflowApi.vars.get("runs").then((v) => (document.getElementById("t").textContent = "runs " + v));');
-  await canvas.locator(".wf-step").first().getByRole("button", { name: "App" }).click();
-  await expect(canvas.frameLocator(".wf-app-frame").frameLocator("#app").locator("#t")).toHaveText("runs 101");
+  await addComponent(canvas, "app.js", "script", 'api.vars.get("runs").then((v) => (document.getElementById("t").textContent = "runs " + v));');
+  await canvas.locator(".wf-block").first().getByRole("button", { name: "View" }).click();
+  await expect(shownApp(canvas).locator("#t")).toHaveText("runs 101");
 });
 
 test("the chat's Context panel shows the system prompt, tools and last request, and flags an outdated prompt", async ({ context, sw }) => {
@@ -658,9 +668,9 @@ test("the chat's Context panel shows the system prompt, tools and last request, 
   await ctx.locator("summary", { hasText: "Last request" }).click();
   await expect(ctx.locator(".wf-ctx-body").last()).toContainText("hello");
 
-  // The chat adds a step: the session still has the old workflow summary.
-  await say(canvas, '/tool step_create {"title":"Added"}');
-  await expect(canvas.locator(".wf-step")).toHaveCount(1);
+  // The chat adds a block: the session still has the old workflow summary.
+  await say(canvas, '/tool block_create {"title":"Added"}');
+  await expect(canvas.locator(".wf-block")).toHaveCount(1);
   await expect(ctx.locator(".wf-ctx-status")).toContainText("The workflow changed");
   await expect(ctx.locator("summary", { hasText: "System prompt" })).toContainText("outdated");
   await ctx.getByRole("button", { name: "Refresh context" }).click();
@@ -707,151 +717,336 @@ test("the side panel resizes by dragging its edge and widens to the full window"
   expect(Math.abs((await width()) - before)).toBeLessThan(2);
 });
 
-test("an app opens in its own tab, per step, and keeps using the workflow's data and the LLM", async ({ context, sw }) => {
-  const extId = new URL(sw.url()).host;
-  const { canvas } = await newWorkflow(context, extId);
-  // A global app, and a step with its own app.
-  await say(canvas, '/tool component_write {"scope":"global","name":"index.html","kind":"html","content":"<h1>Global app</h1>"}');
-  await say(canvas, '/tool step_create {"title":"Viewer"}');
-  await say(canvas, '/tool component_write {"scope":"1","name":"index.html","kind":"html","content":"<h1 id=t>…</h1><script src=\\"app.js\\"></script>"}');
-  await say(canvas, '/tool component_write {"scope":"1","name":"app.js","kind":"script","content":"(async () => { const r = await workflowApi.llm(\\"tab\\"); await workflowApi.data.set(\\"fromTab\\", { r }); document.getElementById(\\"t\\").textContent = r; })();"}');
-
-  // The step's app, from the App tab's button.
-  await canvas.locator(".wf-step").first().getByRole("button", { name: "App" }).click();
-  const [appTab] = await Promise.all([context.waitForEvent("page"), canvas.getByRole("button", { name: "Open in new tab" }).click()]);
-  await expect(appTab).toHaveURL(/ui\/app\.html\?id=.+&scope=s_/);
-  await expect(appTab.frameLocator(".app-tab-frame").frameLocator("#app").locator("h1")).toHaveText(/^Echo #\d+: tab$/);
-  await expect(appTab.locator(".app-tab-head")).toContainText("Viewer");
-  // What the app saved reaches the canvas.
-  await expect(canvas.locator(".wf-step").first()).toContainText("fromTab");
-
-  // The global app, opened by the model.
+/** Create a block through the model, write its components, and define its variables. */
+async function blockByTools(canvas: Page, title: string, opts: { mode?: "live"; location?: string; components: Record<string, string>; vars?: Array<Record<string, unknown>> }) {
   await tab(canvas, "Chat");
-  const [global] = await Promise.all([context.waitForEvent("page"), say(canvas, '/tool app_open_tab {"scope":"global"}')]);
-  await expect(global.frameLocator(".app-tab-frame").frameLocator("#app").locator("h1")).toHaveText("Global app");
-});
+  await say(canvas, `/tool block_create ${JSON.stringify({ title, ...(opts.mode ? { mode: opts.mode } : {}), ...(opts.location ? { location: opts.location } : {}) })}`);
+  for (const [name, content] of Object.entries(opts.components)) {
+    const kind = name.endsWith(".html") ? "html" : name.endsWith(".css") ? "css" : "script";
+    await say(canvas, `/tool component_write ${JSON.stringify({ scope: title, name, kind, content })}`);
+  }
+  for (const v of opts.vars ?? []) await say(canvas, `/tool var_define ${JSON.stringify({ scope: title, ...v })}`);
+  await expect(canvas.locator(".pg-toolcall").last()).toContainText("done");
+}
 
-test("an app step shows its app in the panel, which ends the step with what the user entered", async ({ context, sw }) => {
+const node = (page: Page, title: string) => page.locator(".wf-block", { has: page.locator(".wf-block-title", { hasText: title }) });
+
+/** Run ▾ on a block's node: run (or move) it at another location. */
+async function runIn(page: Page, title: string, item: RegExp) {
+  const n = node(page, title);
+  await n.locator(".wf-run-menu > summary").click();
+  await n.locator(".wf-run-menu-list").getByRole("button", { name: item }).click();
+}
+
+/** I/O cards under canvas nodes. */
+const canvasCards = (page: Page) => page.locator(".wf-frame-box.wf-canvas-card:not(.wf-frame-hidden)");
+
+test("a UI block shows in the App tab and ends the block with what the user entered", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
   await enableTools(canvas, ["read_page"]);
 
-  // Step 1: a script prepares the app's input, and its app asks the user.
-  await canvas.getByRole("button", { name: "+ Step" }).click();
-  await addComponent(canvas, "main", "script", 'return { hint: "pick one" };');
-  await canvas.getByLabel("Entry script").selectOption("main");
+  // Block 1: headless code prepares the UI's input. Block 2: a UI asks the user.
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await addComponent(canvas, "main.js", "script", 'return { hint: "pick one" };');
+  await canvas.getByRole("button", { name: "+ Block" }).click();
   await addComponent(canvas, "index.html", "html", '<p id="hint"></p><form><input id="name"><input id="pw" type="password"><button>OK</button></form><script src="app.js"></script>');
   await addComponent(canvas, "app.js", "script", `
     const hint = document.getElementById("hint");
-    const s = workflowApi.step.current();
-    if (s) hint.textContent = s.input.hint;
-    else workflowApi.tool("read_page", {}).catch((e) => (hint.textContent = "preview: " + e.message));
+    if (api.running) hint.textContent = api.input.hint;
+    else api.tool("read_page", {}).catch((e) => (hint.textContent = "preview: " + e.message));
     document.querySelector("form").onsubmit = async (e) => {
       e.preventDefault();
       const name = document.getElementById("name").value;
       const pw = document.getElementById("pw").value;
-      const r = await workflowApi.llm("hi " + name);
-      workflowApi.step.done({ name, pwLen: pw.length, r });
+      const r = await api.llm("hi " + name);
+      api.done({ name, pwLen: pw.length, r });
     };`);
-  await expect(canvas.locator(".wf-step").first()).toContainText("app");
+  await expect(canvas.locator(".wf-block").nth(1)).toContainText("UI");
+  // Block 3: code that uses the UI's output.
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await addComponent(canvas, "main.js", "script", 'return "got " + api.input.name;');
 
-  // Step 2: a plain script that uses the app's output.
-  await canvas.getByRole("button", { name: "+ Step" }).click();
-  await addComponent(canvas, "main", "script", 'return "got " + api.input.name;');
+  // A preview isn't a run: tools refuse.
+  const app = shownApp(canvas);
+  await canvas.locator(".wf-block").nth(1).getByRole("button", { name: "View" }).click();
+  await expect(app.locator("#hint")).toContainText("preview:");
 
-  // A preview isn't a run: the step-only methods refuse.
-  const app = canvas.frameLocator(".wf-app-frame").frameLocator("#app");
-  await canvas.locator(".wf-step").first().getByRole("button", { name: "App" }).click();
-  await expect(app.locator("#hint")).toContainText("preview: workflowApi.tool works only while the app runs as its step");
-
-  // Run the workflow: step 1 waits for the user in the side panel.
+  // Run the workflow: block 2 waits for the user in the App tab.
   await canvas.locator(".wf-head").getByRole("button", { name: "Run workflow" }).click();
-  await expect(canvas.locator(".wf-step").first()).toContainText("waiting for you");
+  await expect(canvas.locator(".wf-block").nth(1)).toContainText("waiting");
   await expect(app.locator("#hint")).toHaveText("pick one");
-  await expect(canvas.locator(".wf-app-run")).toContainText("Running: Step 1");
+  await expect(canvas.locator(".wf-app-run")).toContainText("Running: Block 2");
   await app.locator("#name").fill("Ada");
   await app.locator("#pw").fill("secret1");
   await app.getByRole("button", { name: "OK" }).click();
-  await expect(canvas.locator(".wf-step").nth(1)).toContainText("ok");
+  await expect(canvas.locator(".wf-block").nth(2)).toContainText("ok");
 
-  await canvas.locator(".wf-step").nth(1).click();
+  await canvas.locator(".wf-block").nth(2).click();
   await tab(canvas, "Run");
   await expect(canvas.locator(".wf-run").first()).toContainText("got Ada");
-  await canvas.locator(".wf-step").first().click();
+  await canvas.locator(".wf-block").nth(1).click();
+  await tab(canvas, "Run");
   const run = canvas.locator(".wf-run").first();
   await expect(run).toContainText('"pwLen": 7');
   await expect(run).toContainText("Echo #1: hi Ada");
-  await expect(run).toContainText("app finished");
   await expect(run).not.toContainText("secret1");
 });
 
-test("an app step can fail, be cancelled or stopped, and run in its own tab", async ({ context, sw }) => {
+test("a UI block can fail or be stopped", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);
-  await canvas.getByRole("button", { name: "+ Step" }).click();
-  await addComponent(canvas, "index.html", "html", '<button id="ok">Done</button><button id="no">Fail</button><button id="big">Tab</button><script src="app.js"></script>');
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await addComponent(canvas, "index.html", "html", '<button id="ok">Done</button><button id="no">Fail</button><script src="app.js"></script>');
   await addComponent(canvas, "app.js", "script", `
-    document.getElementById("ok").onclick = () => workflowApi.step.done("finished in " + (location.ancestorOrigins.length ? "frame" : "?"));
-    document.getElementById("no").onclick = () => workflowApi.step.fail("nope");
-    document.getElementById("big").onclick = () => workflowApi.step.resize("tab");`);
-  const app = canvas.frameLocator(".wf-app-frame").frameLocator("#app");
+    document.getElementById("ok").onclick = () => api.done("finished");
+    document.getElementById("no").onclick = () => api.fail("nope");`);
+  const app = shownApp(canvas);
   const run = canvas.locator(".wf-run").first();
-  const runStep = async () => {
+  const runBlock = async () => {
     await tab(canvas, "Run");
-    await canvas.getByRole("button", { name: "Run step" }).click();
+    await canvas.getByRole("button", { name: "Run block" }).click();
     await expect(canvas.locator(".wf-app-run")).toBeVisible();
   };
 
-  // fail(message) → error.
-  await runStep();
+  await runBlock();
   await app.locator("#no").click();
   await tab(canvas, "Run");
   await expect(run).toContainText("nope");
-  await expect(canvas.locator(".wf-step").first()).toContainText("error");
+  await expect(canvas.locator(".wf-block").first()).toContainText("error");
 
-  // Cancel → stopped.
-  await runStep();
-  await canvas.getByRole("button", { name: "Cancel step" }).click();
-  await expect(canvas.locator(".wf-step").first()).toContainText("stopped");
+  await runBlock();
+  await canvas.locator(".wf-app-run").getByRole("button", { name: "Stop" }).click();
+  await expect(canvas.locator(".wf-block").first()).toContainText("stopped");
+  await expect(canvas.locator(".wf-frame-box")).toHaveCount(0);
 
-  // Stop → stopped.
-  await runStep();
-  await tab(canvas, "Run");
-  await canvas.getByRole("button", { name: "Stop" }).click();
-  await expect(canvas.locator(".wf-step").first()).toContainText("stopped");
-
-  // The app moves itself to its own tab; done there ends the step on the canvas and closes the tab.
-  await runStep();
-  const [appTab] = await Promise.all([context.waitForEvent("page"), app.locator("#big").click()]);
-  await expect(appTab).toHaveURL(/ui\/app\.html\?id=.+&scope=s_.+&run=/);
-  const inTab = appTab.frameLocator(".app-tab-frame").frameLocator("#app");
-  await inTab.locator("#ok").click();
-  await expect(canvas.locator(".wf-step").first()).toContainText("ok");
-  await expect.poll(() => appTab.isClosed()).toBe(true);
-  await tab(canvas, "Run");
-  await expect(run).toContainText("finished in frame");
-
-  // appSize "tab" opens it there from the start; closing the tab brings it back to the panel.
-  await tab(canvas, "Components");
-  await canvas.getByLabel("Where the app opens").selectOption("tab");
-  await tab(canvas, "Run");
-  const [second] = await Promise.all([context.waitForEvent("page"), canvas.getByRole("button", { name: "Run step" }).click()]);
-  await expect(second.frameLocator(".app-tab-frame").frameLocator("#app").locator("#ok")).toBeVisible();
-  await second.close();
+  await runBlock();
   await app.locator("#ok").click();
-  await expect(canvas.locator(".wf-step").first()).toContainText("ok");
-
-  // appSize "full": the app covers the whole workflow page, without the panel's header and tabs.
-  await tab(canvas, "Components");
-  await canvas.getByLabel("Where the app opens").selectOption("full");
+  await expect(canvas.locator(".wf-block").first()).toContainText("ok");
   await tab(canvas, "Run");
-  await canvas.getByRole("button", { name: "Run step" }).click();
-  await expect(canvas.locator(".wf-app-run")).toBeVisible();
-  await expect(canvas.locator(".wf-tabs")).toBeHidden();
-  const viewport = canvas.viewportSize()!;
-  await expect.poll(async () => (await canvas.locator(".wf-app-frame").boundingBox())?.height ?? 0).toBeGreaterThan(viewport.height * 0.8);
-  expect((await canvas.locator(".wf-app-frame").boundingBox())!.width).toBeGreaterThan(viewport.width * 0.95);
+  await expect(run).toContainText("finished");
+});
+
+test("canvas: live blocks show their I/O cards under their nodes, follow their inputs, and Stop all ends them", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  await canvas.setViewportSize({ width: 1600, height: 1000 });
+  // The workflow runs its blocks on the canvas unless they say otherwise.
+  await say(canvas, `/tool workflow_update ${JSON.stringify({ blockLocation: "canvas" })}`);
+  await blockByTools(canvas, "Clock", {
+    mode: "live",
+    components: {
+      "main.js": 'let tz = await api.in("timezone"); api.vars.watch("timezone", (v) => (tz = v)); const tick = () => api.out("time", tz + " " + new Date().toLocaleTimeString("en-US", { timeZone: tz || "UTC" })); tick(); const t = setInterval(tick, 200); api.onStop(() => clearInterval(t));',
+    },
+    vars: [
+      { name: "timezone", io: "input", type: "select", options: ["Asia/Tokyo", "Europe/Paris"], initial: "Asia/Tokyo" },
+      { name: "time", io: "output", type: "text" },
+    ],
+  });
+  await blockByTools(canvas, "Grammar", {
+    mode: "live",
+    components: {
+      "main.js": 'let timer; api.vars.watch("text", (t) => { clearTimeout(timer); timer = setTimeout(async () => { if (!t) return api.out("suggestions", ""); api.out("suggestions", await api.llm({ system: "Fix the grammar.", prompt: t })); }, 300); });',
+    },
+    vars: [
+      { name: "text", io: "input", type: "longtext" },
+      { name: "suggestions", io: "output", type: "longtext" },
+    ],
+  });
+  await expect(node(canvas, "Clock")).toContainText("canvas");
+  await canvas.locator(".wf-toolbar").getByRole("button", { name: "Fit" }).click();
+  // Their cards show under their nodes before they run, so inputs can be set first.
+  await expect(canvasCards(canvas)).toHaveCount(2);
+  const timezone = canvasCards(canvas).getByLabel("timezone");
+  await expect(timezone).toHaveValue("Asia/Tokyo");
+  const slot = await node(canvas, "Clock").locator(".wf-node-ui-slot").boundingBox();
+  const card = await canvasCards(canvas).filter({ has: canvas.getByLabel("timezone") }).boundingBox();
+  expect(Math.abs(card!.x - slot!.x)).toBeLessThan(2);
+  expect(Math.abs(card!.y - slot!.y)).toBeLessThan(2);
+
+  // Run workflow starts every live block, here on the canvas.
+  await canvas.locator(".wf-head").getByRole("button", { name: "Run workflow" }).click();
+  const time = canvasCards(canvas).getByRole("status", { name: "time" });
+  await expect(time).toContainText(/Asia\/Tokyo \d+:\d\d/);
+  await timezone.selectOption("Europe/Paris");
+  await expect(time).toContainText(/Europe\/Paris \d+:\d\d/, { timeout: 2000 });
+  // Headless blocks have no frame on show.
+  await expect(canvas.locator(".wf-frame-box:not(.wf-frame-hidden):not(.wf-canvas-card)")).toHaveCount(0);
+
+  // Typing fast in the card: the debounced listener calls the model once, with the last text.
+  const text = canvasCards(canvas).getByLabel("text", { exact: true });
+  await text.pressSequentially("this are bad", { delay: 20 });
+  await expect(canvasCards(canvas).getByRole("status", { name: "suggestions" })).toHaveText(/^Echo #1: this are bad$/);
+  await expect(text).toBeFocused();
+
+  // Stop all ends both; nothing keeps running.
+  await canvas.locator(".wf-head").getByRole("button", { name: /Stop all/ }).click();
+  await expect(node(canvas, "Clock").getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  const before = await time.textContent();
+  await canvas.waitForTimeout(500);
+  expect(await time.textContent()).toBe(before);
+  await expect(canvas.locator(".wf-head [role=status]")).toHaveText("Saved");
+});
+
+test("a live block with its own UI moves between the canvas and the side panel without reloading", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  await canvas.setViewportSize({ width: 1600, height: 1000 });
+  await blockByTools(canvas, "Counter", {
+    mode: "live",
+    components: {
+      "index.html": '<p id="n">0</p><p id="loaded"></p><script src="app.js"></script>',
+      "app.js": 'document.getElementById("loaded").textContent = String(Math.random()); let n = 0; setInterval(() => (document.getElementById("n").textContent = String(++n)), 100);',
+    },
+  });
+  await canvas.locator(".wf-toolbar").getByRole("button", { name: "Fit" }).click();
+  // Its location is the side panel (the default), but Run ▾ starts it on the canvas this time.
+  await runIn(canvas, "Counter", /Start in canvas/);
+  await expect(node(canvas, "Counter")).toContainText("live");
+  await expect(node(canvas, "Counter").locator(".wf-node-ui-slot")).toBeVisible();
+  const app = shownApp(canvas, "Counter");
+  await expect(app.locator("#n")).not.toHaveText("0");
+  const loaded = await app.locator("#loaded").textContent();
+  const box = await canvas.locator('.wf-frame-box:not(.wf-frame-hidden)[data-title="Counter"]').boundingBox();
+  const slot = await node(canvas, "Counter").locator(".wf-node-ui-slot").boundingBox();
+  expect(Math.abs(box!.x - slot!.x)).toBeLessThan(2);
+  expect(Math.abs(box!.y - slot!.y)).toBeLessThan(2);
+
+  // The App tab says where it runs; Show here moves it to the panel, still the same document.
+  await node(canvas, "Counter").locator(".wf-node-head").click();
+  await tab(canvas, "App");
+  await expect(canvas.locator(".wf-app-run")).toContainText("Running on the canvas");
+  await canvas.locator(".wf-app-run").getByRole("button", { name: "Show here" }).click();
+  await expect(canvas.locator(".wf-app-run")).toContainText("Live: Counter");
+  await expect(node(canvas, "Counter").locator(".wf-node-ui-slot")).toHaveCount(0);
+  const n1 = Number(await app.locator("#n").textContent());
+  await expect.poll(async () => Number(await app.locator("#n").textContent())).toBeGreaterThan(n1);
+  expect(await app.locator("#loaded").textContent()).toBe(loaded);
+
+  // And back to the canvas.
+  await canvas.locator(".wf-app-run").getByRole("button", { name: "To canvas" }).click();
+  await expect(node(canvas, "Counter").locator(".wf-node-ui-slot")).toBeVisible();
+  await expect(shownApp(canvas, "Counter").locator("#loaded")).toHaveText(loaded!);
+  await node(canvas, "Counter").getByRole("button", { name: "Stop" }).click();
+  await expect(canvas.locator(".wf-frame-box")).toHaveCount(0);
+});
+
+test("a block runs in a tab of its own, in one place at a time; Run workflow waits for it", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  await canvas.setViewportSize({ width: 1600, height: 1000 });
+  // A once UI block that lives in its own tab, feeding a headless block.
+  await blockByTools(canvas, "Ask", {
+    location: "tab",
+    components: { "index.html": '<input id="name"><button id="ok">OK</button><script src="app.js"></script>', "app.js": 'document.getElementById("ok").onclick = () => api.done({ name: document.getElementById("name").value });' },
+  });
+  await blockByTools(canvas, "Use", { components: { "main.js": 'return "got " + api.input.name;' } });
+  await expect(node(canvas, "Ask")).toContainText("its own tab");
+
+  const [askTab] = await Promise.all([context.waitForEvent("page"), canvas.locator(".wf-head").getByRole("button", { name: "Run workflow" }).click()]);
+  await expect(askTab.locator(".wf-block-view-title")).toHaveText("Ask");
+  const askApp = askTab.locator(".wf-frame-box:not(.wf-frame-hidden)").frameLocator(".wf-block-frame").frameLocator("#app");
+  await askApp.locator("#name").fill("Ada");
+  await expect(node(canvas, "Ask")).toContainText("in its tab");
+  // It runs there only: the workflow tab has no frame of it.
+  await expect(canvas.locator(".wf-frame-box")).toHaveCount(0);
+  await askApp.locator("#ok").click();
+  await expect(node(canvas, "Use")).toContainText("ok");
+  await node(canvas, "Use").click();
+  await tab(canvas, "Run");
+  await expect(canvas.locator(".wf-run").first()).toContainText("got Ada");
+  // The tab recorded its run, and the workflow tab got it.
+  await node(canvas, "Ask").click();
+  await expect(canvas.locator(".wf-run").first()).toContainText('"name": "Ada"');
+
+  // A live block started in its tab; moving it to the canvas stops it there first.
+  await blockByTools(canvas, "Counter", {
+    mode: "live",
+    components: { "index.html": '<p id="n">0</p><script>let n = 0; setInterval(() => (document.getElementById("n").textContent = String(++n)), 100);</script>' },
+  });
+  await canvas.locator(".wf-toolbar").getByRole("button", { name: "Fit" }).click();
+  const [counterTab] = await Promise.all([context.waitForEvent("page"), runIn(canvas, "Counter", /Start in its own tab/)]);
+  await expect(counterTab.locator(".wf-frame-box:not(.wf-frame-hidden)").frameLocator(".wf-block-frame").frameLocator("#app").locator("#n")).not.toHaveText("0");
+  await expect(node(canvas, "Counter")).toContainText("in its tab");
+  await expect(node(canvas, "Counter").getByRole("button", { name: "Focus tab" })).toBeVisible();
+  await runIn(canvas, "Counter", /Move to canvas/);
+  await expect(counterTab.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  await expect(counterTab.locator(".wf-frame-box")).toHaveCount(0);
+  await expect(shownApp(canvas, "Counter").locator("#n")).not.toHaveText("0");
+  await expect(node(canvas, "Counter")).not.toContainText("in its tab");
+
+  // Back to its tab; closing the tab ends it.
+  const [again] = await Promise.all([context.waitForEvent("page"), runIn(canvas, "Counter", /Move to its own tab/)]);
+  await expect(node(canvas, "Counter")).toContainText("in its tab");
+  await expect(canvas.locator('.wf-frame-box[data-title="Counter"]')).toHaveCount(0);
+  await again.close();
+  await expect(node(canvas, "Counter")).not.toContainText("in its tab");
+  await expect(node(canvas, "Counter").getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  await counterTab.close();
+});
+
+test("an imported workflow starts nothing in a block's tab until scripts are allowed", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { list, canvas } = await newWorkflow(context, extId);
+  await blockByTools(canvas, "Clock", { mode: "live", location: "tab", components: { "main.js": 'api.out("time", "tick");' }, vars: [{ name: "time", io: "output", type: "text" }] });
+  const [download] = await Promise.all([canvas.waitForEvent("download"), canvas.locator(".wf-head").getByRole("button", { name: "Export" }).click()]);
+  await list.locator('input[type="file"]').setInputFiles((await download.path())!);
+  const imported = list.locator(".wf-card", { hasText: "scripts not allowed yet" });
+  const [copy] = await Promise.all([context.waitForEvent("page"), imported.getByRole("button", { name: "Open", exact: true }).click()]);
+  await expect(copy.locator(".wf-head").getByRole("button", { name: "Run workflow" })).toBeDisabled();
+  const blockId = await copy.evaluate(() => (document.querySelector(".wf-block") as HTMLElement).dataset.scope);
+  const page = await context.newPage();
+  await page.goto(`${copy.url().split("?")[0]}?id=${new URL(copy.url()).searchParams.get("id")}&block=${blockId}`);
+  await expect(page.locator(".wf-block-view-title")).toHaveText("Clock");
+  await expect(page.locator(".wf-block-view > .warn")).toContainText("Allow scripts");
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+  await expect(page.locator(".wf-frame-box")).toHaveCount(0);
+});
+
+test("a version 1 workflow file imports as blocks and runs", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { list } = await newWorkflow(context, extId);
+  const v1 = {
+    format: "agent-browser-toolkit/workflow",
+    version: 1,
+    exportedAt: "2026-01-01T00:00:00.000Z",
+    summary: "",
+    requires: { backends: [], tools: [] },
+    workflow: {
+      name: "Old one",
+      description: "",
+      schema: 1,
+      globals: [],
+      edges: [],
+      steps: [{
+        id: "s1",
+        title: "Ask",
+        instruction: "",
+        entry: "prep",
+        appSize: "full",
+        components: [
+          { name: "prep", kind: "script", content: 'return "from the script";' },
+          { name: "index.html", kind: "html", content: '<p id="in"></p><button id="ok">OK</button><script src="app.js"></script>' },
+          { name: "app.js", kind: "script", content: 'const s = workflowApi.step.current(); document.getElementById("in").textContent = s ? s.input : ""; document.getElementById("ok").onclick = () => workflowApi.step.done("ok: " + s.input);' },
+        ],
+      }],
+    },
+  };
+  await list.locator('input[type="file"]').setInputFiles({ name: "old.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(v1)) });
+  const card = list.locator(".wf-card", { hasText: "Old one" });
+  await expect(card).toContainText("2 blocks");
+  const [old] = await Promise.all([context.waitForEvent("page"), card.getByRole("button", { name: "Open", exact: true }).click()]);
+  await old.setViewportSize({ width: 1400, height: 900 });
+  await expect(old.locator(".wf-block")).toHaveCount(2);
+  await old.locator(".wf-block").first().click();
+  await tab(old, "Run");
+  await old.locator(".wf-panel").getByRole("button", { name: "Allow scripts" }).click();
+  await old.locator(".wf-head").getByRole("button", { name: "Run workflow" }).click();
+  const app = shownApp(old);
+  await expect(app.locator("#in")).toHaveText("from the script");
   await app.locator("#ok").click();
-  await expect(canvas.locator(".wf-step").first()).toContainText("ok");
-  await expect(canvas.locator(".wf-tabs")).toBeVisible();
+  await expect(old.locator(".wf-block").nth(1)).toContainText("ok");
+  await old.locator(".wf-block").nth(1).click();
+  await tab(old, "Run");
+  await expect(old.locator(".wf-run").first()).toContainText("ok: from the script");
 });

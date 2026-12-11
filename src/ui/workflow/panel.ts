@@ -1,26 +1,32 @@
-// The canvas side panel: tabs for Chat, Components (scope settings and the component editor),
-// Data (variables, live and editable, with the step's run info; files: images previewed,
-// other types listed for download; datasets read-only), Modules (module-bank libraries the
-// workflow uses),
-// Run (run / stop, live logs, last result), App (sandboxed preview) and Tools (the registry,
-// same panel as the playground's). Its scope follows the canvas selection.
+// The canvas side panel: tabs for Chat, Components (block settings and the
+// component editor), Data (the scope's I/O card; variables, live and editable, with their I/O and
+// type; the block's run info; files: images previewed, other types listed for download; datasets
+// read-only), Modules (module-bank libraries the workflow uses), Run (run / start / stop, live logs,
+// last result, tests), App (the selected block's UI when it runs in the side panel: its frame or
+// its I/O card, a preview, or where it runs instead) and Tools (the
+// registry, same panel as the playground's). Its scope follows the canvas selection.
 
 import { h } from "../dom";
 import { ToolsPanel } from "../playground/tools-panel";
-import { composeApp, locateAppError, type AppErrorReport } from "./app";
 import type { TestReport } from "./testing";
-import type { SourceInfo } from "../../shared/stack";
-import type { AppRunEvents, AppStepRun } from "./step-channel";
-import { activeModulesWithCode, missingModules } from "./modules";
 import { ModulesTab } from "./modules-tab";
 import type { WorkflowChat } from "./chat";
 import { deleteFile, fileNameFor, formatBytes, isImage, saveFile } from "./data-files";
 import {
+  BLOCK_LOCATIONS,
+  BLOCK_UIS,
+  isBlockLocation,
+  LOCATION_LABEL,
+  type BlockLocation,
+  blockEntry,
+  blockMode,
+  blockUi,
   COMPONENT_KINDS,
   deleteComponent,
   GLOBAL,
   defineVar,
   deleteVar,
+  hasUi,
   moveComponent,
   moveFile,
   moveVar,
@@ -29,13 +35,11 @@ import {
   renameFile,
   scopeComponents,
   autoRuns,
-  isAppStep,
   isTestName,
-  syncEntry,
-  type AppSize,
   scopeFiles,
   scopeVars,
   setVar,
+  VAR_TYPES,
   VARIABLE_KINDS,
   scopeLabel,
   validateContent,
@@ -43,18 +47,22 @@ import {
   visibleFiles,
   visibleVars,
   writeComponent,
+  type BlockUi,
   type Component,
   type ComponentKind,
   type FileMeta,
   type Variable,
   type VariableKind,
+  type VarIo,
+  type VarType,
   type Scope,
-  type Step,
+  type Block,
   type Workflow,
 } from "./model";
 import { toolsUsed } from "./portable";
 import type { Runtime } from "./runtime";
 import { getFileBlob } from "./store";
+import { IoCard, type IoCardHost } from "./io-card";
 
 export interface PanelApi {
   wf(): Workflow;
@@ -65,20 +73,32 @@ export interface PanelApi {
   backends(): Array<[string, string]>;
   fallbackBackend(): string;
   runtime: Runtime;
-  runStep(id: string): void;
+  /** Run a block (a live one starts), at `where` if given (it moves there if it runs elsewhere). */
+  runBlock(id: string, where?: BlockLocation): void;
+  /** Where a block runs now, if it runs: at a location of this page, or in another page. */
+  where(id: string): { at: BlockLocation; elsewhere: boolean } | null;
+  /** Bring the tab a block runs in to the front. */
+  focusTab(id: string): void;
+  /** Stop one block. */
+  stopBlock(id: string): void;
+  /** Show the block's UI in the App tab without running it. */
+  previewBlock(id: string): Promise<string>;
   runAll(): void;
+  /** Stop everything. */
   stop(): void;
-  removeStep(id: string): void;
-  /** Download the step as a .step.json file (with the workflow's globals). */
-  exportStep(id: string): void;
-  logs(stepId: string): string[];
+  /** The I/O cards' host (shared with the canvas and the block's own tab). */
+  card: IoCardHost;
+  /** The App tab's slot changed (shown, hidden, another block): lay the frames out again. */
+  placeFrames(): void;
+  removeBlock(id: string): void;
+  /** Download the block as a .block.json file (with the workflow's globals). */
+  exportBlock(id: string): void;
+  logs(blockId: string): string[];
   running(): boolean;
   allowScripts(): void;
   setAutoRun(on: boolean): void;
   /** The workflow's active modules changed. */
   modulesChanged(): void;
-  /** Save, then open `scope`'s app in its own tab. */
-  openAppTab(scope: Scope): Promise<unknown>;
   /** Run the scope's *.test.js files (testing.ts); the panel shows the report. */
   runTests(scope: Scope): Promise<TestReport>;
   testing(): boolean;
@@ -111,10 +131,16 @@ type Tab = "chat" | "components" | "data" | "modules" | "run" | "app" | "tools";
 const TABS: Array<[Tab, string]> = [["chat", "Chat"], ["components", "Components"], ["data", "Data"], ["modules", "Modules"], ["run", "Run"], ["app", "App"], ["tools", "Tools"]];
 
 
+const LOCATION_DESC: Record<BlockLocation, string> = {
+  canvas: "The canvas, under its node",
+  panel: "The side panel (App tab)",
+  tab: "A browser tab of its own",
+};
+
 const KIND_HINT: Record<ComponentKind, string> = {
-  script: "JavaScript: an async function body with `api` (a step's entry script) or a library for api.lib(name), or a <script src> of an app",
-  html: "HTML page; index.html is the app. <link rel=stylesheet href=style.css> and <script src=app.js> load components by name",
-  css: "Stylesheet; global CSS applies to every app",
+  script: "JavaScript: main.js is a headless block's code (the body of an async function with `api`); others are a UI's <script src>, or libraries for api.lib(name)",
+  html: "HTML page; a block's index.html is its UI. <link rel=stylesheet href=style.css> and <script src=app.js> load components by name",
+  css: "Stylesheet; global CSS applies to every block's UI",
   dataset: "JSON data (api.data.get / api.data.set)",
   text: "Notes, prompts, templates (api.read)",
 };
@@ -132,17 +158,13 @@ export class SidePanel {
   private sections: Record<Tab, HTMLElement>;
   /** The component being edited ("" = a new one), or null. */
   private editing: string | null = null;
-  private appFrame: HTMLIFrameElement | null = null;
-  private appScope: Scope = GLOBAL;
+  /** Where the selected block's frame is laid out (FrameLayer), in the App tab. */
+  readonly appSlot = h("div", { class: "wf-app-slot" });
   private appStatus = h("p", { class: "small muted pg-text", role: "status" });
-  private appWaiters: Array<(s: string) => void> = [];
-  /** The shown app's scripts (to locate its errors) and the errors it reported since it was rendered. */
-  private appSources: ReadonlyMap<string, SourceInfo> = new Map();
-  private appErrors: string[] = [];
-  /** The app document last sent to the frame: sent again if the sandbox page reloads. */
-  private appHtml: string | null = null;
-  /** The app step whose app the App tab shows while it runs; `full`: the run made the panel full size. */
-  private appRun: { run: AppStepRun; events: AppRunEvents; full: boolean } | null = null;
+  /** The I/O card of the scope the Data tab shows. */
+  private ioCard: IoCard | null = null;
+  /** The I/O card the App tab shows for a block without its own UI. */
+  private appCard: IoCard | null = null;
   private note = h("p", { class: "small", role: "status" });
   /** Object URLs of file blobs, by `${id}:${updatedAt}` (so a changed file gets a new one). */
   private blobUrls = new Map<string, string>();
@@ -170,7 +192,6 @@ export class SidePanel {
     this.element.append(this.resizer, h("div", { class: "row wf-panel-head" }, this.title, h("span", { class: "pg-spacer" }), this.wideBtn), this.tabBar, this.note, this.body);
     this.resizer.addEventListener("pointerdown", (e) => this.startResize(e));
     this.resizer.addEventListener("dblclick", () => this.setWidth(null));
-    window.addEventListener("message", (ev) => this.onAppMessage(ev));
     // The page calls render() once the workflow is loaded.
   }
 
@@ -240,23 +261,35 @@ export class SidePanel {
     const wf = this.api.wf();
     const scope = this.api.scope();
     this.title.replaceChildren(
-      h("strong", {}, scope === GLOBAL ? "Workflow" : wf.steps.find((s) => s.id === scope)?.title ?? "Step"),
-      h("span", { class: "small muted" }, scope === GLOBAL ? " · global scope" : " · step (private scope)"));
+      h("strong", {}, scope === GLOBAL ? "Workflow" : wf.blocks.find((s) => s.id === scope)?.title ?? "Block"),
+      h("span", { class: "small muted" }, scope === GLOBAL ? " · global scope" : " · block (private scope)"));
     this.tabBar.replaceChildren(...TABS.map(([id, label]) => h("button", { type: "button", role: "tab", "aria-selected": String(id === this.tab), onclick: () => this.setTab(id) }, label)));
     if (this.tab === "components" && this.editing === null) this.renderComponents();
-    if (this.tab === "data" && this.renamingId === null && this.editingVarId === null) this.renderData();
+    // Typing in the I/O card: rebuilding the tab would move the field and drop the focus.
+    const typing = !!this.ioCard?.element.contains(document.activeElement) && this.ioCard.scope === scope;
+    if (this.tab === "data" && this.renamingId === null && this.editingVarId === null && !typing) this.renderData();
     if (this.tab === "modules") void this.modulesTab.render();
     if (this.tab === "run") this.renderRun();
-    if (this.tab === "app") this.renderApp();
+    const typingApp = !!this.appCard?.element.contains(document.activeElement) && this.appCard.scope === scope;
+    if (this.tab === "app" && !typingApp) this.renderApp();
+    if (this.tab === "app" && typingApp) this.appCard?.update();
+    // The data tab keeps its card when only values changed.
+    if (this.tab === "data" && (this.renamingId !== null || this.editingVarId !== null || typing)) this.ioCard?.update();
     // Re-inserting the same section would drop focus and scroll position. The App section stays
     // in place (hidden when another tab shows): moving or detaching its iframe would reload the
-    // app and lose what the user did in it, a running app step included.
+    // app and lose what the user did in it, a running app block included.
     const want = this.sections[this.tab];
     const app = this.sections.app;
     if (app.parentElement !== this.body) this.body.append(app);
     for (const c of [...this.body.children]) if (c !== app && c !== want) c.remove();
     if (want !== app && want.parentElement !== this.body) this.body.insertBefore(want, app);
     app.hidden = want !== app;
+    this.api.placeFrames();
+  }
+
+  /** The block whose UI the App tab shows (null on the global scope). */
+  get appBlock(): string | null {
+    return this.tab === "app" && this.api.scope() !== GLOBAL ? this.api.scope() : null;
   }
 
   /** Scope changed: close the editor. */
@@ -283,7 +316,7 @@ export class SidePanel {
     const wf = this.api.wf();
     const scope = this.api.scope();
     const el = this.sections.components;
-    const settings = scope === GLOBAL ? this.workflowSettings(wf) : this.stepSettings(wf, wf.steps.find((s) => s.id === scope)!);
+    const settings = scope === GLOBAL ? this.workflowSettings(wf) : this.blockSettings(wf, wf.blocks.find((s) => s.id === scope)!);
     const own = scopeComponents(wf, scope);
     const inherited = scope === GLOBAL ? [] : visibleComponents(wf, scope).filter((v) => v.scope !== scope);
     el.replaceChildren(
@@ -318,66 +351,88 @@ export class SidePanel {
           if (v) wf.defaultBackend = v;
           else delete wf.defaultBackend;
           this.api.commit();
+        })),
+      h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Run blocks in (unless a block says otherwise)"),
+        this.locationSelect(wf.blockLocation ?? "panel", null, (v) => {
+          if (v && v !== "panel") wf.blockLocation = v;
+          else delete wf.blockLocation;
+          this.api.commit();
         })));
   }
 
-  private stepSettings(wf: Workflow, step: Step) {
-    const title = h("input", { value: step.title, "aria-label": "Step title", onchange: () => {
-      step.title = title.value.trim() || step.title;
+  /** Canvas / side panel / its own tab; `inherit` adds a "Default" choice (value ""). */
+  private locationSelect(value: BlockLocation | undefined, inherit: string | null, onchange: (v: BlockLocation | undefined) => void) {
+    const sel = h("select", { "aria-label": "Runs in", onchange: () => onchange(isBlockLocation(sel.value) ? sel.value : undefined) },
+      ...(inherit !== null ? [h("option", { value: "", selected: !value }, inherit)] : []),
+      ...BLOCK_LOCATIONS.map((loc) => h("option", { value: loc, selected: value === loc }, LOCATION_DESC[loc])));
+    return sel;
+  }
+
+  private blockSettings(wf: Workflow, block: Block) {
+    const title = h("input", { value: block.title, "aria-label": "Block title", onchange: () => {
+      block.title = title.value.trim() || block.title;
       this.api.commit();
     } });
-    const instruction = h("textarea", { rows: 3, placeholder: "What this step does, e.g. open site A and log in", "aria-label": "Instruction", onchange: () => {
-      step.instruction = instruction.value;
+    const instruction = h("textarea", { rows: 3, placeholder: "What this block does, e.g. show the time in another city", "aria-label": "Instruction", onchange: () => {
+      block.instruction = instruction.value;
       this.api.commit();
     } });
-    instruction.value = step.instruction;
-    const scripts = visibleComponents(wf, step.id).filter((v) => v.component.kind === "script");
-    const entry = h("select", { "aria-label": "Entry script", onchange: () => {
-      if (entry.value) step.entry = entry.value;
-      else delete step.entry;
+    instruction.value = block.instruction;
+    const mode = h("select", { "aria-label": "Mode", onchange: () => {
+      if (mode.value === "live") block.mode = "live";
+      else delete block.mode;
       this.api.commit();
-    } }, h("option", { value: "" }, "None"), ...scripts.map((v) => h("option", { value: v.component.name, selected: v.component.name === step.entry }, `${v.component.name}${v.scope === GLOBAL ? " (global)" : ""}`)));
-    const url = h("input", { type: "url", value: step.startUrl ?? "", placeholder: "https://… (optional)", "aria-label": "Start URL", onchange: () => {
+    } }, h("option", { value: "once", selected: blockMode(block) === "once" }, "Once: runs to an output, in run order"), h("option", { value: "live", selected: blockMode(block) === "live" }, "Live: keeps running until stopped (listeners)"));
+    const ui = h("select", { "aria-label": "Shows", disabled: !hasUi(block), onchange: () => {
+      block.ui = ui.value as BlockUi;
+      this.api.commit();
+    } }, ...BLOCK_UIS.map((u) => h("option", { value: u, selected: blockUi(block) === u }, u === "card" ? "Its inputs and outputs (a card)" : "Its own UI (index.html)")));
+    const location = this.locationSelect(block.location, `Default (${LOCATION_LABEL[wf.blockLocation ?? "panel"].toLowerCase()})`, (v) => {
+      if (v) block.location = v;
+      else delete block.location;
+      this.api.commit();
+    });
+    const url = h("input", { type: "url", value: block.startUrl ?? "", placeholder: "https://… (optional)", "aria-label": "Start URL", onchange: () => {
       const v = url.value.trim();
-      if (!v) delete step.startUrl;
-      else if (/^https?:\/\//i.test(v)) step.startUrl = v;
+      if (!v) delete block.startUrl;
+      else if (/^https?:\/\//i.test(v)) block.startUrl = v;
       else return this.flash("The start URL must begin with http:// or https://", true);
       this.api.commit();
     } });
-    const close = h("input", { type: "checkbox", checked: !!step.closeTabsAfter, onchange: () => {
-      step.closeTabsAfter = close.checked;
+    const close = h("input", { type: "checkbox", checked: !!block.closeTabsAfter, onchange: () => {
+      block.closeTabsAfter = close.checked;
       this.api.commit();
     } });
-    const appSize = h("select", { "aria-label": "Where the app opens", onchange: () => {
-      if (appSize.value === "full" || appSize.value === "tab") step.appSize = appSize.value;
-      else delete step.appSize;
-      this.api.commit();
-    } }, ...([["panel", "Side panel"], ["full", "Whole workflow page"], ["tab", "Its own browser tab"]] as const).map(([v, label]) => h("option", { value: v, selected: (step.appSize ?? "panel") === v }, label)));
     const del = h("button", { type: "button", class: "danger small", onclick: () => {
       if (del.dataset.armed !== "1") {
         del.dataset.armed = "1";
-        del.textContent = "Click again to delete the step";
+        del.textContent = "Click again to delete the block";
         return;
       }
-      this.api.removeStep(step.id);
-    } }, "Delete step");
+      this.api.removeBlock(block.id);
+    } }, "Delete block");
+    const entry = blockEntry(block);
     return h("div", { class: "stack wf-settings" },
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Title"), title),
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Instruction"), instruction),
+      h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Runs"), mode),
+      h("p", { class: "small muted" }, entry
+        ? `It runs its ${entry.name}${entry.kind === "html" ? " (a UI)" : " (code)"}. `
+        : "Nothing to run yet: add a private main.js (code, the body of an async function with api) or index.html (a UI). ",
+        "Its inputs and outputs are its variables with io input / output (Data tab)."),
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Backend for api.llm() and chat"),
-        this.backendSelect(step.backend, `Inherit (${wf.defaultBackend ?? this.api.fallbackBackend()})`, (v) => {
-          if (v) step.backend = v;
-          else delete step.backend;
+        this.backendSelect(block.backend, `Inherit (${wf.defaultBackend ?? this.api.fallbackBackend()})`, (v) => {
+          if (v) block.backend = v;
+          else delete block.backend;
           this.api.commit();
         })),
-      h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Entry script (what Run executes)"), entry),
-      h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Start URL (opened in a new tab first)"), url),
-      h("label", { class: "small" }, close, " Close the tabs this step opens when it finishes"),
-      isAppStep(wf, step)
-        ? h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "App step: where its index.html opens when the step runs"), appSize)
-        : h("p", { class: "small muted" }, "Add a private html component named index.html to make this an app step: running it shows that app, and the app ends the step with workflowApi.step.done(output)."),
       h("div", { class: "row" },
-        h("button", { type: "button", class: "small", title: "Download this step, with the workflow's global components and variables, as a .step.json file", onclick: () => this.api.exportStep(step.id) }, "Export step"),
+        h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Runs in"), location),
+        h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Shows"), ui)),
+      h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Start URL (opened in a new tab first)"), url),
+      h("label", { class: "small" }, close, " Close the tabs this block opens when it finishes"),
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "small", title: "Download this block, with the workflow's global components and variables, as a .block.json file", onclick: () => this.api.exportBlock(block.id) }, "Export block"),
         del));
   }
 
@@ -408,7 +463,7 @@ export class SidePanel {
         h("span", { class: "pg-spacer" }),
         h("button", { type: "button", class: "pg-link small", onclick: () => this.edit(this.editing === c.name ? null : c.name) }, this.editing === c.name ? "Close" : "Edit"),
         otherScope !== null
-          ? h("button", { type: "button", class: "pg-link small", title: "Move to the global scope, shared by every step", onclick: () => this.tryMove(scope, GLOBAL, c.name) }, "Make global")
+          ? h("button", { type: "button", class: "pg-link small", title: "Move to the global scope, shared by every block", onclick: () => this.tryMove(scope, GLOBAL, c.name) }, "Make global")
           : this.makePrivateSelect(c),
         del),
       this.editing === c.name ? this.editor(c) : "");
@@ -416,10 +471,10 @@ export class SidePanel {
 
   private makePrivateSelect(c: Component) {
     const wf = this.api.wf();
-    if (!wf.steps.length) return "";
-    const sel = h("select", { class: "small", "aria-label": `Move ${c.name} to a step`, onchange: () => {
+    if (!wf.blocks.length) return "";
+    const sel = h("select", { class: "small", "aria-label": `Move ${c.name} to a block`, onchange: () => {
       if (sel.value) this.tryMove(GLOBAL, sel.value, c.name);
-    } }, h("option", { value: "" }, "Make private…"), ...wf.steps.map((s) => h("option", { value: s.id }, s.title)));
+    } }, h("option", { value: "" }, "Make private…"), ...wf.blocks.map((s) => h("option", { value: s.id }, s.title)));
     return sel;
   }
 
@@ -437,7 +492,7 @@ export class SidePanel {
   private editor(c: Component | null) {
     const wf = this.api.wf();
     const scope = this.api.scope();
-    const name = h("input", { value: c?.name ?? "", placeholder: "e.g. main, index.html, style.css, articles", "aria-label": "Component name" });
+    const name = h("input", { value: c?.name ?? "", placeholder: "e.g. main.js, index.html, app.js, style.css, articles", "aria-label": "Component name" });
     const kind = h("select", { "aria-label": "Kind" }, ...COMPONENT_KINDS.map((k) => h("option", { value: k, selected: k === (c?.kind ?? "script") }, k)));
     const hint = h("p", { class: "small muted" });
     const content = h("textarea", { class: "wf-code", rows: 14, spellcheck: "false", "aria-label": "Content" });
@@ -453,9 +508,7 @@ export class SidePanel {
         if (err) throw new Error(err);
         const newName = name.value.trim();
         if (c && newName !== c.name) renameComponent(wf, scope, c.name, newName);
-        const written = writeComponent(wf, scope, newName, k, content.value);
-        const step = wf.steps.find((s) => s.id === scope);
-        if (step) syncEntry(step, written);
+        writeComponent(wf, scope, newName, k, content.value);
         this.editing = null;
         this.api.commit();
         this.renderComponents();
@@ -520,7 +573,10 @@ export class SidePanel {
     const previewed = shown.find((v) => v.file.id === this.previewId);
     const picker = h("input", { type: "file", multiple: true, hidden: true, "aria-label": "Upload files", onchange: () => void this.upload([...(picker.files ?? [])]) });
     const datasets = visibleComponents(wf, scope).filter((v) => v.component.kind === "dataset");
+    if (!this.ioCard || this.ioCard.scope !== scope) this.ioCard = new IoCard(this.api.card, scope);
+    else this.ioCard.update();
     el.replaceChildren(
+      this.ioCard.empty ? "" : h("section", { class: "card stack" }, h("h3", {}, "Inputs and outputs"), h("p", { class: "small muted" }, "As the block shows them where it runs, when it has no UI of its own."), this.ioCard.element),
       ...this.variablesSection(),
       h("div", { class: "row" },
         h("h3", {}, scope === GLOBAL ? "Global files" : "Private files"),
@@ -528,7 +584,7 @@ export class SidePanel {
         h("span", { class: "pg-spacer" }),
         picker,
         h("button", { type: "button", onclick: () => picker.click() }, "Upload files")),
-      h("p", { class: "small muted" }, "Images, audio, PDFs or any other data, up to 25 MB each. Step scripts save them with api.files.save(); apps read them with workflowApi.files. Exports leave files out."),
+      h("p", { class: "small muted" }, "Images, audio, PDFs or any other data, up to 25 MB each. Blocks save them with api.files.save() and read them with api.files. Exports leave files out."),
       previewed ? this.filePreview(previewed.file, previewed.scope) : "",
       own.length ? h("ul", { class: "wf-file-grid" }, ...own.map((f) => this.fileCard(f, scope))) : h("p", { class: "small muted" }, "No files yet."),
       inherited.length ? h("details", { class: "wf-inherited", open: true },
@@ -537,7 +593,7 @@ export class SidePanel {
       h("h3", {}, "Datasets"),
       datasets.length
         ? h("div", { class: "stack" }, ...datasets.map((v) => this.datasetView(v.component, v.scope)))
-        : h("p", { class: "small muted" }, "No datasets. Step scripts write them with api.data.set()."),
+        : h("p", { class: "small muted" }, "No datasets. Blocks write them with api.data.set()."),
     );
   }
 
@@ -556,7 +612,7 @@ export class SidePanel {
           this.editingVarId = "";
           this.renderData();
         } }, "Add variable")),
-      h("p", { class: "small muted" }, "Named values the workflow uses and you can watch: URLs, ids, counters, status. Dynamic ones reset when their step runs (global ones when the whole workflow runs); persistent ones keep their value. Scripts use api.vars; the model can create them."),
+      h("p", { class: "small muted" }, "Named values the workflow uses and you can watch: URLs, ids, counters, status. A block's inputs (io input: you set them, here or on the block's card) and outputs (io output: the block writes them) are variables. Dynamic ones reset when their block runs (global ones when the whole workflow runs); persistent ones keep their value. Blocks use api.vars (api.in / api.out), live ones react with api.vars.watch."),
       this.editingVarId === "" ? this.varForm() : "",
       own.length ? h("ul", { class: "wf-var-list" }, ...own.map((v) => this.varRow(v, scope))) : h("p", { class: "small muted" }, "No variables yet."),
       inherited.length ? h("details", { class: "wf-inherited", open: true },
@@ -616,7 +672,9 @@ export class SidePanel {
     return h("li", { class: "wf-var", "data-var": v.name },
       h("div", { class: "row" },
         h("code", {}, v.name),
-        h("span", { class: `wf-chip wf-var-${v.kind}`, title: v.kind === "dynamic" ? "Resets to its initial value when its step (or, for global ones, the workflow) runs" : "Keeps its value across runs" }, v.kind),
+        v.io ? h("span", { class: `wf-io wf-io-${v.io}`, title: v.io === "input" ? "An input of its block" : "An output of its block" }, v.io) : "",
+        v.type ? h("span", { class: "small muted" }, v.type) : "",
+        h("span", { class: `wf-chip wf-var-${v.kind}`, title: v.kind === "dynamic" ? "Resets to its initial value when its block (or, for global ones, the workflow) runs" : "Keeps its value across runs" }, v.kind),
         own ? "" : h("span", { class: "small muted" }, "global"),
         h("span", { class: "small muted", title: new Date(v.updatedAt).toLocaleString() }, new Date(v.updatedAt).toLocaleTimeString()),
         h("span", { class: "pg-spacer" }),
@@ -658,18 +716,35 @@ export class SidePanel {
   }
 
   private varForm() {
-    const name = h("input", { placeholder: "e.g. loginUrl, pagesDone, status", "aria-label": "Variable name" });
-    const kind = h("select", { "aria-label": "Variable kind" }, ...VARIABLE_KINDS.map((k) => h("option", { value: k }, k)));
+    const name = h("input", { placeholder: "e.g. timezone, text, suggestions, status", "aria-label": "Variable name" });
+    const io = h("select", { "aria-label": "Input or output" }, h("option", { value: "" }, "Not I/O"), h("option", { value: "input" }, "Input"), h("option", { value: "output" }, "Output"));
+    const type = h("select", { "aria-label": "Type" }, h("option", { value: "" }, "any (JSON)"), ...VAR_TYPES.filter((t) => t !== "json").map((t) => h("option", { value: t }, t)));
+    const kind = h("select", { "aria-label": "Variable kind" }, ...VARIABLE_KINDS.map((k) => h("option", { value: k, selected: k === "dynamic" }, k)));
+    const options = h("input", { placeholder: "Choices, comma-separated", "aria-label": "Choices", hidden: true });
     const initial = h("input", { placeholder: "Initial value (JSON or text), default null", "aria-label": "Initial value" });
-    const description = h("input", { placeholder: "What it tracks (optional)", "aria-label": "Variable description" });
+    const description = h("input", { placeholder: "What it is (optional)", "aria-label": "Variable description" });
     const error = h("p", { class: "small warn-text", role: "alert" });
+    // Inputs keep their value by default; select needs its choices.
+    io.addEventListener("change", () => (kind.value = io.value === "input" ? "persistent" : "dynamic"));
+    type.addEventListener("change", () => (options.hidden = type.value !== "select"));
     const close = () => {
       this.editingVarId = null;
       this.renderData();
     };
     const add = () => {
       try {
-        defineVar(this.api.wf(), this.api.scope(), name.value.trim(), { kind: kind.value as VariableKind, initial: SidePanel.parseValue(initial.value), description: description.value.trim() });
+        const t = type.value as VarType | "";
+        const raw = SidePanel.parseValue(initial.value);
+        // A text variable's initial value is the text as typed.
+        const init = (t === "text" || t === "longtext" || t === "select" || t === "image") && initial.value.trim() ? initial.value : raw;
+        defineVar(this.api.wf(), this.api.scope(), name.value.trim(), {
+          kind: kind.value as VariableKind,
+          initial: init,
+          description: description.value.trim(),
+          ...(io.value ? { io: io.value as VarIo } : {}),
+          ...(t ? { type: t } : {}),
+          ...(t === "select" ? { options: options.value.split(",").map((o) => o.trim()).filter(Boolean) } : {}),
+        });
       } catch (e) {
         error.textContent = (e as Error).message;
         return;
@@ -679,7 +754,8 @@ export class SidePanel {
       this.renderData();
     };
     return h("div", { class: "wf-editor stack" },
-      h("div", { class: "row" }, name, kind),
+      h("div", { class: "row" }, name, io, type, kind),
+      options,
       initial,
       description,
       error,
@@ -690,10 +766,10 @@ export class SidePanel {
 
   private moveVarSelect(v: Variable) {
     const wf = this.api.wf();
-    if (!wf.steps.length) return "";
-    const sel = h("select", { class: "small", "aria-label": `Move ${v.name} to a step`, onchange: () => {
+    if (!wf.blocks.length) return "";
+    const sel = h("select", { class: "small", "aria-label": `Move ${v.name} to a block`, onchange: () => {
       if (sel.value) this.tryMoveVar(GLOBAL, sel.value, v.name);
-    } }, h("option", { value: "" }, "Make private…"), ...wf.steps.map((s) => h("option", { value: s.id }, s.title)));
+    } }, h("option", { value: "" }, "Make private…"), ...wf.blocks.map((s) => h("option", { value: s.id }, s.title)));
     return sel;
   }
 
@@ -708,7 +784,7 @@ export class SidePanel {
     this.renderData();
   }
 
-  /** Read-only: the step's last input, output and status, and the current tab; for the workflow, each step's status. */
+  /** Read-only: the block's last input, output and status, and the current tab; for the workflow, each block's status. */
   private runInfo() {
     const wf = this.api.wf();
     const scope = this.api.scope();
@@ -716,9 +792,9 @@ export class SidePanel {
     const row = (name: string, value: string) => h("li", { class: "wf-var wf-var-info", "data-info": name }, h("div", { class: "row" }, h("code", {}, name)), h("pre", { class: "wf-var-value" }, value));
     let rows: HTMLElement[];
     if (scope === GLOBAL) {
-      rows = wf.steps.map((s) => row(s.title, s.lastRun ? `${s.lastRun.status} · ${(s.lastRun.ms / 1000).toFixed(1)} s · ${new Date(s.lastRun.startedAt).toLocaleTimeString()}` : "not run"));
+      rows = wf.blocks.map((s) => row(s.title, s.lastRun ? `${s.lastRun.status} · ${(s.lastRun.ms / 1000).toFixed(1)} s · ${new Date(s.lastRun.startedAt).toLocaleTimeString()}` : "not run"));
     } else {
-      const r = wf.steps.find((s) => s.id === scope)?.lastRun;
+      const r = wf.blocks.find((s) => s.id === scope)?.lastRun;
       rows = [
         row("status", r ? `${r.status} · ${(r.ms / 1000).toFixed(1)} s · ${new Date(r.startedAt).toLocaleTimeString()}${r.error ? ` · ${r.error.split("\n")[0]}` : ""}` : "not run"),
         row("input", r && "input" in r ? previewValue(r.input, 200) : "—"),
@@ -727,7 +803,7 @@ export class SidePanel {
     }
     rows.push(row("current tab", current == null ? "none" : String(current)));
     return h("details", { class: "wf-run-info", open: true },
-      h("summary", { class: "small muted" }, scope === GLOBAL ? "Run info (read-only): steps" : "Run info (read-only): last run"),
+      h("summary", { class: "small muted" }, scope === GLOBAL ? "Run info (read-only): blocks" : "Run info (read-only): last run"),
       h("ul", { class: "wf-var-list" }, ...rows));
   }
 
@@ -799,7 +875,7 @@ export class SidePanel {
           this.renamingId = f.id;
           this.renderData();
         } }, "Rename"),
-        scope === GLOBAL ? this.moveFileSelect(f) : h("button", { type: "button", class: "pg-link small", title: "Move to the global scope, shared by every step", onclick: () => this.tryMoveFile(scope, GLOBAL, f.name) }, "Make global"),
+        scope === GLOBAL ? this.moveFileSelect(f) : h("button", { type: "button", class: "pg-link small", title: "Move to the global scope, shared by every block", onclick: () => this.tryMoveFile(scope, GLOBAL, f.name) }, "Make global"),
         del,
       ]
       : [download, h("span", { class: "small muted" }, "global")];
@@ -830,10 +906,10 @@ export class SidePanel {
 
   private moveFileSelect(f: FileMeta) {
     const wf = this.api.wf();
-    if (!wf.steps.length) return "";
-    const sel = h("select", { class: "small", "aria-label": `Move ${f.name} to a step`, onchange: () => {
+    if (!wf.blocks.length) return "";
+    const sel = h("select", { class: "small", "aria-label": `Move ${f.name} to a block`, onchange: () => {
       if (sel.value) this.tryMoveFile(GLOBAL, sel.value, f.name);
-    } }, h("option", { value: "" }, "Make private…"), ...wf.steps.map((s) => h("option", { value: s.id }, s.title)));
+    } }, h("option", { value: "" }, "Make private…"), ...wf.blocks.map((s) => h("option", { value: s.id }, s.title)));
     return sel;
   }
 
@@ -874,22 +950,29 @@ export class SidePanel {
         h("p", { class: "small" }, `Tools its scripts call: ${toolsUsed(wf).join(", ") || "none"}. Read the scripts in Components first.`),
         h("button", { type: "button", class: "primary", onclick: () => this.api.allowScripts() }, "Allow scripts"))
       : "";
+    const block = scope === GLOBAL ? undefined : wf.blocks.find((b) => b.id === scope);
+    const live = this.api.runtime.live;
+    const blockLive = !!block && (!!this.api.runtime.runner.get(block.id)?.running || !!this.api.where(block.id)?.elsewhere);
     const buttons = h("div", { class: "row" },
-      scope !== GLOBAL ? h("button", { type: "button", class: "primary", disabled: running || !!wf.untrusted, onclick: () => this.api.runStep(scope) }, "Run step") : "",
-      h("button", { type: "button", disabled: running || !!wf.untrusted || !wf.steps.length, onclick: () => this.api.runAll() }, "Run workflow"),
-      h("button", { type: "button", disabled: !running, onclick: () => this.api.stop() }, "Stop"));
+      block
+        ? blockLive
+          ? h("button", { type: "button", class: "danger", onclick: () => this.api.stopBlock(block.id) }, "Stop block")
+          : h("button", { type: "button", class: "primary", disabled: (running && blockMode(block) === "once") || !!wf.untrusted, onclick: () => this.api.runBlock(block.id) }, blockMode(block) === "live" ? "Start block" : "Run block")
+        : "",
+      h("button", { type: "button", disabled: running || !!wf.untrusted || !wf.blocks.length, onclick: () => this.api.runAll() }, "Run workflow"),
+      h("button", { type: "button", disabled: !running && !live.length, title: "Stop the run and every live block", onclick: () => this.api.stop() }, live.length ? `Stop all (${live.length} live)` : "Stop"));
     const auto = h("input", { type: "checkbox", checked: autoRuns(wf), disabled: !!wf.untrusted, onchange: () => this.api.setAutoRun(auto.checked) });
-    const autoRun = h("label", { class: "small", title: "Steps, scripts and tools the chat or this workflow's scripts call go ahead without asking. Only for this workflow; deleting parts of it and adding modules still ask." },
+    const autoRun = h("label", { class: "small", title: "Blocks, scripts and every tool the chat or this workflow's scripts call go ahead without asking, deletes and module adds included. Only for this workflow." },
       auto, " Auto-run: don't ask before tools in this workflow");
-    const steps = scope === GLOBAL ? wf.steps : wf.steps.filter((s) => s.id === scope);
+    const blocks = scope === GLOBAL ? wf.blocks : wf.blocks.filter((s) => s.id === scope);
     el.replaceChildren(
       untrusted,
       buttons,
       autoRun,
       this.testsCard(wf, scope),
-      h("p", { class: "small muted" }, `Run opens the step's start URL, then runs its entry script. Each step's return value is the next step's api.input. Browser tools act on the step's current tab; ${autoRuns(wf) ? "auto-run is on, so tools run without asking." : "tools set to “Ask first” ask here."}`),
+      h("p", { class: "small muted" }, `Run workflow starts the live blocks, then runs the once blocks in order: each one's output (api.done, or main.js's return value) is the next one's api.input. Live blocks keep running until stopped. Browser tools act on the block's current tab; ${autoRuns(wf) ? "auto-run is on, so tools run without asking." : "tools set to “Ask first” ask here."}`),
       this.confirmBox,
-      ...steps.map((s) => this.runCard(s)),
+      ...blocks.map((s) => this.runCard(s)),
     );
   }
 
@@ -903,7 +986,7 @@ export class SidePanel {
   }
 
   private testsCard(wf: Workflow, scope: Scope) {
-    const scopes = scope === GLOBAL ? [GLOBAL, ...wf.steps.map((s) => s.id)] : [scope];
+    const scopes = scope === GLOBAL ? [GLOBAL, ...wf.blocks.map((s) => s.id)] : [scope];
     const count = scopes.reduce((n, s) => n + scopeComponents(wf, s).filter((c) => c.kind === "script" && isTestName(c.name)).length, 0);
     const testing = this.api.testing();
     const run = h("button", {
@@ -936,15 +1019,15 @@ export class SidePanel {
         : !t && count ? h("p", { class: "small muted" }, `${count} test file${count === 1 ? "" : "s"}. The workflow chat runs them with run_tests.`) : "");
   }
 
-  /** "Ask first" prompts for tools a step script calls. */
+  /** "Ask first" prompts for tools a block calls. */
   readonly confirmBox = h("div", { class: "wf-confirms stack" });
 
-  /** `who`: a step title, or { subject } for other callers (tests). */
+  /** `who`: a block title, or { subject } for other callers (tests). */
   confirmTool(name: string, args: Record<string, unknown>, who: string | { subject: string }): Promise<boolean> {
     this.setTab("run");
     return new Promise((resolve) => {
       const box = h("div", { class: "warn stack" },
-        h("p", { class: "small" }, typeof who === "string" ? `Step “${who}” wants to run ` : `${who.subject} `, h("code", {}, name)),
+        h("p", { class: "small" }, typeof who === "string" ? `Block “${who}” wants to run ` : `${who.subject} `, h("code", {}, name)),
         h("pre", { class: "pg-tool-args" }, JSON.stringify(args, null, 2)),
         h("div", { class: "row" },
           h("button", { type: "button", class: "primary", onclick: () => answer(true) }, "Run"),
@@ -957,9 +1040,10 @@ export class SidePanel {
     });
   }
 
-  private runCard(step: Step) {
-    const r = step.lastRun;
-    const live = this.api.logs(step.id);
+  private runCard(block: Block) {
+    const r = block.lastRun;
+    const running = this.api.runtime.runner.get(block.id);
+    const live = this.api.logs(block.id);
     const logs = live.length ? live : (r?.logs ?? []);
     let output = "";
     try {
@@ -968,159 +1052,79 @@ export class SidePanel {
       output = String(r?.output);
     }
     return h("section", { class: "card wf-run" },
-      h("div", { class: "row" }, h("strong", {}, step.title), h("span", { class: "pg-spacer" }),
-        h("span", { class: `small wf-status wf-status-${r?.status ?? "none"}` }, r ? `${r.status} · ${(r.ms / 1000).toFixed(1)} s · ${new Date(r.startedAt).toLocaleTimeString()}` : "not run")),
+      h("div", { class: "row" }, h("strong", {}, block.title), h("span", { class: `wf-badge wf-mode-${blockMode(block)}` }, blockMode(block)), h("span", { class: "pg-spacer" }),
+        running?.running
+          ? h("span", { class: `small wf-status wf-status-${running.mode === "live" ? "live" : "running"}` }, running.mode === "live" ? "live" : "running…")
+          : h("span", { class: `small wf-status wf-status-${r?.status ?? "none"}` }, r ? `${r.status} · ${(r.ms / 1000).toFixed(1)} s · ${new Date(r.startedAt).toLocaleTimeString()}` : "not run")),
+      running?.errors.length ? h("pre", { class: "small warn-text wf-run-error" }, running.errors.slice(-3).join("\n")) : "",
       r?.error ? h("pre", { class: "small warn-text wf-run-error" }, r.error) : "",
       output && output !== "null" ? h("details", { open: true }, h("summary", { class: "small" }, "Output"), h("pre", { class: "wf-output" }, output.length > 20000 ? `${output.slice(0, 20000)}\n…` : output)) : "",
       logs.length ? h("details", { open: live.length > 0 }, h("summary", { class: "small" }, `Log (${logs.length})`), h("pre", { class: "wf-output" }, logs.join("\n"))) : "");
   }
 
-  // ---- App ----------------------------------------------------------------------
+  // ---- App: the selected block's UI ------------------------------------------------------
 
-  /** Show the app visible from `scope`; resolves "ok" once it loaded, or what went wrong. */
-  async preview(scope: Scope): Promise<string> {
-    const run = this.appRun?.run;
-    if (run && scope !== run.step.id) return `The app of step "${run.step.title}" is running in the App tab; preview again when it finishes`;
-    this.appScope = scope;
-    this.tab = "app";
-    this.render();
-    const wf = this.api.wf();
-    // Active module-bank libraries are preloaded in the app (THREE, pdfjsLib…).
-    const [modules, absent] = await Promise.all([activeModulesWithCode(wf).catch(() => []), missingModules(wf).catch(() => [])]);
-    const app = composeApp(wf, scope, modules, run ? run.step : null);
-    if (!app) {
-      this.appStatus.textContent = "No app here: add an html component named index.html.";
-      return "No app: add an html component named index.html";
-    }
-    const errors: string[] = [];
-    if (app.missing.length) errors.push(`Not found as components: ${app.missing.join(", ")}`);
-    if (absent.length) errors.push(`Active modules missing from the module bank: ${absent.map((m) => m.name).join(", ")}`);
-    this.appStatus.textContent = `${run ? `Step "${run.step.title}" is waiting for you` : `Showing ${app.entry} from ${scopeLabel(wf, scope)}`}${errors.length ? ` · ${errors[0]}` : ""}`;
-    const frame = this.ensureFrame();
-    const html = (this.appHtml = app.html);
-    this.appSources = app.sources;
-    this.appErrors = [];
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => finish("The app did not finish loading within 10 s"), 10_000);
-      const finish = (s: string) => {
-        clearTimeout(timer);
-        // Errors the app reported while loading, each with its component and line.
-        const all = [...(s === "ok" && this.appErrors.length ? [] : [s]), ...this.appErrors.map((e) => `App error: ${e}`), ...errors];
-        resolve(all.length ? all.join("\n") : "ok");
-      };
-      this.appWaiters.push(finish);
-      const post = () => frame.contentWindow?.postMessage({ type: "render", html }, "*");
-      // A frame still loading gets it from its app-sandbox-ready message.
-      if (frame.dataset.ready === "1") post();
-    });
+  /** Show the App tab (a preview or a run is about to be laid over its slot). */
+  showApp() {
+    if (this.tab !== "app") this.setTab("app");
   }
 
-  private ensureFrame(): HTMLIFrameElement {
-    if (this.appFrame) return this.appFrame;
-    const frame = (this.appFrame = h("iframe", { class: "wf-app-frame", title: "Workflow app preview", src: chrome.runtime.getURL("ui/app-sandbox.html") }));
-    return frame;
-  }
-
-  // ---- App steps: the step's app runs here (side panel, or the whole page when "full") ------
-
-  /** Show a running app step's app; it ends the step with events.done / fail / cancel. */
-  async startAppRun(run: AppStepRun, events: AppRunEvents) {
-    this.appRun = { run, events, full: false };
-    this.resizeAppRun(run.size);
-    const r = await this.preview(run.step.id);
-    if (r.startsWith("No app")) events.fail(r);
-  }
-
-  resizeAppRun(size: AppStepRun["size"]) {
-    const a = this.appRun;
-    if (!a) return;
-    const isFull = this.element.classList.contains("wf-app-full");
-    if (size === "full" && !isFull) {
-      this.element.classList.add("wf-app-full");
-      a.full = true;
-    } else if (size === "panel" && isFull && a.full) {
-      this.element.classList.remove("wf-app-full");
-      a.full = false;
-    }
-    if (this.tab === "app") this.renderApp();
-  }
-
-  /** The run ended (done, fail, cancel, Stop, or it moved to its own tab). */
-  endAppRun() {
-    const a = this.appRun;
-    if (!a) return;
-    this.appRun = null;
-    if (a.full) this.element.classList.remove("wf-app-full");
-    this.appFrame?.contentWindow?.postMessage({ type: "step-run", step: null }, "*");
-    this.appStatus.textContent = `Step "${a.run.step.title}" ended.`;
-    if (this.tab === "app") this.renderApp();
+  /** A status line for the App tab (what is shown, or what went wrong). */
+  appMessage(text: string) {
+    this.appStatus.textContent = text;
   }
 
   private renderApp() {
-    const frame = this.ensureFrame();
     const wf = this.api.wf();
-    const scope = this.appRun?.run.step.id ?? this.api.scope();
+    const scope = this.api.scope();
     const el = this.sections.app;
+    const block = scope === GLOBAL ? undefined : wf.blocks.find((b) => b.id === scope);
+    const frame = block ? this.api.runtime.runner.get(block.id) : undefined;
+    const where = block ? this.api.where(block.id) : null;
+    // Running, but shown elsewhere: on the canvas, or in another page (its own tab).
+    const away = !!block && !!where && (where.elsewhere || where.at !== "panel");
     const full = h("button", { type: "button", onclick: () => {
       this.element.classList.toggle("wf-app-full");
       full.textContent = this.element.classList.contains("wf-app-full") ? "Exit full size" : "Full size";
+      this.api.placeFrames();
     } }, this.element.classList.contains("wf-app-full") ? "Exit full size" : "Full size");
-    if (el.contains(frame)) {
-      el.firstElementChild?.replaceWith(this.appBar(scope, full));
-      return;
-    }
-    el.replaceChildren(this.appBar(scope, full), this.appStatus, frame);
-    if (!frame.dataset.ready && composeApp(wf, scope)) frame.addEventListener("load", () => void this.preview(scope), { once: true });
-  }
-
-  private appBar(scope: Scope, full: HTMLElement) {
-    const a = this.appRun;
-    if (a) {
-      return h("div", { class: "row wf-app-run" },
-        h("strong", { class: "small" }, `Running: ${a.run.step.title}`),
-        full,
-        h("button", { type: "button", title: "Move this step's app to its own browser tab", onclick: () => a.events.resize("tab") }, "Open in new tab"),
+    let bar: HTMLElement;
+    if (!block) bar = h("p", { class: "small muted" }, "Select a block to see its UI.");
+    else if (away) {
+      bar = h("div", { class: "row wf-app-run" },
+        h("strong", { class: "small" }, where!.elsewhere ? `Running in its own tab: ${block.title}` : `Running on the canvas: ${block.title}`),
         h("span", { class: "pg-spacer" }),
-        h("button", { type: "button", class: "danger", title: "Stop this step without a result", onclick: () => a.events.cancel() }, "Cancel step"));
+        where!.elsewhere ? h("button", { type: "button", onclick: () => this.api.focusTab(block.id) }, "Focus tab") : "",
+        h("button", { type: "button", title: where!.elsewhere ? "Stop it in its tab and run it here (it restarts)" : "Show it here (it keeps running)", onclick: () => this.api.runBlock(block.id, "panel") }, "Show here"),
+        h("button", { type: "button", class: "danger", onclick: () => this.api.stopBlock(block.id) }, "Stop"));
+    } else if (frame?.running) {
+      bar = h("div", { class: "row wf-app-run" },
+        h("strong", { class: "small" }, `${frame.mode === "live" ? "Live" : "Running"}: ${block.title}`),
+        full,
+        h("span", { class: "pg-spacer" }),
+        h("button", { type: "button", title: "Show it under its node on the canvas (it keeps running)", onclick: () => this.api.runBlock(block.id, "canvas") }, "To canvas"),
+        h("button", { type: "button", title: "Run it in a tab of its own (it restarts there)", onclick: () => this.api.runBlock(block.id, "tab") }, "To its tab"),
+        h("button", { type: "button", class: "danger", title: "Stop this block", onclick: () => this.api.stopBlock(block.id) }, "Stop"));
+    } else {
+      const runnable = !!blockEntry(block) && !wf.untrusted;
+      bar = h("div", { class: "row" },
+        h("button", { type: "button", class: "primary", disabled: !hasUi(block), title: hasUi(block) ? "Show its index.html without running it" : "This block has no UI (index.html)", onclick: () => void this.api.previewBlock(block.id) }, "Preview"),
+        h("button", { type: "button", disabled: !runnable, title: "Run it here, in the side panel", onclick: () => this.api.runBlock(block.id, "panel") }, blockMode(block) === "live" ? "Start here" : "Run here"),
+        h("button", { type: "button", disabled: !runnable, title: "Run it in a tab of its own", onclick: () => this.api.runBlock(block.id, "tab") }, "In its tab"),
+        full);
     }
-    return h("div", { class: "row" },
-      h("button", { type: "button", class: "primary", onclick: () => void this.preview(scope) }, "Render"),
-      full,
-      h("button", { type: "button", title: "Open this app full-window in its own browser tab; it keeps working with this workflow's data and the LLM", onclick: () => void this.api.openAppTab(scope).catch((e: Error) => this.flash(e.message, true)) }, "Open in new tab"),
-      h("span", { class: "small muted" }, "Apps run sandboxed; window.workflowApi reaches datasets and the LLM."));
-  }
-
-  private onAppMessage(ev: MessageEvent) {
-    if (!this.appFrame || ev.source !== this.appFrame.contentWindow) return;
-    const m = ev.data as { type?: string; callId?: string; method?: string; args?: unknown[]; message?: string };
-    if (m?.type === "app-sandbox-ready") {
-      // The sandbox page (re)loaded: it shows nothing until it gets the app.
-      this.appFrame.dataset.ready = "1";
-      if (this.appHtml !== null) this.appFrame.contentWindow?.postMessage({ type: "render", html: this.appHtml }, "*");
-    } else if (m?.type === "app-loaded") {
-      // Give scripts that start on load a moment to fail.
-      setTimeout(() => this.appWaiters.splice(0).forEach((f) => f("ok")), 300);
-    } else if (m?.type === "app-error") {
-      const located = locateAppError(ev.data as AppErrorReport, this.appSources);
-      if (this.appErrors.length < 10 && !this.appErrors.includes(located)) this.appErrors.push(located);
-      this.appStatus.textContent = `App error: ${located}`;
-    } else if (m?.type === "step-done" || m?.type === "step-fail" || m?.type === "step-resize") {
-      const a = this.appRun;
-      const d = ev.data as { stepId?: string; output?: unknown; message?: string; size?: string };
-      if (!a || (m.type !== "step-resize" && d.stepId !== a.run.step.id)) return;
-      if (m.type === "step-done") a.events.done(d.output ?? null);
-      else if (m.type === "step-fail") a.events.fail(String(d.message ?? ""));
-      else a.events.resize(d.size === "full" || d.size === "tab" ? d.size : "panel");
-    } else if (m?.type === "app-api" && m.callId) {
-      const scope = this.appScope;
-      const run = this.appRun?.run;
-      // A running app step's app gets the step methods (tool, tabs…); a preview gets the app subset.
-      const handle = run && run.step.id === scope ? run.handle : this.api.runtime.handler(scope, (line) => (this.appStatus.textContent = `log: ${line}`), { app: true });
-      handle(String(m.method), Array.isArray(m.args) ? m.args : []).then(
-        (result) => this.appFrame?.contentWindow?.postMessage({ type: "app-api-result", callId: m.callId, result: result ?? null }, "*"),
-        (e: Error) => this.appFrame?.contentWindow?.postMessage({ type: "app-api-result", callId: m.callId, error: e.message }, "*"),
-      );
-    }
+    const errors = frame?.errors.length && !away ? h("pre", { class: "small warn-text wf-run-error" }, frame.errors.slice(-3).join("\n")) : "";
+    // The block's own UI (a frame laid over the slot), or its I/O card.
+    const showFrame = !away && !!frame && frame.kind === "html" && (blockUi(block!) === "custom" || !frame.running);
+    const showCard = !!block && !away && !showFrame && blockUi(block) === "card";
+    if (showCard && (!this.appCard || this.appCard.scope !== block!.id)) this.appCard = new IoCard(this.api.card, block!.id);
+    else if (showCard) this.appCard!.update();
+    if (!block || away) this.appStatus.textContent = "";
+    else if (!frame) this.appStatus.textContent = hasUi(block) && blockUi(block) === "custom" ? "Not shown: Preview it, or Run it." : blockEntry(block) ? (showCard && !this.appCard!.empty ? "" : "No inputs or outputs yet: give it variables with io input / output (Data tab).") : "Nothing to run yet.";
+    else if (!frame.running) this.appStatus.textContent = `Preview of ${block.title}: api.done, tools and tabs are off until it runs.`;
+    else this.appStatus.textContent = "";
+    this.appSlot.hidden = !showFrame;
+    el.replaceChildren(bar, this.appStatus, errors, showCard && !this.appCard!.empty ? this.appCard!.element : "", this.appSlot);
   }
 
   get currentTab() {

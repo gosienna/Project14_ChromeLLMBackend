@@ -29,8 +29,8 @@ const only = process.env.LIVE_BACKENDS?.split(",").map((s) => s.trim());
 /** Plain answers, workflow tool calls, and a follow-up that needs the history. */
 const PROMPTS: Array<{ kind: string; text: (n: number) => string }> = [
   { kind: "plain", text: (n) => `Turn ${n}: reply with one short sentence saying what 2 + ${n} is. Do not call any tool.` },
-  { kind: "tool-read", text: (n) => `Turn ${n}: call the workflow_get tool once, then say in one sentence how many steps the workflow has.` },
-  { kind: "tool-write", text: (n) => `Turn ${n}: call step_create once to add a step named "Live ${n}" with a one-line description, then confirm in one sentence.` },
+  { kind: "tool-read", text: (n) => `Turn ${n}: call the workflow_get tool once, then say in one sentence how many blocks the workflow has.` },
+  { kind: "tool-write", text: (n) => `Turn ${n}: call block_create once to add a block named "Live ${n}" with a one-line description, then confirm in one sentence.` },
   { kind: "history", text: (n) => `Turn ${n}: in one sentence, what was the last thing you did? Do not call any tool.` },
 ];
 

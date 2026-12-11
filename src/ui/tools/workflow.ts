@@ -1,17 +1,28 @@
-// Workflow tools: let the model build the open workflow (steps, global and private components)
-// and run its steps. Registered with the other built-ins (group "workflow"), offered only on the
+// Workflow tools: let the model build the open workflow (blocks, global and private components,
+// variables and their I/O) and run, preview and stop its blocks. Registered with the other built-ins (group "workflow"), offered only on the
 // workflow canvas, where the page binds ToolContext.workflow to the open workflow and the side
 // panel's current scope.
 
 import {
-  addStep,
+  addBlock,
   COMPONENT_KINDS,
   deleteComponent,
   GLOBAL,
-  removeStep,
-  requireStep,
+  removeBlock,
+  requireBlock,
   resolveComponent,
   runOrder,
+  BLOCK_MODES,
+  BLOCK_UIS,
+  BLOCK_LOCATIONS,
+  blockLocation,
+  isBlockLocation,
+  type BlockLocation,
+  blockEntry,
+  blockMode,
+  blockUi,
+  type BlockMode,
+  type BlockUi,
   defineVar,
   deleteVar,
   previewValue,
@@ -37,7 +48,8 @@ import type { BuiltinTool, ToolContext } from "./builtin";
 import { getModule, listModules, updateModule } from "../../shared/module-store";
 import { moduleRef, moduleToolDecls, moduleSize, validateTool, type BankModule } from "../../shared/modules";
 import { addModuleFromUrls } from "../module-bank";
-import { activeModules, isAppSize, isAppStep, setModuleActive, syncEntry } from "../workflow/model";
+import { activeModules, setModuleActive } from "../workflow/model";
+import { varDefinition } from "../workflow/model";
 import type { TestOptions, TestReport } from "../workflow/testing";
 
 type Args = Record<string, unknown>;
@@ -45,16 +57,22 @@ type Args = Record<string, unknown>;
 export interface WorkflowHost {
   /** The live workflow; tools edit it in place and then commit(). */
   get(): Workflow;
-  /** The side panel's scope: "global" or a step id. */
+  /** The side panel's scope: "global" or a block id. */
   scope(): Scope;
   /** Save and redraw after an edit. */
   commit(): void;
-  runStep(stepId: string): Promise<RunRecord>;
-  openTab(stepId: string, url: string): Promise<{ tabId: number; url: string }>;
-  /** Render the app visible from `scope`; resolves "ok" or a description of what failed. */
-  previewApp(scope: Scope): Promise<string>;
-  /** Open the app visible from `scope` in its own browser tab. */
-  openAppTab?(scope: Scope): Promise<{ tabId: number; url: string }>;
+  /**
+   * Run a block: a once block to its output; a live block is started (the report says how its
+   * start went). `where`: run it there (canvas, side panel, its own tab), moving it if it runs elsewhere.
+   */
+  runBlock(blockId: string, where?: BlockLocation): Promise<RunRecord & { report?: string }>;
+  /** Where a block runs now, if it runs. */
+  where?(blockId: string): { at: BlockLocation; elsewhere: boolean } | null;
+  /** Stop a running block (live, or a once block waiting for the user). */
+  stopBlock(blockId: string): void;
+  openTab(blockId: string, url: string): Promise<{ tabId: number; url: string }>;
+  /** Show the block without running it; resolves "ok" or a description of what failed. */
+  previewBlock(blockId: string): Promise<string>;
   /** Run *.test.js files (workflow/testing.ts) and report each test with mapped error locations. */
   runTests?(opts: TestOptions): Promise<TestReport>;
   /** Backend ids the user has configured. */
@@ -74,20 +92,20 @@ function host(ctx: ToolContext): WorkflowHost {
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
-/** "global", "current" (or omitted: the panel's scope), or a step id, title or 1-based number. */
+/** "global", "current" (or omitted: the panel's scope), or a block id, title or 1-based number. */
 function scopeOf(h: WorkflowHost, v: unknown): Scope {
   const s = str(v)?.trim();
   if (!s || s === "current") return h.scope();
   if (s.toLowerCase() === GLOBAL) return GLOBAL;
-  return requireStep(h.get(), s).id;
+  return requireBlock(h.get(), s).id;
 }
 
-/** A step: the given one, or the panel's current step. */
-function stepOf(h: WorkflowHost, v: unknown) {
+/** A block: the given one, or the panel's current block. */
+function blockOf(h: WorkflowHost, v: unknown) {
   const wf = h.get();
   const s = str(v)?.trim() || (h.scope() === GLOBAL ? undefined : h.scope());
-  if (!s) throw new Error("Name the step (id, title or number); the chat is on the whole workflow");
-  return requireStep(wf, s);
+  if (!s) throw new Error("Name the block (id, title or number); this chat is on the whole workflow");
+  return requireBlock(wf, s);
 }
 
 const httpUrl = (v: string) => {
@@ -106,7 +124,16 @@ const brief = (wf: Workflow, scope: Scope) =>
 
 const briefFiles = (wf: Workflow, scope: Scope) => scopeFiles(wf, scope).map((f) => ({ name: f.name, mime: f.mime, bytes: f.size }));
 
-const briefVars = (wf: Workflow, scope: Scope) => scopeVars(wf, scope).map((v) => ({ name: v.name, kind: v.kind, value: previewValue(v.value, 120), ...(v.description ? { description: v.description } : {}) }));
+const briefVars = (wf: Workflow, scope: Scope) =>
+  scopeVars(wf, scope).map((v) => ({
+    name: v.name,
+    kind: v.kind,
+    ...(v.io ? { io: v.io } : {}),
+    ...(v.type ? { type: v.type } : {}),
+    ...(v.options ? { options: v.options } : {}),
+    value: previewValue(v.value, 120),
+    ...(v.description ? { description: v.description } : {}),
+  }));
 
 const fileScope = (s: Scope) => (s === GLOBAL ? "global" : "private");
 
@@ -123,32 +150,36 @@ async function imageSize(blob: Blob): Promise<{ width: number; height: number } 
   }
 }
 
-export function describeWorkflow(wf: Workflow, current: Scope) {
+export function describeWorkflow(wf: Workflow, current: Scope, where?: WorkflowHost["where"]) {
   let order: string[];
   try {
     order = runOrder(wf).map((s) => s.id);
   } catch {
-    order = wf.steps.map((s) => s.id);
+    order = wf.blocks.map((s) => s.id);
   }
   return {
     name: wf.name,
     description: wf.description,
     currentScope: current === GLOBAL ? "global" : current,
     defaultBackend: wf.defaultBackend ?? null,
+    blockLocation: wf.blockLocation ?? "panel",
     globals: brief(wf, GLOBAL),
     globalFiles: briefFiles(wf, GLOBAL),
     globalVars: briefVars(wf, GLOBAL),
-    steps: order.map((id, i) => {
-      const s = wf.steps.find((x) => x.id === id)!;
+    blocks: order.map((id, i) => {
+      const s = wf.blocks.find((x) => x.id === id)!;
       return {
         number: i + 1,
         id: s.id,
         title: s.title,
         instruction: s.instruction,
+        mode: blockMode(s),
+        runs: blockEntry(s)?.name ?? null,
+        ui: blockUi(s),
+        location: blockLocation(wf, s),
+        ...(where?.(s.id) ? { runningIn: where(s.id)!.at } : {}),
         backend: s.backend ?? null,
-        entry: s.entry ?? null,
         startUrl: s.startUrl ?? null,
-        ...(isAppStep(wf, s) ? { appStep: true, appSize: s.appSize ?? "panel" } : {}),
         components: brief(wf, s.id),
         files: briefFiles(wf, s.id),
         vars: briefVars(wf, s.id),
@@ -160,8 +191,10 @@ export function describeWorkflow(wf: Workflow, current: Scope) {
 }
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, ...(required.length ? { required } : {}) });
-const SCOPE = { type: "string", description: '"global", "current" (default: the scope this chat is on), or a step id, title or number' };
-const STEP = { type: "string", description: "Step id, title or 1-based number (default: the step this chat is on)" };
+const SCOPE = { type: "string", description: '"global", "current" (default: the scope this chat is on), or a block id, title or number' };
+const BLOCK = { type: "string", description: "Block id, title or 1-based number (default: the block this chat is on)" };
+const LOCATION = { type: "string", enum: ["", ...BLOCK_LOCATIONS], description: 'Where it runs and shows its UI: "canvas" (under its node), "panel" (the side panel\'s App tab), "tab" (a browser tab of its own, for a block the user keeps open); "" = the workflow\'s default' };
+const MODE = { type: "string", enum: [...BLOCK_MODES], description: "once (default): runs to an output (api.done, or main.js's return value), in run order; live: keeps running until stopped (listeners: timers, api.vars.watch)" };
 
 export const WORKFLOW_TOOLS: BuiltinTool[] = [
   {
@@ -169,110 +202,149 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Describe the open workflow: steps in run order (with instruction, backend, entry script, start URL, private components and last run) and the global components.",
+    description: "Describe the open workflow: blocks in run order (mode, what each runs, what it shows (ui), where it runs (location) and runs now, backend, start URL, private components, variables with their I/O, last run) and the global components and variables.",
     inputSchema: obj({}),
     run: (_args, ctx) => {
       const h = host(ctx);
-      return describeWorkflow(h.get(), h.scope());
+      return describeWorkflow(h.get(), h.scope(), h.where?.bind(h));
     },
   },
   {
-    name: "step_create",
+    name: "workflow_update",
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Add a step to the workflow. It is connected to run after `after` (default: the last step).",
+    description: "Change the workflow: name, description, and where its blocks run unless a block says otherwise (blockLocation: canvas, panel or tab; default panel).",
+    inputSchema: obj({
+      name: { type: "string" },
+      description: { type: "string" },
+      blockLocation: { type: "string", enum: [...BLOCK_LOCATIONS], description: "canvas (under each node), panel (the side panel's App tab) or tab (each block in a browser tab of its own)" },
+    }),
+    run: async (args, ctx) => {
+      const h = host(ctx);
+      const wf = h.get();
+      if (str(args.name) !== undefined) wf.name = str(args.name)!.trim() || wf.name;
+      if (str(args.description) !== undefined) wf.description = str(args.description)!;
+      if (args.blockLocation !== undefined) {
+        if (!isBlockLocation(args.blockLocation)) throw new Error("blockLocation is canvas, panel or tab");
+        if (args.blockLocation === "panel") delete wf.blockLocation;
+        else wf.blockLocation = args.blockLocation;
+      }
+      h.commit();
+      return { ok: true, name: wf.name, blockLocation: wf.blockLocation ?? "panel" };
+    },
+  },
+  {
+    name: "block_create",
+    group: "workflow",
+    confirm: false,
+    defaultEnabled: true,
+    description: "Add a block to the workflow. It is connected to run after `after` (default: the last block). Then write its code: a private main.js (headless) or index.html (a UI), and its I/O variables (var_define with io).",
     inputSchema: obj(
       {
-        title: { type: "string", description: "Short title, e.g. \"Log in to site A\"" },
-        instruction: { type: "string", description: "What the step does, in plain words" },
-        after: { type: "string", description: "Step id, title or number to run after" },
+        title: { type: "string", description: "Short title, e.g. \"Log in to site A\", \"World clock\"" },
+        instruction: { type: "string", description: "What the block does, in plain words" },
+        after: { type: "string", description: "Block id, title or number to run after" },
+        mode: MODE,
+        location: LOCATION,
       },
       ["title"],
     ),
     run: (args, ctx) => {
       const h = host(ctx);
-      const step = addStep(h.get(), { title: String(args.title ?? ""), instruction: str(args.instruction), after: str(args.after) });
+      const mode = str(args.mode);
+      if (mode !== undefined && !BLOCK_MODES.includes(mode as BlockMode)) throw new Error("mode is once or live");
+      const location = str(args.location);
+      if (location && !isBlockLocation(location)) throw new Error("location is canvas, panel or tab");
+      const block = addBlock(h.get(), { title: String(args.title ?? ""), instruction: str(args.instruction), after: str(args.after), ...(mode ? { mode: mode as BlockMode } : {}) });
+      if (location) block.location = location as BlockLocation;
       h.commit();
-      return { ok: true, id: step.id, title: step.title };
+      return { ok: true, id: block.id, title: block.title, mode: blockMode(block), location: blockLocation(h.get(), block) };
     },
   },
   {
-    name: "step_update",
+    name: "block_update",
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
     description:
-      "Change a step: title, instruction, the backend its api.llm() calls use, its entry script (a script component Run executes), a start URL opened in a new tab before the script runs, whether to close its tabs afterwards, and where an app step's app opens (appSize). Pass an empty string to clear backend, entry or startUrl.",
+      "Change a block: title, instruction, mode (once/live), the backend its api.llm() calls use, a start URL opened in a new tab before its code starts, whether to close its tabs afterwards, where it runs (location: canvas, panel, tab) and what it shows there (ui: card = generated from its I/O variables, custom = its own index.html). Pass an empty string to clear backend, startUrl or location.",
     inputSchema: obj({
-      step: STEP,
+      block: BLOCK,
       title: { type: "string" },
       instruction: { type: "string" },
+      mode: MODE,
       backend: { type: "string", description: "Backend id (see workflow_get / the backend picker); empty = inherit the workflow default" },
-      entry: { type: "string", description: "Name of a script component visible from the step" },
       startUrl: { type: "string", description: "http(s) URL" },
       closeTabsAfter: { type: "boolean" },
-      appSize: { type: "string", enum: ["panel", "full", "tab"], description: "App steps (a private index.html): where the app opens when the step runs. panel (default) for a few inputs; full (the whole workflow page) or tab (its own browser tab) for drawing, editors, long text" },
+      ui: { type: "string", enum: [...BLOCK_UIS], description: "card (inputs and outputs, the default without an index.html) or custom (its index.html, the default with one)" },
+      location: LOCATION,
     }),
     run: async (args, ctx) => {
       const h = host(ctx);
       const wf = h.get();
-      const step = stepOf(h, args.step);
-      if (str(args.title) !== undefined) step.title = str(args.title)!;
-      if (str(args.instruction) !== undefined) step.instruction = str(args.instruction)!;
+      const block = blockOf(h, args.block);
+      if (str(args.title) !== undefined) block.title = str(args.title)!;
+      if (str(args.instruction) !== undefined) block.instruction = str(args.instruction)!;
       if (str(args.backend) !== undefined) {
         const b = str(args.backend)!;
         if (b && !(await h.backends()).includes(b)) throw new Error(`Backend "${b}" is not set up; available: ${(await h.backends()).join(", ")}`);
-        if (b) step.backend = b;
-        else delete step.backend;
+        if (b) block.backend = b;
+        else delete block.backend;
       }
-      if (str(args.entry) !== undefined) {
-        const e = str(args.entry)!;
-        if (e && resolveComponent(wf, step.id, e)?.component.kind !== "script") throw new Error(`No script component "${e}" is visible from this step`);
-        if (e) step.entry = e;
-        else delete step.entry;
+      if (str(args.mode) !== undefined) {
+        const m = str(args.mode)!;
+        if (!BLOCK_MODES.includes(m as BlockMode)) throw new Error("mode is once or live");
+        if (m === "live") block.mode = "live";
+        else delete block.mode;
+      }
+      if (str(args.ui) !== undefined) {
+        const u = str(args.ui)!;
+        if (!BLOCK_UIS.includes(u as BlockUi)) throw new Error("ui is card or custom");
+        block.ui = u as BlockUi;
+      }
+      if (str(args.location) !== undefined) {
+        const l = str(args.location)!;
+        if (l && !isBlockLocation(l)) throw new Error("location is canvas, panel or tab");
+        if (l) block.location = l as BlockLocation;
+        else delete block.location;
       }
       if (str(args.startUrl) !== undefined) {
         const u = str(args.startUrl)!;
-        if (u) step.startUrl = httpUrl(u);
-        else delete step.startUrl;
+        if (u) block.startUrl = httpUrl(u);
+        else delete block.startUrl;
       }
-      if (typeof args.closeTabsAfter === "boolean") step.closeTabsAfter = args.closeTabsAfter;
-      if (args.appSize !== undefined) {
-        if (!isAppSize(args.appSize)) throw new Error("appSize must be panel, full or tab");
-        if (args.appSize === "panel") delete step.appSize;
-        else step.appSize = args.appSize;
-      }
+      if (typeof args.closeTabsAfter === "boolean") block.closeTabsAfter = args.closeTabsAfter;
       h.commit();
-      return { ok: true, id: step.id };
+      return { ok: true, id: block.id };
     },
   },
   {
-    name: "step_open_tab",
+    name: "block_open_tab",
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Open the step's start URL (or `url`) in a new browser tab and make it the step's current tab: browser tools called without tabId then act on it.",
-    inputSchema: obj({ step: STEP, url: { type: "string", description: "http(s) URL; default: the step's startUrl" } }),
+    description: "Open the block's start URL (or `url`) in a new browser tab and make it the block's current tab: browser tools called without tabId then act on it.",
+    inputSchema: obj({ block: BLOCK, url: { type: "string", description: "http(s) URL; default: the block's startUrl" } }),
     run: (args, ctx) => {
       const h = host(ctx);
-      const step = stepOf(h, args.step);
-      const url = str(args.url) || step.startUrl;
-      if (!url) throw new Error("Give a url, or set the step's startUrl first");
-      return h.openTab(step.id, httpUrl(url));
+      const block = blockOf(h, args.block);
+      const url = str(args.url) || block.startUrl;
+      if (!url) throw new Error("Give a url, or set the block's startUrl first");
+      return h.openTab(block.id, httpUrl(url));
     },
   },
   {
-    name: "step_delete",
+    name: "block_delete",
     group: "workflow",
     confirm: true,
     defaultEnabled: true,
-    description: "Delete a step and its private components.",
-    inputSchema: obj({ step: STEP }, ["step"]),
+    description: "Delete a block and its private components, files and variables.",
+    inputSchema: obj({ block: BLOCK }, ["block"]),
     run: (args, ctx) => {
       const h = host(ctx);
-      const step = stepOf(h, args.step);
-      removeStep(h.get(), step.id);
+      const block = blockOf(h, args.block);
+      removeBlock(h.get(), block.id);
       h.commit();
       return { ok: true };
     },
@@ -282,7 +354,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "List the components visible from a scope (a step sees its own, then the global ones), with kind, size and where each lives.",
+    description: "List the components visible from a scope (a block sees its own, then the global ones), with kind, size and where each lives.",
     inputSchema: obj({ scope: SCOPE }),
     run: (args, ctx) => {
       const h = host(ctx);
@@ -311,10 +383,10 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: `Create or replace a component. Kinds: ${COMPONENT_KINDS.join(", ")}. Datasets are JSON. Write to "global" for things every step shares (styles, config, helper libraries); otherwise it goes to the current step. An html component named index.html is the step's app: <link href="x.css"> and <script src="x.js"> pull in other components by name.`,
+    description: `Create or replace a component. Kinds: ${COMPONENT_KINDS.join(", ")}. Datasets are JSON. Write to "global" for things every block shares (styles, config, helper libraries for api.lib); otherwise it goes to the current block. What a block runs: its private index.html (html: a UI; <link href="x.css"> and <script src="x.js"> pull in other components by name), else its private main.js (script: headless code, the body of an async function).`,
     inputSchema: obj(
       {
-        name: { type: "string", description: "e.g. main, index.html, style.css, articles" },
+        name: { type: "string", description: "e.g. main.js, index.html, app.js, style.css, articles" },
         kind: { type: "string", enum: [...COMPONENT_KINDS] },
         content: { type: "string" },
         scope: SCOPE,
@@ -326,8 +398,6 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
       const wf = h.get();
       const scope = scopeOf(h, args.scope);
       const c = writeComponent(wf, scope, String(args.name ?? ""), String(args.kind ?? "") as ComponentKind, String(args.content ?? ""));
-      // A step's first script becomes its entry (not app code its html loads).
-      if (scope !== GLOBAL) syncEntry(requireStep(wf, scope), c);
       h.commit();
       return { ok: true, name: c.name, scope: scopeLabel(wf, scope) };
     },
@@ -374,29 +444,46 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     },
   },
   {
-    name: "step_run",
+    name: "block_run",
     group: "workflow",
     confirm: true,
     defaultEnabled: true,
-    description: "Run a step now (default: the step this chat is on): open its start URL, then execute its entry script. Returns the status, output, logs and, on failure, the error with the script name, line and source line where it happened, so you can fix the script and run it again.",
-    inputSchema: obj({ step: STEP }),
+    description:
+      "Run a block now (default: the block this chat is on). A once block opens its start URL, then runs its main.js or shows its index.html until it calls api.done; returns the status, output, logs and, on failure, the error with the component, line and source line, so you can fix it and run again. A live block is (re)started and keeps running: returns \"ok\" or the errors it reported while starting; block_stop stops it. It runs where it runs now, else at its location; `in` runs it at another location this time (a running block moves there).",
+    inputSchema: obj({ block: BLOCK, in: { type: "string", enum: [...BLOCK_LOCATIONS], description: "canvas, panel or tab: where to run it this time (default: where it runs now, else its location)" } }),
     run: async (args, ctx) => {
       const h = host(ctx);
-      const step = stepOf(h, args.step);
-      const r = await h.runStep(step.id);
+      const block = blockOf(h, args.block);
+      if (args.in !== undefined && !isBlockLocation(args.in)) throw new Error("in is canvas, panel or tab");
+      const r = await h.runBlock(block.id, args.in as BlockLocation | undefined);
+      if (blockMode(block) === "live") return { status: r.status, live: true, report: r.report ?? "ok", logs: r.logs.slice(-50) };
       return { status: r.status, input: r.input ?? null, output: r.output ?? null, error: r.error ?? null, logs: r.logs.slice(-50), ms: r.ms };
     },
   },
   {
-    name: "app_preview",
+    name: "block_stop",
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Render the app (index.html with its CSS and scripts) visible from a scope in the preview. Returns \"ok\" or the errors it reported while loading, each with the component, line and source line where it happened. To check what the app does (click, type, read the page), write a *.test.js and use run_tests.",
-    inputSchema: obj({ scope: SCOPE }),
+    description: "Stop a running block (a live block, or a once block waiting for the user).",
+    inputSchema: obj({ block: BLOCK }),
     run: (args, ctx) => {
       const h = host(ctx);
-      return h.previewApp(scopeOf(h, args.scope));
+      const block = blockOf(h, args.block);
+      h.stopBlock(block.id);
+      return { ok: true, id: block.id };
+    },
+  },
+  {
+    name: "block_preview",
+    group: "workflow",
+    confirm: false,
+    defaultEnabled: true,
+    description: "Show a block's UI (index.html with its CSS and scripts) in the App tab without running it (api.done, tools and tabs refuse in a preview). Returns \"ok\" or the errors it reported while loading, each with the component, line and source line. To check what it does (click, type, read the page), write a *.test.js and use run_tests.",
+    inputSchema: obj({ block: BLOCK }),
+    run: (args, ctx) => {
+      const h = host(ctx);
+      return h.previewBlock(blockOf(h, args.block).id);
     },
   },
   {
@@ -406,7 +493,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     confirm: false,
     defaultEnabled: true,
     description:
-      "Run workflow tests: the *.test.js script components of a scope (global: the global ones and every step's), or one file, or test code given inline. Tests drive apps (t.app, t.click, t.type, t.waitFor, t.text, t.outline), run step scripts (t.step) and modules (t.module, t.tool) with the api faked (writes thrown away, api.llm and tools answer only what the test mocks). Returns { passed, failed, total, results: [{ file, scope, name, status: pass|fail|error, ms, error, appErrors, logs }] }; each error says the component, line and source line where it happened, so fix that and run again.",
+      "Run workflow tests: the *.test.js script components of a scope (global: the global ones and every block's), or one file, or test code given inline. Tests run blocks off-screen (t.block, then t.click, t.type, t.waitFor, t.text, t.outline for a UI; t.setInput / t.output for its I/O; t.done for a once block's output) and modules (t.module, t.tool) with the api faked (writes thrown away, api.llm and tools answer only what the test mocks). Returns { passed, failed, total, results: [{ file, scope, name, status: pass|fail|error, ms, error, appErrors, logs }] }; each error says the component, line and source line where it happened, so fix that and run again.",
     inputSchema: obj({
       scope: SCOPE,
       file: { type: "string", description: "Run only this test file (component name)" },
@@ -425,31 +512,21 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     },
   },
   {
-    name: "app_open_tab",
-    group: "workflow",
-    confirm: false,
-    defaultEnabled: true,
-    description: "Open the app visible from a scope full-window in its own browser tab (it keeps using this workflow's data, variables, files and the LLM). Use it when the user wants to use the app outside the canvas.",
-    inputSchema: obj({ scope: SCOPE }),
-    run: async (args, ctx) => {
-      const h = host(ctx);
-      if (!h.openAppTab) throw new Error("Apps can't be opened in a tab here");
-      return h.openAppTab(scopeOf(h, args.scope));
-    },
-  },
-  {
     name: "var_define",
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
     description:
-      "Create a variable, or change its kind, initial value or description. Variables are small named JSON values the workflow uses and the user watches live (Data tab, canvas cards): key URLs, ids, counters, progress or status, a step's key input or result. Use them for anything worth monitoring. kind \"dynamic\" (default) goes back to `initial` each time its step runs (global ones: each time the whole workflow runs); \"persistent\" keeps its value across runs (e.g. last processed id). Scripts read and write them with api.vars.get/set.",
+      "Create a variable, or change its definition. Variables are small named JSON values the workflow uses and the user watches live: key URLs, ids, counters, status. A block's I/O are its variables: io \"input\" (the user types it in the block's Work card, or another block sets it) and io \"output\" (the block writes it; the card shows it live). type says how the card shows and edits it: text, longtext, number, boolean, select (with options), json, image (a file name or data:image URL). kind \"dynamic\" (default) goes back to `initial` each time its block runs (global ones: each time the whole workflow runs); \"persistent\" keeps its value (use it for inputs the user sets once). Blocks read them with api.in / api.vars.get and write them with api.out / api.vars.set; live blocks react with api.vars.watch.",
     inputSchema: obj(
       {
-        name: { type: "string", description: "e.g. loginUrl, pagesDone, status, lastOrderId" },
+        name: { type: "string", description: "e.g. timezone, text, suggestions, loginUrl, status" },
         kind: { type: "string", enum: [...VARIABLE_KINDS] },
+        io: { type: "string", enum: ["input", "output", ""], description: "input or output of its block (\"\" = neither)" },
+        type: { type: "string", enum: ["text", "longtext", "number", "boolean", "select", "json", "image"] },
+        options: { type: "array", items: { type: "string" }, description: "The choices of a select" },
         initial: { description: "Starting value (JSON); default null" },
-        description: { type: "string", description: "What it tracks, shown to the user" },
+        description: { type: "string", description: "What it is, shown to the user (the card's label hint)" },
         scope: SCOPE,
       },
       ["name"],
@@ -457,15 +534,10 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     run: (args, ctx) => {
       const h = host(ctx);
       const scope = scopeOf(h, args.scope);
-      const kind = str(args.kind);
-      if (kind !== undefined && !VARIABLE_KINDS.includes(kind as VariableKind)) throw new Error('kind is "persistent" or "dynamic"');
-      const v = defineVar(h.get(), scope, String(args.name ?? ""), {
-        ...(kind ? { kind: kind as VariableKind } : {}),
-        ...(args.initial !== undefined ? { initial: args.initial } : {}),
-        ...(typeof args.description === "string" ? { description: args.description } : {}),
-      });
+      const def = varDefinition({ ...args, ...(args.io === "" ? { io: null } : {}) });
+      const v = defineVar(h.get(), scope, String(args.name ?? ""), def);
       h.commit();
-      return { ok: true, name: v.name, kind: v.kind, value: v.value, scope: scopeLabel(h.get(), scope) };
+      return { ok: true, name: v.name, kind: v.kind, ...(v.io ? { io: v.io } : {}), ...(v.type ? { type: v.type } : {}), value: v.value, scope: scopeLabel(h.get(), scope) };
     },
   },
   {
@@ -491,7 +563,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     inputSchema: obj({ scope: SCOPE }),
     run: (args, ctx) => {
       const h = host(ctx);
-      return visibleVars(h.get(), scopeOf(h, args.scope)).map(({ variable: v, scope: s }) => ({ name: v.name, kind: v.kind, value: v.value, initial: v.initial, description: v.description, scope: s === GLOBAL ? "global" : "private" }));
+      return visibleVars(h.get(), scopeOf(h, args.scope)).map(({ variable: v, scope: s }) => ({ name: v.name, kind: v.kind, ...(v.io ? { io: v.io } : {}), ...(v.type ? { type: v.type } : {}), ...(v.options ? { options: v.options } : {}), value: v.value, initial: v.initial, description: v.description, scope: s === GLOBAL ? "global" : "private" }));
     },
   },
   {
@@ -516,7 +588,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "List the files (images, audio, PDFs and other binary data) visible from a scope: name, type, size and where each lives. Steps store them with api.files.save; the user uploads them in the Data tab. You see metadata only, never the bytes.",
+    description: "List the files (images, audio, PDFs and other binary data) visible from a scope: name, type, size and where each lives. Blocks store them with api.files.save; the user uploads them in the Data tab. You see metadata only, never the bytes.",
     inputSchema: obj({ scope: SCOPE }),
     run: (args, ctx) => {
       const h = host(ctx);
@@ -586,7 +658,7 @@ function moduleTools(): BuiltinTool[] {
       confirm: false,
       defaultEnabled: true,
       description:
-        "The module bank: JavaScript libraries (three.js, PDF.js, Chart.js…) stored in the extension, and which ones this workflow has active. An active module's global (THREE, pdfjsLib…) is preloaded in the workflow's apps, step scripts load it with `await api.module(name)`, and its tools are offered to you and to api.tool().",
+        "The module bank: JavaScript libraries (three.js, PDF.js, Chart.js…) stored in the extension, and which ones this workflow has active. An active module's global (THREE, pdfjsLib…) is preloaded in every block (also: `await api.module(name)`), and its tools are offered to you and to api.tool().",
       inputSchema: obj({}),
       run: async (_args, ctx) => {
         const active = activeModules(host(ctx).get());
@@ -599,7 +671,7 @@ function moduleTools(): BuiltinTool[] {
       group: "workflow",
       confirm: false,
       defaultEnabled: true,
-      description: "Use a module from the bank in this workflow: its global is preloaded in apps, step scripts get api.module(name), and its tools become available (from your next message).",
+      description: "Use a module from the bank in this workflow: its global is preloaded in every block, and its tools become available (from your next message).",
       inputSchema: obj({ name: { type: "string" } }, ["name"]),
       run: async (args, ctx) => {
         const h = host(ctx);

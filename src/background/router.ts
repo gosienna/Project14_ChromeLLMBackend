@@ -166,8 +166,8 @@ function watchIdle(conn: PageConn, wait = idleCloseMs) {
 
 const PLAYGROUND_URL = chrome.runtime.getURL("ui/playground.html");
 const PLAYGROUND_ORIGIN = new URL(PLAYGROUND_URL).origin;
-/** Extension pages that may open the `llm-playground` port: the playground, the workflow canvas and a workflow app's own tab. */
-const EXTENSION_UI_URLS = [PLAYGROUND_URL, chrome.runtime.getURL("ui/workflow.html"), chrome.runtime.getURL("ui/app.html")];
+/** Extension pages that may open the `llm-playground` port: the playground and the workflow canvas. */
+const EXTENSION_UI_URLS = [PLAYGROUND_URL, chrome.runtime.getURL("ui/workflow.html")];
 const PLAYGROUND_KINDS = new Set<PageRequestKind>(["availability", "info", "models", "create", "prompt", "destroy", "abort", "tool-result"]);
 
 chrome.runtime.onConnect.addListener((port) => {

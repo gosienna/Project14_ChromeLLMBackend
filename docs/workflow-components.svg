@@ -1,0 +1,232 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1170" width="1280" height="1170" xml:space="preserve" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .title { font-size: 22px; font-weight: 700; fill: #0f172a; }
+      .sub { font-size: 13px; fill: #475569; }
+      .h { font-size: 15px; font-weight: 700; fill: #0f172a; }
+      .hs { font-size: 12px; fill: #475569; }
+      .b { font-size: 13px; font-weight: 600; fill: #0f172a; }
+      .t { font-size: 11.5px; fill: #334155; }
+      .m { font-size: 11px; fill: #1e293b; font-family: ui-monospace, Menlo, monospace; white-space: pre; }
+      .c { font-size: 11px; fill: #64748b; font-family: ui-monospace, Menlo, monospace; white-space: pre; }
+      .k { font-size: 13px; font-weight: 700; font-family: ui-monospace, Menlo, monospace; }
+      .lbl { font-size: 11.5px; fill: #334155; font-style: italic; }
+      .flow { stroke: #475569; stroke-width: 1.6; fill: none; marker-end: url(#arr); }
+      .dash2 { stroke: #475569; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-start: url(#arr); marker-end: url(#arr); }
+      .inner { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; }
+      .code { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <rect width="1280" height="1170" fill="#f8fafc"/>
+  <text x="20" y="34" class="title">Workflow components: blocks</text>
+  <text x="20" y="54" class="sub">Everything a workflow does is written as named components. A block runs code (main.js) or a UI (index.html), once or live; its I/O variables are its interface.</text>
+
+  <!-- ============ A. Component kinds ============ -->
+  <text x="20" y="86" class="h">Component kinds</text>
+  <text x="162" y="86" class="hs">model.ts COMPONENT_KINDS · edited in the Components tab or by the chat's component_write tool</text>
+
+  <rect x="20" y="98" width="196" height="132" rx="8" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="32" y="120" class="k" fill="#0369a1">script</text>
+  <text x="32" y="140" class="t">JavaScript. Three roles:</text>
+  <text x="32" y="158" class="t">• a block's main.js (headless)</text>
+  <text x="32" y="174" class="t">• a helper: api.lib("utils.js")</text>
+  <text x="32" y="190" class="t">• a UI script, pulled in by</text>
+  <text x="32" y="206" class="t">  &lt;script src="app.js"&gt;</text>
+
+  <rect x="228" y="98" width="196" height="132" rx="8" fill="#ede9fe" stroke="#7c3aed"/>
+  <text x="240" y="120" class="k" fill="#6d28d9">html</text>
+  <text x="240" y="140" class="t">A UI page. A block's private</text>
+  <text x="240" y="156" class="t">index.html is the block's UI</text>
+  <text x="240" y="172" class="t">(it wins over main.js).</text>
+  <text x="240" y="194" class="t">A global html is never a</text>
+  <text x="240" y="210" class="t">block's UI by itself.</text>
+
+  <rect x="436" y="98" width="196" height="132" rx="8" fill="#fce7f3" stroke="#db2777"/>
+  <text x="448" y="120" class="k" fill="#be185d">css</text>
+  <text x="448" y="140" class="t">Styles, inlined where html</text>
+  <text x="448" y="156" class="t">links them by name:</text>
+  <text x="448" y="172" class="m">&lt;link rel="stylesheet"</text>
+  <text x="448" y="186" class="m">      href="style.css"&gt;</text>
+  <text x="448" y="208" class="t">Global css applies to every UI.</text>
+
+  <rect x="644" y="98" width="196" height="132" rx="8" fill="#dcfce7" stroke="#16a34a"/>
+  <text x="656" y="120" class="k" fill="#15803d">dataset</text>
+  <text x="656" y="140" class="t">JSON the workflow keeps:</text>
+  <text x="656" y="156" class="t">results, lists, state.</text>
+  <text x="656" y="174" class="m">api.data.get("notes")</text>
+  <text x="656" y="189" class="m">api.data.set("notes", v)</text>
+  <text x="656" y="210" class="t">set writes where it lives</text>
+
+  <rect x="852" y="98" width="196" height="132" rx="8" fill="#fef9c3" stroke="#ca8a04"/>
+  <text x="864" y="120" class="k" fill="#a16207">text</text>
+  <text x="864" y="140" class="t">Plain text: prompts,</text>
+  <text x="864" y="156" class="t">templates, notes.</text>
+  <text x="864" y="174" class="m">api.read("prompt.txt")</text>
+  <text x="864" y="196" class="t">read returns any component's</text>
+  <text x="864" y="212" class="t">content as a string</text>
+
+  <rect x="1060" y="98" width="200" height="132" rx="8" fill="#f1f5f9" stroke="#475569"/>
+  <text x="1072" y="120" class="k" fill="#334155">*.test.js</text>
+  <text x="1072" y="140" class="t">A script whose name ends in</text>
+  <text x="1072" y="156" class="t">.test.js: a test file, never</text>
+  <text x="1072" y="172" class="t">part of a block. Run by</text>
+  <text x="1072" y="188" class="t">run_tests / the Run tab with</text>
+  <text x="1072" y="204" class="m">test expect t.block</text>
+
+  <!-- Scope note -->
+  <rect x="20" y="242" width="1240" height="48" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="34" y="262" class="b">Scopes</text>
+  <text x="90" y="262" class="t">Each component lives in the global scope (shared by all blocks) or in one block (private). Lookups by name go block → global,</text>
+  <text x="90" y="279" class="t">so a private "style.css" shadows a global one. Binary files (api.files.*) and variables (api.vars.*) follow the same rule but are not components.</text>
+
+  <!-- ============ B1. Headless block ============ -->
+  <rect x="20" y="308" width="610" height="500" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="36" y="332" class="h">Block code</text>
+  <text x="126" y="332" class="hs">a block's private main.js · block-doc.ts, blocks.ts</text>
+  <text x="36" y="354" class="t">Runs headless in the block's own ui/app-sandbox.html frame, as an async function body. No extension</text>
+  <text x="36" y="370" class="t">APIs: each api.* call is a message the workflow page serves, asks about or refuses, for that frame only.</text>
+
+  <rect x="36" y="382" width="578" height="216" rx="6" class="code"/>
+  <text x="48" y="400" class="c">// once block "Summarize the page" · main.js</text>
+  <text x="48" y="417" class="m">const prev = api.input;              <tspan class="c">// predecessors' outputs</tspan></text>
+  <text x="48" y="434" class="m">const page = await api.tool("get_page_text", {});</text>
+  <text x="48" y="451" class="m">const prompt = await api.read("prompt.txt");</text>
+  <text x="48" y="468" class="m">const summary = await api.llm(prompt + page);</text>
+  <text x="48" y="485" class="m">const { clean } = await api.lib("utils.js");</text>
+  <text x="48" y="502" class="m">const notes = (await api.data.get("notes")) ?? [];</text>
+  <text x="48" y="519" class="m">await api.data.set("notes", [...notes, clean(summary)]);</text>
+  <text x="48" y="536" class="m">await api.out("summary", clean(summary)); <tspan class="c">// an output variable</tspan></text>
+  <text x="48" y="553" class="m">api.log("summarized", api.block.title);</text>
+  <text x="48" y="570" class="m">return { summary };                  <tspan class="c">// the block's output</tspan></text>
+  <text x="48" y="587" class="c">// a helper (utils.js) runs once per call and returns its exports</text>
+
+  <rect x="36" y="610" width="578" height="186" rx="6" class="inner"/>
+  <text x="48" y="630" class="b">api in every block (code and UI)</text>
+  <text x="48" y="650" class="m">input block running</text>
+  <text x="200" y="650" class="t">predecessors' outputs · { id, title, mode } · false in a preview</text>
+  <text x="48" y="668" class="m">llm(prompt)</text>
+  <text x="200" y="668" class="t">on the block's backend; images by file name; live: 30/min</text>
+  <text x="48" y="686" class="m">tool(name, args)</text>
+  <text x="200" y="686" class="t">extension and module tools, never workflow tools; prompts</text>
+  <text x="200" y="702" class="t">the user unless auto-run is on</text>
+  <text x="48" y="720" class="m">in out vars.* watch</text>
+  <text x="200" y="720" class="t">variables; watch calls back now and on every change</text>
+  <text x="48" y="738" class="m">read lib data.*</text>
+  <text x="200" y="738" class="t">components, helper scripts, datasets; files.* for binary files</text>
+  <text x="48" y="756" class="m">tabs.*  module(name)</text>
+  <text x="200" y="756" class="t">open, list, use, current, close · a module-bank library</text>
+  <text x="48" y="774" class="m">done fail onStop</text>
+  <text x="200" y="774" class="t">end a once block · clean up when the block is stopped</text>
+  <text x="48" y="790" class="m">ui.resize  log(...)</text>
+  <text x="200" y="790" class="t">its UI size on the canvas · Run tab log</text>
+
+  <!-- ============ B2. Block UI ============ -->
+  <rect x="650" y="308" width="610" height="500" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="666" y="332" class="h">Block UI</text>
+  <text x="742" y="332" class="hs">a block's private index.html plus its css and scripts · block-doc.ts</text>
+  <text x="666" y="354" class="t">composeBlock() inlines the referenced components into one document, shown in the block's frame</text>
+  <text x="666" y="370" class="t">(canvas, App tab or its own tab). It has a real DOM and reaches the workflow only through window.api.</text>
+
+  <!-- composition -->
+  <rect x="666" y="384" width="104" height="26" rx="5" fill="#fff" stroke="#7c3aed"/><text x="718" y="402" class="m" text-anchor="middle">index.html</text>
+  <rect x="666" y="416" width="104" height="26" rx="5" fill="#fff" stroke="#db2777"/><text x="718" y="434" class="m" text-anchor="middle">style.css</text>
+  <rect x="666" y="448" width="104" height="26" rx="5" fill="#fff" stroke="#0284c7"/><text x="718" y="466" class="m" text-anchor="middle">app.js</text>
+  <rect x="780" y="384" width="124" height="26" rx="5" fill="#fff" stroke="#db2777"/><text x="842" y="402" class="t" text-anchor="middle">global css</text>
+  <rect x="780" y="416" width="124" height="26" rx="5" fill="#fff" stroke="#ea580c"/><text x="842" y="434" class="t" text-anchor="middle">active modules</text>
+  <rect x="780" y="448" width="124" height="26" rx="5" fill="#fff" stroke="#475569"/><text x="842" y="466" class="t" text-anchor="middle">api shim</text>
+  <path d="M904,429 L944,429" class="flow"/>
+  <rect x="944" y="384" width="140" height="90" rx="6" fill="#fff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="1014" y="410" class="b" text-anchor="middle">one composed</text>
+  <text x="1014" y="427" class="b" text-anchor="middle">document</text>
+  <text x="1014" y="447" class="t" text-anchor="middle">errors mapped to</text>
+  <text x="1014" y="462" class="t" text-anchor="middle">component + line</text>
+  <path d="M1084,429 L1110,429" class="flow"/>
+  <rect x="1110" y="384" width="134" height="90" rx="6" fill="#e2e8f0" stroke="#475569"/>
+  <text x="1177" y="410" class="b" text-anchor="middle">its own frame</text>
+  <text x="1177" y="430" class="t" text-anchor="middle">app-sandbox, opaque</text>
+  <text x="1177" y="446" class="t" text-anchor="middle">origin, no</text>
+  <text x="1177" y="462" class="t" text-anchor="middle">extension APIs</text>
+
+  <rect x="666" y="486" width="578" height="172" rx="6" class="code"/>
+  <text x="678" y="504" class="c">&lt;!-- index.html --&gt;</text>
+  <text x="678" y="520" class="m">&lt;link rel="stylesheet" href="style.css"&gt;</text>
+  <text x="678" y="536" class="m">&lt;button id="go"&gt;Plan&lt;/button&gt; &lt;pre id="out"&gt;&lt;/pre&gt;</text>
+  <text x="678" y="552" class="m">&lt;script src="app.js"&gt;&lt;/script&gt;</text>
+  <text x="678" y="574" class="c">// app.js</text>
+  <text x="678" y="590" class="m">go.onclick = async () =&gt; {</text>
+  <text x="678" y="606" class="m">  const notes = await api.data.get("notes");</text>
+  <text x="678" y="622" class="m">  out.textContent = await api.llm("Plan: " + notes);</text>
+  <text x="678" y="638" class="m">  api.done({ plan: out.textContent }); <tspan class="c">// ends a once block</tspan></text>
+  <text x="678" y="654" class="m">};</text>
+
+  <rect x="666" y="670" width="578" height="126" rx="6" class="inner"/>
+  <text x="678" y="690" class="b">Where a block shows</text>
+  <text x="678" y="710" class="t">location: under its node on the canvas, the App tab, or a tab of its own; one place at a time.</text>
+  <text x="678" y="728" class="t">ui "card" (default without index.html): a generated card, a field per input variable (text, longtext,</text>
+  <text x="678" y="744" class="t">number, boolean, select, json, image) and outputs updating live. ui "custom": the block's own UI.</text>
+  <text x="678" y="762" class="t">View = a preview (api.running false). Frames never move in the DOM (FrameLayer), so a running UI</text>
+  <text x="678" y="778" class="t">keeps its state between canvas and panel; moving it to or from its tab restarts it.</text>
+
+  <!-- ============ C. What a block runs ============ -->
+  <text x="20" y="842" class="h">What a block runs</text>
+  <text x="172" y="842" class="hs">its own index.html, else its own main.js; its instruction is text for the user and the workflow chat, never run</text>
+
+  <rect x="20" y="856" width="298" height="196" rx="8" fill="#ffffff" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="34" y="878" class="b">Once, code</text>
+  <rect x="34" y="890" width="110" height="26" rx="5" fill="#e0f2fe" stroke="#0284c7"/><text x="89" y="908" class="m" text-anchor="middle">main.js</text>
+  <path d="M144,903 L180,903" class="flow"/>
+  <rect x="180" y="890" width="120" height="26" rx="5" fill="#f1f5f9" stroke="#64748b"/><text x="240" y="908" class="t" text-anchor="middle">return → output</text>
+  <text x="34" y="940" class="t">Runs unattended, start to end, in</text>
+  <text x="34" y="958" class="t">run order. Good for scraping, LLM</text>
+  <text x="34" y="974" class="t">calls, transforming data, filling</text>
+  <text x="34" y="990" class="t">in tabs. Timeout 10 minutes;</text>
+  <text x="34" y="1006" class="t">Stop ends it.</text>
+
+  <rect x="334" y="856" width="298" height="196" rx="8" fill="#ffffff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="348" y="878" class="b">Once, UI</text>
+  <rect x="348" y="890" width="130" height="26" rx="5" fill="#ede9fe" stroke="#7c3aed"/><text x="413" y="908" class="m" text-anchor="middle">index.html</text>
+  <path d="M478,903 L500,903" class="flow"/>
+  <rect x="500" y="890" width="118" height="26" rx="5" fill="#f1f5f9" stroke="#64748b"/><text x="559" y="908" class="t" text-anchor="middle">api.done → output</text>
+  <text x="348" y="940" class="t">Running the block shows its UI and</text>
+  <text x="348" y="958" class="t">waits for the user: forms, review,</text>
+  <text x="348" y="974" class="t">choices, a login. The UI ends it</text>
+  <text x="348" y="990" class="t">with api.done(output) or</text>
+  <text x="348" y="1006" class="t">api.fail(message); Stop ends it</text>
+  <text x="348" y="1022" class="t">too. Output is never logged.</text>
+
+  <rect x="648" y="856" width="298" height="196" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="662" y="878" class="b">Live (code or UI)</text>
+  <rect x="662" y="890" width="78" height="26" rx="5" fill="#dcfce7" stroke="#16a34a"/><text x="701" y="908" class="m" text-anchor="middle">input</text>
+  <path d="M740,903 L770,903" class="flow"/>
+  <rect x="770" y="890" width="66" height="26" rx="5" fill="#e0f2fe" stroke="#0284c7"/><text x="803" y="908" class="m" text-anchor="middle">watch</text>
+  <path d="M836,903 L860,903" class="flow"/>
+  <rect x="860" y="890" width="72" height="26" rx="5" fill="#f1f5f9" stroke="#64748b"/><text x="896" y="908" class="t" text-anchor="middle">output</text>
+  <text x="662" y="940" class="t">Keeps running until stopped: timers</text>
+  <text x="662" y="958" class="t">and listeners. Run workflow starts it</text>
+  <text x="662" y="974" class="t">first. e.g. a clock: api.out("time")</text>
+  <text x="662" y="990" class="t">every second in the chosen timezone;</text>
+  <text x="662" y="1006" class="t">a grammar check: watch "text",</text>
+  <text x="662" y="1022" class="t">debounce, api.llm, api.out.</text>
+
+  <rect x="962" y="856" width="298" height="196" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="976" y="878" class="b">Start URL</text>
+  <rect x="976" y="890" width="96" height="26" rx="5" fill="#dbeafe" stroke="#3b82f6"/><text x="1024" y="908" class="m" text-anchor="middle">startUrl</text>
+  <path d="M1072,903 L1100,903" class="flow"/>
+  <rect x="1100" y="890" width="144" height="26" rx="5" fill="#f1f5f9" stroke="#64748b"/><text x="1172" y="908" class="t" text-anchor="middle">tab becomes current</text>
+  <text x="976" y="940" class="t">Opens before the block's code,</text>
+  <text x="976" y="958" class="t">so browser tools act on that page.</text>
+  <text x="976" y="974" class="t">Alone, the output is { tabId, url }.</text>
+  <text x="976" y="996" class="t">closeTabsAfter closes the tabs</text>
+  <text x="976" y="1012" class="t">the block opened when it ends.</text>
+
+  <!-- Legend / footer -->
+  <rect x="20" y="1070" width="1240" height="80" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="34" y="1092" class="b">Between blocks</text>
+  <text x="34" y="1112" class="t">A once block's output (main.js's return value, or what its UI passes to api.done) becomes api.input of the blocks its edges lead to: one value, or a</text>
+  <text x="34" y="1128" class="t">list. Live blocks talk through variables: one writes (api.out / vars.set), another watches. Dynamic variables reset when their block starts</text>
+  <text x="34" y="1144" class="t">(private) or when the whole workflow starts (global); inputs are persistent. Imported workflows run no block until the user clicks Allow scripts.</text>
+</svg>

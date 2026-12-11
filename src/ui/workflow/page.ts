@@ -1,6 +1,10 @@
-// The workflow canvas tab (ui/workflow.html?id=…): one workflow on an infinite canvas, with the
-// side panel (chat, components, data, run, app, tools). Talks to the router over the same port as the
-// playground; tools and step scripts run from this page.
+// The workflow tab (ui/workflow.html?id=…[&run=<block>&in=<location>]): one workflow's infinite
+// canvas of blocks with the side panel (chat, components, data, run, app, tools). Each block runs in
+// one location: under its node on the canvas, in the side panel's App tab, or in a browser tab of
+// its own (block-view.ts). Frames of blocks running here live in one layer (FrameLayer) and are laid
+// over the canvas slot or the App tab, so they move between the two without reloading; a block in
+// its own tab runs there, and this page sees it through presence.ts. Talks to the router over the
+// same port as the playground; tools and blocks run from this page.
 
 import { h, send as uiSend } from "../dom";
 import { backendOptions, LlmClient } from "../llm-client";
@@ -9,16 +13,40 @@ import { ToolsPanel } from "../playground/tools-panel";
 import { registryEvents, seedBuiltins } from "../tools/registry";
 import type { RunOptions } from "../tools/run";
 import { describeWorkflow, type WorkflowHost } from "../tools/workflow";
-import { appTabUrl, hasApp } from "./app";
-import { Canvas } from "./canvas";
+import { FrameLayer } from "./blocks";
+import { Canvas, type NodeInfo } from "./canvas";
 import { WorkflowChat } from "./chat";
 import { deleteFile } from "./data-files";
-import { downloadStep, downloadWorkflow, readStepFile } from "./files";
-import { addEdge, addStep, allFiles, autoRuns, GLOBAL, insertImportedStep, removeEdge, removeStep, resolveBackend, scopeLabel, type Scope, type Workflow } from "./model";
+import { downloadBlock, downloadWorkflow, readBlockFile } from "./files";
+import { IoCard } from "./io-card";
+import {
+  addEdge,
+  addBlock,
+  allFiles,
+  autoRuns,
+  blockLocation,
+  blockMode,
+  blockUi,
+  clampUiSize,
+  DEFAULT_UI_SIZE,
+  GLOBAL,
+  insertImportedBlocks,
+  isBlockLocation,
+  removeEdge,
+  removeBlock,
+  resolveBackend,
+  scopeLabel,
+  type BlockLocation,
+  type Scope,
+  type UiSize,
+  type Workflow,
+} from "./model";
 import { SidePanel } from "./panel";
-import { Runtime, type StepState } from "./runtime";
-import { runAppStep, TabSurface, type AppSurface } from "./step-channel";
-import { deleteFileBlobs, getFileBlob, getWorkflow, onWorkflowChange, saveWorkflow, TAB_ID } from "./store";
+import { cardHost as makeCardHost, confirmModal, fallbackBackend as pickBackend } from "./page-common";
+import { claimBlock, Presence } from "./presence";
+import { Runtime, type BlockState, type RemoteBlocks } from "./runtime";
+import { deleteFileBlobs, getFileBlob, getWorkflow, onWorkflowChange, TAB_ID } from "./store";
+import { WorkflowSync } from "./sync";
 import { listModules, onModulesChange } from "../../shared/module-store";
 import { describeModules, type BankModule } from "../../shared/modules";
 import { activeModuleTools, activeModulesWithCode } from "./modules";
@@ -26,57 +54,30 @@ import { TestRunner, type TestOptions, type TestReport } from "./testing";
 import { activeModules } from "./model";
 
 const app = document.getElementById("app")!;
-const id = new URLSearchParams(location.search).get("id") ?? "";
+const params = new URLSearchParams(location.search);
+const id = params.get("id") ?? "";
 
 let wf: Workflow;
 let scope: Scope = GLOBAL;
 let backends: Array<[string, string]> = [];
 /** The module bank without code, for the system prompt; refreshed when it changes. */
 let bank: BankModule[] = [];
-const states = new Map<string, StepState>();
+const states = new Map<string, BlockState>();
 const liveLogs = new Map<string, string[]>();
+/** Where this page shows the blocks it runs (or previews): the canvas or the side panel. */
+const placements = new Map<string, BlockLocation>();
 const client = new LlmClient();
 
 // ---- Saving ---------------------------------------------------------------------
 
-let saveTimer: ReturnType<typeof setTimeout> | undefined;
-/** When the oldest unsaved edit happened (0: nothing pending). */
-let pendingSince = 0;
 const saveState = h("span", { class: "small muted", role: "status" });
-/** Saves wait for a 300 ms pause in edits, but never longer than this after the first one. */
-const SAVE_MAX_WAIT_MS = 1500;
-
-function scheduleSave() {
-  clearTimeout(saveTimer);
-  saveState.textContent = "Saving…";
-  const now = Date.now();
-  pendingSince ||= now;
-  // Without the cap, edits arriving faster than the pause (a busy step, the model's tool calls)
-  // would postpone the save indefinitely.
-  saveTimer = setTimeout(flushSave, Math.max(0, Math.min(300, pendingSince + SAVE_MAX_WAIT_MS - now)));
-}
-
-function flushSave() {
-  clearTimeout(saveTimer);
-  if (!pendingSince) return;
-  pendingSince = 0;
-  saveWorkflow(wf).then(
-    () => {
-      if (!pendingSince) saveState.textContent = "Saved";
-      saveState.classList.remove("warn-text");
-    },
-    (e: Error) => {
-      saveState.textContent = `Not saved: ${e.message}`;
-      saveState.classList.add("warn-text");
-    },
-  );
-}
+let sync: WorkflowSync;
 
 // Save what's pending when the tab is hidden or closed.
-addEventListener("pagehide", flushSave);
-document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && flushSave());
+addEventListener("pagehide", () => void sync?.flush());
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && void sync?.flush());
 
-/** File ids at the last commit: bytes of files that disappear (a step deleted, say) are deleted too. */
+/** File ids at the last commit: bytes of files that disappear (a block deleted, say) are deleted too. */
 let fileIds = new Set<string>();
 
 function dropOrphanBlobs() {
@@ -86,112 +87,291 @@ function dropOrphanBlobs() {
   if (gone.length) void deleteFileBlobs(wf.id, gone).catch(() => {});
 }
 
-/** After any edit: save, redraw the canvas, refresh the panel. */
+/** After any edit: save, tell running blocks what changed, redraw. */
 function commit() {
-  if (!wf.steps.some((s) => s.id === scope)) scope = GLOBAL;
+  if (!wf.blocks.some((s) => s.id === scope)) scope = GLOBAL;
   document.title = `${wf.name} · Workflow`;
   nameInput.value = wf.name;
   dropOrphanBlobs();
-  scheduleSave();
-  canvas.render(wf, scope, states);
+  sync.schedule();
+  runtime.runner.changed();
+  redraw();
+}
+
+/** Another page's changes came in (a block in its own tab wrote its outputs, say). */
+function adopted() {
+  if (!wf.blocks.some((s) => s.id === scope)) scope = GLOBAL;
+  nameInput.value = wf.name;
+  // Their files' bytes are theirs: only remember the ids.
+  fileIds = new Set(allFiles(wf).map(({ file }) => file.id));
+  runtime.runner.changed();
+  redraw();
+}
+
+/** Redraw the canvas and the panel (no save). */
+function redraw() {
+  if (!wf) return;
+  canvas.render(wf, scope, shownStates(), nodeInfo);
   panel.render();
   chat.show();
+  runButtons();
+  placeFrames();
 }
 
 function select(next: Scope) {
   if (next === scope) return;
   scope = next;
+  // A preview belongs to the block it was opened on.
+  runtime.runner.stopPreviews();
   canvas.setSelected(scope);
   panel.scopeChanged();
   chat.show();
+  placeFrames();
 }
 
 // ---- Backends -------------------------------------------------------------------
 
-function fallbackBackend(): string {
-  let saved: string | null = null;
-  try {
-    saved = localStorage.getItem("playground.backend");
-  } catch {
-    /* storage unavailable */
-  }
-  return backends.some(([b]) => b === saved) ? saved! : (backends[0]?.[0] ?? "local");
+const fallbackBackend = () => pickBackend(backends);
+const backendFor = (s: Scope) => resolveBackend(wf, s, fallbackBackend());
+
+// ---- Where blocks run ---------------------------------------------------------------
+
+const layer = new FrameLayer();
+
+/** States of blocks running here and in other pages (their tabs). */
+function shownStates(): Map<string, BlockState> {
+  const out = new Map(states);
+  for (const [blockId, o] of presence.registry.entries()) out.set(blockId, o.state);
+  return out;
 }
 
-const backendFor = (s: Scope) => resolveBackend(wf, s, fallbackBackend());
+/** Where a block runs now, if it runs: a location of this page, or another page. */
+function whereRuns(blockId: string): { at: BlockLocation; elsewhere: boolean } | null {
+  const owner = presence.owner(blockId);
+  if (owner) return { at: owner.location, elsewhere: true };
+  if (runtime.runner.get(blockId)) return { at: placements.get(blockId) ?? "panel", elsewhere: false };
+  return null;
+}
+
+const hasIo = (blockId: string) => !!wf.blocks.find((b) => b.id === blockId)?.vars?.some((v) => v.io);
+
+/** What a canvas node shows: where its block runs, and whether it has a UI area. */
+function nodeInfo(blockId: string): NodeInfo {
+  const where = whereRuns(blockId);
+  if (where?.elsewhere) return { at: where.at, elsewhere: true, uiArea: false };
+  const block = wf.blocks.find((b) => b.id === blockId);
+  if (!block) return { uiArea: false };
+  if (where) return { at: where.at, uiArea: where.at === "canvas" };
+  // Not running: a card block that lives on the canvas shows its inputs there.
+  return { uiArea: blockLocation(wf, block) === "canvas" && blockUi(block) === "card" && hasIo(blockId) };
+}
+
+/** I/O cards under canvas nodes, by block id (kept, so typing in one survives redraws). */
+const canvasCards = new Map<string, IoCard>();
+
+/**
+ * Lay the frames of blocks running here over where they show (under their node, or the App tab
+ * when that block is selected) and the canvas I/O cards over their nodes; the rest stay hidden (and
+ * running).
+ */
+function placeFrames() {
+  layer.clear();
+  if (!wf) return;
+  const full = panel.element.classList.contains("wf-app-full");
+  const onCanvas = (slot: HTMLElement | undefined) => (slot && !full ? { slot, scale: canvas.zoom, clip: canvas.element } : null);
+  for (const b of runtime.runner.list()) {
+    const block = wf.blocks.find((x) => x.id === b.id);
+    if (!block) continue;
+    const at = placements.get(b.id) ?? "panel";
+    const frameShown = b.kind === "html" && (blockUi(block) === "custom" || !b.running);
+    if (at === "canvas") layer.place(b.id, frameShown ? onCanvas(canvas.uiSlot(b.id)) : null);
+    else if (panel.appBlock === b.id) layer.place(b.id, panel.appSlot);
+  }
+  // Cards: blocks with a UI area on the canvas that show their card.
+  const want = new Set<string>();
+  for (const block of wf.blocks) {
+    const slot = canvas.uiSlot(block.id);
+    if (!slot) continue;
+    const f = runtime.runner.get(block.id);
+    if (f && f.kind === "html" && (blockUi(block) === "custom" || !f.running)) continue;
+    want.add(block.id);
+    let card = canvasCards.get(block.id);
+    if (!card) canvasCards.set(block.id, (card = new IoCard(cardHost, block.id)));
+    else card.update();
+    layer.attach(`card:${block.id}`, card.element).classList.add("wf-canvas-card");
+    layer.place(`card:${block.id}`, onCanvas(slot));
+  }
+  for (const [blockId] of canvasCards) {
+    if (want.has(blockId)) continue;
+    if (!wf.blocks.some((b) => b.id === blockId)) {
+      canvasCards.delete(blockId);
+      layer.detach(`card:${blockId}`);
+    } else layer.place(`card:${blockId}`, null);
+  }
+}
+
+// ---- Other pages --------------------------------------------------------------------
+
+let presence: Presence;
+
+/** The runtime's view of other pages: a block's own tab, or this workflow open twice. */
+const remote: RemoteBlocks = {
+  owner: (blockId) => presence.owner(blockId),
+  request: (page, blockId, input) => presence.request(page, blockId, input),
+  runInNewTab: (blockId, input, active) => presence.runInNewTab(blockId, input, active),
+  stopAndWait: (blockId) => presence.stopAndWait(blockId),
+  stopAll: () => presence.stopElsewhere(),
+};
+
+async function focusTab(blockId: string) {
+  if (!(await presence.focus(blockId))) flash("The block's tab isn't open any more.", true);
+}
+
+// ---- Tool prompts -----------------------------------------------------------------
+
+function confirmTool(name: string, args: Record<string, unknown>, who: string): Promise<boolean> {
+  // The panel shows the prompt; in full-size App view it is hidden, so the prompt goes over the page.
+  return panel.element.classList.contains("wf-app-full") ? confirmModal(name, args, who) : panel.confirmTool(name, args, who);
+}
 
 // ---- Runtime --------------------------------------------------------------------
 
-/** App steps: their app runs in the side panel (or the whole page)… */
-const panelSurface: AppSurface = {
-  start: (run, events) => panel.startAppRun(run, events),
-  resize: (size) => panel.resizeAppRun(size),
-  end: () => panel.endAppRun(),
-};
-/** …or in its own tab, which this page serves over a BroadcastChannel; it closes when the step ends. */
-const tabSurface = new TabSurface(() => wf.id, {
-  open: async (s, token) => {
-    await saveNow();
-    const tab = await chrome.tabs.create({ url: `${appTabUrl(wf.id, s)}&run=${token}` });
-    return tab.id;
-  },
-  close: (tabId) => {
-    void chrome.tabs.remove(tabId).catch(() => {});
-    void chrome.tabs.getCurrent().then((t) => (t?.id != null ? chrome.tabs.update(t.id, { active: true }) : undefined)).catch(() => {});
-  },
-});
+function resizeUi(blockId: string, size: Partial<UiSize>) {
+  const block = wf.blocks.find((b) => b.id === blockId);
+  if (!block) return;
+  const next = clampUiSize(size, block.uiSize ?? DEFAULT_UI_SIZE);
+  if (JSON.stringify(block.uiSize) === JSON.stringify(next)) return;
+  block.uiSize = next;
+  commit();
+}
 
-const runtime = new Runtime({
-  runApp: (run, signal) => runAppStep(run, signal, { panel: panelSurface, tab: tabSurface }),
-  get: () => wf,
-  commit,
-  client,
-  fallbackBackend,
-  confirmTool: (rec, args, stepId) => autoRuns(wf) ? Promise.resolve(true) : panel.confirmTool(rec.name, args, wf.steps.find((s) => s.id === stepId)?.title ?? "a step"),
-  onLog: (stepId, line) => {
-    const logs = liveLogs.get(stepId) ?? [];
-    logs.push(line);
-    liveLogs.set(stepId, logs.slice(-500));
-    if (panel.currentTab === "run") panel.render();
+const runtime = new Runtime(
+  {
+    get: () => wf,
+    commit,
+    client,
+    fallbackBackend,
+    modules: () => activeModulesWithCode(wf).catch(() => []),
+    confirmTool: (rec, args, blockId) => (autoRuns(wf) ? Promise.resolve(true) : confirmTool(rec.name, args, wf.blocks.find((s) => s.id === blockId)?.title ?? "a block")),
+    onLog: (blockId, line) => {
+      const logs = liveLogs.get(blockId) ?? [];
+      logs.push(line);
+      liveLogs.set(blockId, logs.slice(-500));
+      if (panel.currentTab === "run") panel.render();
+    },
+    onState: (blockId, state) => {
+      if (state === "idle") states.delete(blockId);
+      else states.set(blockId, state);
+      if (state === "running" || state === "live") liveLogs.set(blockId, []);
+      presence.announce({ block: blockId, state, location: placements.get(blockId) ?? "panel" });
+      if (state === "idle" && !runtime.runner.get(blockId)) placements.delete(blockId);
+      // A UI in the side panel waiting for the user: show it.
+      if (state === "waiting" && (placements.get(blockId) ?? "panel") === "panel") revealApp(blockId);
+      redraw();
+    },
+    framesChanged: () => redraw(),
+    resizeUi,
+    claim: (blockId, waitMs) => claimBlock(wf.id, blockId, waitMs),
+    remote,
+    place: (blockId, where) => {
+      placements.set(blockId, where);
+      // The App tab shows itself only when a UI waits for the user (onState "waiting").
+      redraw();
+    },
+    placement: (blockId) => placements.get(blockId),
   },
-  onState: (stepId, state) => {
-    states.set(stepId, state);
-    if (state === "running") liveLogs.set(stepId, []);
-    canvas.render(wf, scope, states);
-    panel.render();
-  },
-});
+  layer.element,
+);
 
-async function runStep(stepId: string) {
+function flash(text: string, error = false) {
+  panel.flash(text, error);
+}
+
+/** Run a block where it belongs (or at `where`, moving it there). */
+async function runBlock(blockId: string, where?: BlockLocation) {
   try {
-    const r = await runtime.runStep(stepId);
-    liveLogs.delete(stepId);
-    panel.flash(r.status === "ok" ? "Step finished." : `Step ${r.status}: ${r.error ?? ""}`, r.status === "error");
+    const block = wf.blocks.find((b) => b.id === blockId);
+    if (!block) return;
+    const live = blockMode(block) === "live";
+    const moving = !!where && !!whereRuns(blockId);
+    const r = await runtime.run(blockId, undefined, where ? { in: where } : {});
+    if (!live) liveLogs.delete(blockId);
+    const rec = r.record;
+    if (moving && rec.status === "ok" && rec.ms === 0) flash(`Moved to the ${where === "canvas" ? "canvas" : "side panel"}.`);
+    else if (live) flash(rec.status === "ok" ? "Block started: it runs until you stop it." : `The block didn't start: ${rec.error ?? ""}`, rec.status !== "ok");
+    else flash(rec.status === "ok" ? "Block finished." : `Block ${rec.status}: ${rec.error ?? ""}`, rec.status === "error");
   } catch (e) {
-    panel.flash((e as Error).message, true);
+    flash((e as Error).message, true);
   }
-  panel.render();
+  redraw();
 }
 
 async function runAll() {
   try {
     panel.setTab("run");
-    await runtime.runAll((step) => liveLogs.delete(step.id));
-    panel.flash("Workflow run finished.");
+    await runtime.runAll((block) => blockMode(block) === "once" && liveLogs.delete(block.id));
+    const live = runtime.live.length + presence.registry.entries().filter(([, o]) => o.state === "live").length;
+    flash(live ? `Workflow run finished; ${live} live block${live > 1 ? "s keep" : " keeps"} running.` : "Workflow run finished.");
   } catch (e) {
-    panel.flash((e as Error).message, true);
+    flash((e as Error).message, true);
   }
-  panel.render();
+  redraw();
 }
 
-async function openStepTab(stepId: string, url?: string) {
-  const step = wf.steps.find((s) => s.id === stepId);
-  const target = url ?? step?.startUrl;
-  if (!target) throw new Error("This step has no start URL");
+function stopAll() {
+  runtime.stop();
+  redraw();
+}
+
+/** Select a block and show its App tab. */
+function revealApp(blockId: string) {
+  if (scope !== blockId) {
+    scope = blockId;
+    canvas.setSelected(scope);
+    panel.scopeChanged();
+    chat.show();
+  }
+  panel.showApp();
+}
+
+/** Show a block's UI without running it (under its node, or in the App tab). Resolves "ok" or what went wrong. */
+async function previewBlock(blockId: string): Promise<string> {
+  const block = wf.blocks.find((b) => b.id === blockId);
+  if (!block) throw new Error("That block no longer exists");
+  if (presence.owner(blockId)) return "The block is running in its own tab: it shows there (stop it to preview it here)";
+  const running = runtime.runner.get(blockId);
+  if (running?.running) {
+    if ((placements.get(blockId) ?? "panel") === "panel") revealApp(blockId);
+    placeFrames();
+    return `The block is running: its UI is ${placements.get(blockId) === "canvas" ? "under its node on the canvas" : "in the App tab"}${running.errors.length ? `\n${running.errors.join("\n")}` : ""}`;
+  }
+  const where = blockLocation(wf, block) === "canvas" ? "canvas" : "panel";
+  placements.set(blockId, where);
+  if (where === "panel") revealApp(blockId);
+  try {
+    const b = await runtime.runner.start(block, { running: false, input: runtime.inputFor(block) });
+    redraw();
+    const report = await runtime.runner.report(b);
+    redraw();
+    return report;
+  } catch (e) {
+    panel.appMessage((e as Error).message);
+    return (e as Error).message;
+  }
+}
+
+async function openBlockTab(blockId: string, url?: string) {
+  const block = wf.blocks.find((s) => s.id === blockId);
+  const target = url ?? block?.startUrl;
+  if (!target) throw new Error("This block has no start URL");
   const r = await runtime.openTab(target, { active: true });
-  panel.flash(`Opened tab ${r.tabId}; browser tools in this workflow now act on it.`);
+  flash(`Opened tab ${r.tabId}; browser tools in this workflow now act on it.`);
   return r;
 }
+
+// ---- I/O cards ------------------------------------------------------------------
+
+const cardHost = makeCardHost(() => wf, () => commit());
 
 // ---- Tools ----------------------------------------------------------------------
 
@@ -199,14 +379,17 @@ const workflowHost: WorkflowHost = {
   get: () => wf,
   scope: () => scope,
   commit,
-  runStep: async (stepId) => {
-    const r = await runtime.runStep(stepId);
-    liveLogs.delete(stepId);
-    return r;
+  runBlock: async (blockId, where) => {
+    const r = await runtime.run(blockId, undefined, where ? { in: where } : {});
+    const block = wf.blocks.find((b) => b.id === blockId);
+    if (block && blockMode(block) === "once") liveLogs.delete(blockId);
+    redraw();
+    return { ...r.record, ...(r.report !== undefined ? { report: r.report } : {}) };
   },
-  openTab: (stepId, url) => openStepTab(stepId, url),
-  previewApp: (s) => panel.preview(s),
-  openAppTab: (s) => openAppTab(s),
+  where: (blockId) => whereRuns(blockId),
+  stopBlock: (blockId) => runtime.stopBlock(blockId),
+  openTab: (blockId, url) => openBlockTab(blockId, url),
+  previewBlock: (blockId) => previewBlock(blockId),
   runTests: (opts) => runTests(opts),
   backends: async () => backends.map(([b]) => b),
   fileBlob: (fileId) => getFileBlob(wf.id, fileId),
@@ -227,7 +410,7 @@ async function runTests(opts: TestOptions): Promise<TestReport> {
     get: () => wf,
     runtime,
     modules: () => activeModulesWithCode(wf).catch(() => []),
-    // Real calls from tests ask like a step's tools do; auto-run lets them go ahead.
+    // Real calls from tests ask like a block's tools do; auto-run lets them go ahead.
     confirmReal: (kinds) => (autoRuns(wf) ? Promise.resolve(true) : panel.confirmTool(`real ${kinds.join(", ")} calls`, { kinds }, { subject: "A test wants to make" })),
   });
   try {
@@ -241,24 +424,6 @@ async function runTests(opts: TestOptions): Promise<TestReport> {
     testing = false;
     panel.render();
   }
-}
-
-/** Save pending edits now: an app tab reads the stored workflow. */
-async function saveNow() {
-  if (!pendingSince) return;
-  pendingSince = 0;
-  clearTimeout(saveTimer);
-  await saveWorkflow(wf);
-  saveState.textContent = "Saved";
-}
-
-/** Save pending edits (the tab reads the stored workflow), then open `s`'s app in its own tab. */
-async function openAppTab(s: Scope): Promise<{ tabId: number; url: string }> {
-  if (!hasApp(wf, s)) throw new Error(`No app in ${scopeLabel(wf, s)}: add an html component named index.html`);
-  await saveNow();
-  const url = appTabUrl(wf.id, s);
-  const tab = await chrome.tabs.create({ url });
-  return { tabId: tab.id ?? -1, url };
 }
 
 /** Active modules or the bank changed: chats get the new tools and prompt on their next message. */
@@ -276,53 +441,54 @@ function setAutoRun(on: boolean) {
 
 function toolOptions(confirm: RunOptions["confirm"]): RunOptions {
   return {
-    // Auto-run lets the chat run steps, scripts and browser tools without asking; the workflow tools
-    // that delete things or bring in code (step_delete, module_add, …) still ask.
-    confirm: (rec, args) => (autoRuns(wf) && (rec.group !== "workflow" || rec.name === "step_run") ? Promise.resolve(true) : confirm(rec, args)),
+    // Auto-run: every tool the chat calls goes ahead without asking, workflow tools that delete
+    // things or bring in code (block_delete, component_delete, module_add, …) included.
+    confirm: (rec, args) => (autoRuns(wf) ? Promise.resolve(true) : confirm(rec, args)),
     webSearch: (args) => uiSend({ type: "tool:web_search", args }),
     defaultTabId: () => runtime.ctx.current,
     workflow: workflowHost,
   };
 }
 
-const SCRIPT_API = `Step scripts are the body of an async function; \`return\` the step's output. They run in a sandbox and reach the browser only through \`api\`:
-- api.input: the previous step's output (a list when several steps feed this one); api.step: { id, title }
-- await api.llm("prompt") or api.llm({ system, messages, prompt, images, temperature }) → reply text, on the step's backend. images: up to 8 PNG/JPEG/WebP/GIF, each a file name (api.files / Data tab), a data: URL, a Blob or bytes; e.g. api.llm({ prompt: "Describe this", images: ["shot.png"] }). Text-only backends refuse images.
-- await api.tool(name, args) → a registry tool's result (browser tools such as navigate, read_page, get_links, click, type_text, browser_snapshot, browser_click, execute_script; web_search). Browser tools act on the current tab unless args.tabId is given.
+const BLOCK_API = `A workflow is made of blocks. A block is code with an optional UI, run in its own sandboxed frame:
+- What it runs: its private index.html (a UI: <link rel="stylesheet" href="style.css"> and <script src="app.js"></script> name other components) or, without one, its private main.js (headless code: the body of an async function). Both get the same global \`api\`.
+- Mode "once" (default): it runs in run order and ends with an output: api.done(output) (a UI ends this way when the user is finished), or main.js's return value; api.fail(message) or a throw ends it with an error. Its output is the next blocks' api.input.
+- Mode "live": it keeps running until it is stopped (its Stop, or Stop all): listeners, clocks, monitors. Run workflow starts every live block, then runs the once blocks in order. A live block's return value is ignored.
+- Its interface is its variables. io "input": the user sets it (the block's card shows a field for it, typed by type: text, longtext, number, boolean, select with options, json, image) or another block sets it; io "output": the block writes it, the card shows it live. Define them with var_define (name, io, type, options, initial, description) on the block's scope; inputs are persistent by default. Where it runs, a block shows a card of its I/O, or its own UI when it has an index.html (block_update ui: "card" | "custom").
+- Where it runs (block_update location; the workflow's default: workflow_update blockLocation, default "panel"): "canvas" (its UI under its node on the canvas, zoomed with it: for dashboards of small blocks side by side), "panel" (the side panel's App tab: one block at a time, full height), "tab" (a browser tab of its own: a block the user keeps open while using other tabs; it keeps running when the workflow tab closes). A running block is in one location only: block_run with in moves it (between canvas and panel it keeps running; to or from its tab it restarts).
+Example live block "World clock": var_define timezone (io input, type select, options ["Asia/Tokyo","Europe/Paris","America/New_York"], initial "Asia/Tokyo"), var_define time (io output, type text); main.js: let tz = await api.in("timezone"); api.vars.watch("timezone", (v) => (tz = v)); const tick = () => api.out("time", new Date().toLocaleTimeString("en-US", { timeZone: tz || "UTC" })); tick(); setInterval(tick, 1000);
+Example live block "Grammar check": var_define text (io input, type longtext), var_define suggestions (io output, type longtext); main.js: let timer; api.vars.watch("text", (t) => { clearTimeout(timer); timer = setTimeout(async () => { if (!t) return api.out("suggestions", ""); api.out("suggestions", await api.llm({ system: "Fix the grammar. Reply with the corrected text, then the changes as a short list.", prompt: t })); }, 800); });
+To feed one block's output into another live block, use a global variable: the first writes it (api.vars.set), the second watches it (api.vars.watch).
+The api:
+- api.input: the previous blocks' output (a list when several feed this one); api.block: { id, title, mode }; api.running: false in a preview (block_preview shows a UI without running it: done, tools and tabs refuse)
+- await api.llm("prompt") or api.llm({ system, messages, prompt, images, temperature }) → reply text, on the block's backend. images: up to 8 PNG/JPEG/WebP/GIF, each a file name (api.files / Data tab), a data: URL, a Blob or bytes. Text-only backends refuse images. In a live block the calls run one at a time and at most 30 a minute: debounce listeners.
+- Variables (small JSON values the user watches): await api.in(name) / api.vars.get(name) → value or null; await api.out(name, value) / api.vars.set(name, value) (an unknown name becomes a new dynamic private variable; a typed variable refuses a value of another type); api.vars.watch(name, (value) => …) calls back now and on every change (from the user, a card, another block, the chat) and returns an unsubscribe function; api.vars.define(name, { kind, io, type, options, initial, description, global }); api.vars.list(); api.vars.delete(name). Dynamic variables reset to their initial value when their block runs (global ones: when the whole workflow runs); persistent ones keep their value.
+- Datasets (JSON collections): await api.data.get(name) / api.data.set(name, value); api.data.watch(name, cb)
+- Files (images, audio, PDFs, any binary): await api.files.save(name, data, mime?) where data is a Blob, bytes, a data: URL or base64; api.files.get(name) → Blob; api.files.dataUrl(name) → "data:…" (e.g. img.src = await api.files.dataUrl("shot.png")); api.files.list(); api.files.delete(name). Name them with an extension. Blocks can't download files: the user downloads them from the Data tab.
+- await api.tool(name, args) → a registry tool's result (browser tools such as navigate, read_page, get_links, click, type_text, browser_snapshot, browser_click, execute_script; web_search; tools of active modules). Browser tools act on the current tab unless args.tabId is given.
 - await api.tabs.open(url, { active }) → { tabId, url } (becomes the current tab); api.tabs.use(tabId); api.tabs.current(); api.tabs.list(); api.tabs.close(tabId)
-- await api.data.get(name) / api.data.set(name, value): JSON datasets (private first, then global)
-- Variables (small named JSON values the user watches live in the Data tab and on the canvas: key URLs, ids, counters, progress/status, key inputs/outputs): await api.vars.get(name) → value or null; await api.vars.set(name, value) (an unknown name becomes a new dynamic private variable); api.vars.define(name, { kind: "dynamic" | "persistent", initial, description, global }); api.vars.list(); api.vars.delete(name). Dynamic variables reset to their initial value when their step runs (global ones: when the whole workflow runs); persistent ones keep their value across runs. Prefer variables for monitoring and run state, datasets for collected data.
-- Files (images, audio, PDFs, any binary): await api.files.save(name, data, mime?) where data is a Blob, bytes, a data: URL or base64; api.files.get(name) → Blob; api.files.dataUrl(name) → "data:…" string; api.files.list(); api.files.delete(name). The user sees them in the Data tab. Name them with an extension (shot.png, report.pdf).
-- await api.read(name) → a component's text; await api.lib(name) → what a library script returns (e.g. \`return { parse }\`)
-- Modules (libraries from the extension's module bank, e.g. three.js, PDF.js, Chart.js): const pdfjsLib = await api.module("pdfjs") → the active module's global. Tools of active modules work with api.tool(name, args).
-- api.log(...values)
-A step may also have a start URL: it opens in a new tab (the current tab) before the script runs; the user can log in there first.
-Apps: an html component named index.html, with <link rel="stylesheet" href="style.css"> and <script src="app.js"></script> naming other components; app code calls window.workflowApi.llm / data.get / data.set / vars.get / vars.set / vars.list / read / log / files.list / files.get / files.dataUrl / files.save (e.g. img.src = await workflowApi.files.dataUrl("shot.png")). Active modules are preloaded in apps as globals (THREE, pdfjsLib, PDFLib, Chart…) before the app's own scripts: use them directly, never <script src="https://…"> (blocked) or import. Apps can't download files: save output with workflowApi.files.save and the user downloads it from the Data tab.
-App steps (how a step talks with the user): a step with its own private index.html is an app step. Running it opens the start URL and runs the entry script (both optional), then shows the app and waits; the app does the step's work with the user and ends the step. There is no built-in input form: when a step needs the user (values to type, a choice, a password, a review, a drawing, a conversation with the LLM), write the step's app.
-- workflowApi.step.current() → { id, title, input } while the app runs as its step (input: the entry script's return value, else the step's input), null in a preview
-- workflowApi.step.done(output) ends the step with that output (the next steps get it); workflowApi.step.fail(message) ends it with an error
-- workflowApi.step.resize("panel" | "full" | "tab"): the side panel (default; a few values or keywords), the whole workflow page, or its own browser tab (drawing, editors, long text). Set where it opens with step_update appSize. Moving to or from a tab restarts the app with the same input.
-- While it runs as its step, the app also gets workflowApi.tool(name, args), workflowApi.tabs.open/list/close/use/current, workflowApi.vars.define/delete and workflowApi.files.delete, like a step script.
-- Talk with the LLM from the app: keep the messages in the page and call workflowApi.llm({ system, messages }) each turn.
-- Passwords and secrets: an <input type="password">; use the value in the app (e.g. workflowApi.tool("type_text", …)) rather than passing it to done(), since the step's output is saved as its last result. Never store it in variables or datasets.
-Example app.js: document.querySelector("form").onsubmit = (e) => { e.preventDefault(); workflowApi.step.done({ keyword: kw.value }); };
-Tests (check your work: write them next to the code, then call run_tests after each change and fix what fails): script components whose name ends in .test.js (app.test.js, step.test.js), in the step's scope or global. They never run as the step's entry or as app code. A test file calls test(name, async (t) => { … }) (describe(name, fn) groups) and checks with expect(value).toBe / toEqual / toContain / toMatch / toBeTruthy / toBeFalsy / toBeNull / toHaveLength / toHaveProperty / toBeGreaterThan / toBeLessThan, each with .not; await expect(fn or promise).toThrow(text or /re/).
-- Apps: await t.app() renders this scope's app off-screen (t.app("global"), t.app({ scope, input }): an app step's app runs as its step with that input). Then await t.click(sel), t.type(sel, text), t.select(sel, value), t.check(sel, on), t.press(key, sel?), t.waitFor(sel or { text }, { timeout, gone }), t.text(sel?), t.value(sel), t.attr(sel, name), t.count(sel), t.exists(sel), t.visible(sel), t.outline(sel?) (a text tree of the page: use it to see what rendered), t.html(sel?), t.evaluate("js expression in the app"). await t.done() → an app step's output once the app calls workflowApi.step.done (throws on step.fail).
-- Step scripts: await t.step({ input }) runs this step's entry script and returns its output; t.step("Step 2", { input, script: "other.js" }).
+- await api.read(name) → a component's text; await api.lib(name) → what a library script component returns (e.g. \`return { parse }\`)
+- Modules (libraries from the module bank: three.js, PDF.js, Chart.js…): active modules are preloaded as globals (THREE, pdfjsLib, Chart…) before the block's own scripts; also await api.module(name). Never <script src="https://…"> (blocked) or import.
+- api.onStop(() => …) runs when the block is stopped; api.ui.resize({ width, height }) sets the size of its UI under its node on the canvas (px); api.log(...values)
+- A block may have a start URL: it opens in a new tab (the current tab) before its code starts; the user can log in there first.
+- UIs that need the user (values to type, a choice, a password, a review, a drawing, a conversation with the LLM): write the block's index.html; a once block's UI ends the block with api.done(output). Talk with the LLM from a UI by keeping the messages in the page and calling api.llm({ system, messages }) each turn. Passwords: an <input type="password">, used in the page (api.tool("type_text", …)), never passed to api.done or stored in variables.
+Tests (check your work: write them next to the code, then call run_tests after each change and fix what fails): script components whose name ends in .test.js (block.test.js), in the block's scope or global. They never run as a block's code. A test file calls test(name, async (t) => { … }) (describe(name, fn) groups) and checks with expect(value).toBe / toEqual / toContain / toMatch / toBeTruthy / toBeFalsy / toBeNull / toHaveLength / toHaveProperty / toBeGreaterThan / toBeLessThan, each with .not; await expect(fn or promise).toThrow(text or /re/).
+- await t.block() runs this scope's block off-screen as it runs for real (t.block("Clock"), t.block({ input })). A UI: await t.click(sel), t.type(sel, text), t.select(sel, value), t.check(sel, on), t.press(key, sel?), t.waitFor(sel or { text }, { timeout, gone }), t.text(sel?), t.value(sel), t.attr(sel, name), t.count(sel), t.exists(sel), t.visible(sel), t.outline(sel?) (a text tree of the page), t.html(sel?), t.evaluate("js expression in the block"). I/O: await t.setInput(name, value) sets an input (its watchers fire, as its card does); await t.output(name) reads a variable; await t.wait(ms) lets timers run. await t.done() → a once block's output once it ends (throws on api.fail).
 - Modules: await t.module("pdfjs") → the active module's global; await t.tool(name, args) → a tool's result.
-- Faked by default: api/workflowApi reads see the real data, but writes (data.set, vars.set, files.save…) go to a copy thrown away after the test: check them with await t.writes.data(name) / t.writes.vars(name) / t.writes.files(name). api.llm answers only what you mock: t.mock.llm(["first reply", "second"]) or t.mock.llm({ "text in the prompt": "reply" }); tools: t.mock.tool(name, result) (module tools run for real); tabs can't open. await t.calls("llm") lists the calls made. await t.real("llm" | "tool" | "tabs" | "writes") makes them real (the user is asked first); avoid it unless the user wants a live check.
-- An uncaught app error fails the test (t.allowErrors() if expected). Each test has 30 s (t.timeout(ms)).
-- run_tests returns each test's status and, on failure, the error with the file, line and source line where it happened (in the test, an app script or the step script), plus app errors and logs. Read the location, fix that component, run again.
-Example step.test.js: test("summarizes", async (t) => { t.mock.llm(["A short summary"]); const out = await t.step({ input: "long text" }); expect(out).toEqual({ summary: "A short summary" }); });
-Example app.test.js: test("adds an item", async (t) => { await t.app(); await t.type("#item", "milk"); await t.click("#add"); expect(await t.text("#list")).toContain("milk"); expect(await t.writes.data("items")).toEqual(["milk"]); });`;
+- Faked by default: api reads see the real data, but writes (data.set, vars.set, files.save…) go to a copy thrown away after the test: check them with await t.writes.data(name) / t.writes.vars(name) / t.writes.files(name), or t.output(name). api.llm answers only what you mock: t.mock.llm(["first reply", "second"]) or t.mock.llm({ "text in the prompt": "reply" }); tools: t.mock.tool(name, result) (module tools run for real); tabs can't open. await t.calls("llm") lists the calls made. await t.real("llm" | "tool" | "tabs" | "writes") makes them real (the user is asked first); avoid it unless the user wants a live check.
+- An uncaught error in the block fails the test (t.allowErrors() if expected). Each test has 30 s (t.timeout(ms)).
+- run_tests returns each test's status and, on failure, the error with the file, line and source line where it happened, plus the block's errors and logs. Read the location, fix that component, run again.
+Example main.test.js (once): test("summarizes", async (t) => { t.mock.llm(["A short summary"]); await t.block({ input: "long text" }); expect(await t.done()).toEqual({ summary: "A short summary" }); });
+Example clock.test.js (live): test("shows Tokyo time", async (t) => { await t.block(); await t.setInput("timezone", "Asia/Tokyo"); await t.wait(1100); expect(await t.output("time")).toMatch(/\\d+:\\d\\d/); });
+Example ui.test.js: test("adds an item", async (t) => { await t.block(); await t.type("#item", "milk"); await t.click("#add"); expect(await t.text("#list")).toContain("milk"); expect(await t.writes.data("items")).toEqual(["milk"]); });`;
 
 function systemPrompt(s: Scope): string {
-  const summary = JSON.stringify(describeWorkflow(wf, s));
-  return `You help the user build a workflow in a browser extension. A workflow is a canvas of steps that run in order; each step has private components, and global components are shared by every step. Components are scripts, html, css, datasets (JSON) and text.
-Use the workflow tools (workflow_get, step_create, step_update, step_open_tab, component_write, component_read, component_list, dataset_append, step_run, app_preview, run_tests) to make changes instead of only describing them. Keep scripts small and focused; put shared helpers, styles and configuration in the global scope.
-This chat is on ${s === GLOBAL ? "the whole workflow (global scope)" : scopeLabel(wf, s)}: components you write without a scope go there.
+  const summary = JSON.stringify(describeWorkflow(wf, s, whereRuns));
+  return `You help the user build a workflow in a browser extension. A workflow is a canvas of blocks; each block has private components and variables, and global components and variables are shared by every block. Components are scripts, html, css, datasets (JSON) and text.
+Use the workflow tools (workflow_get, workflow_update, block_create, block_update, block_open_tab, component_write, component_read, component_list, var_define, dataset_append, block_run, block_stop, block_preview, run_tests) to make changes instead of only describing them. Keep code small and focused; put shared helpers, styles and configuration in the global scope.
+This chat is on ${s === GLOBAL ? "the whole workflow (global scope)" : scopeLabel(wf, s)}: components and variables you write without a scope go there.
 
-${SCRIPT_API}
+${BLOCK_API}
 
 Module bank (module_list, module_activate, module_add):
 ${describeModules(bank, activeModules(wf))}
@@ -334,10 +500,10 @@ The workflow now: ${summary.length > 6000 ? `${summary.slice(0, 6000)}… (call 
 
 const canvas = new Canvas({
   select,
-  moveStep: () => scheduleSave(),
-  addStep: (position) => {
-    const step = addStep(wf, { position });
-    scope = step.id;
+  moveBlock: () => sync.schedule(),
+  addBlock: (position) => {
+    const block = addBlock(wf, { position });
+    scope = block.id;
     commit();
     panel.scopeChanged();
     chat.show();
@@ -354,23 +520,22 @@ const canvas = new Canvas({
     removeEdge(wf, from, to);
     commit();
   },
-  runStep: (stepId) => {
-    select(stepId);
-    panel.setTab("run");
-    void runStep(stepId);
+  runBlock: (blockId, where) => {
+    select(blockId);
+    void runBlock(blockId, where);
   },
-  openTab: (stepId) => void openStepTab(stepId).catch((e: Error) => panel.flash(e.message, true)),
-  preview: (s) => {
-    select(s);
-    void panel.preview(s);
-  },
-  viewChanged: () => scheduleSave(),
+  stopBlock: (blockId) => runtime.stopBlock(blockId),
+  openTab: (blockId) => void openBlockTab(blockId).catch((e: Error) => panel.flash(e.message, true)),
+  preview: (blockId) => void previewBlock(blockId),
+  focusTab: (blockId) => void focusTab(blockId),
+  resizeUi: (blockId, size) => resizeUi(blockId, size),
+  viewChanged: () => sync.schedule(),
 });
 
 const chat = new WorkflowChat({
   client,
   scope: () => scope,
-  label: (s) => (s === GLOBAL ? "Workflow" : (wf.steps.find((x) => x.id === s)?.title ?? "Step")),
+  label: (s) => (s === GLOBAL ? "Workflow" : (wf.blocks.find((x) => x.id === s)?.title ?? "Block")),
   backend: backendFor,
   systemPrompt,
   toolOptions,
@@ -391,55 +556,79 @@ const panel = new SidePanel(
     backends: () => backends,
     fallbackBackend,
     runtime,
-    runStep: (stepId) => void runStep(stepId),
+    runBlock: (blockId, where) => void runBlock(blockId, where),
+    where: (blockId) => whereRuns(blockId),
+    focusTab: (blockId) => void focusTab(blockId),
+    stopBlock: (blockId) => runtime.stopBlock(blockId),
+    previewBlock: (blockId) => previewBlock(blockId),
     runAll: () => void runAll(),
-    stop: () => runtime.stop(),
-    removeStep: (stepId) => {
-      removeStep(wf, stepId);
+    stop: () => stopAll(),
+    card: cardHost,
+    placeFrames: () => placeFrames(),
+    removeBlock: (blockId) => {
+      runtime.stopBlock(blockId);
+      removeBlock(wf, blockId);
       scope = GLOBAL;
       commit();
       panel.scopeChanged();
     },
-    exportStep: (stepId) => {
+    exportBlock: (blockId) => {
       try {
-        downloadStep(wf, stepId);
+        downloadBlock(wf, blockId);
       } catch (e) {
         panel.flash((e as Error).message, true);
       }
     },
-    logs: (stepId) => liveLogs.get(stepId) ?? [],
+    logs: (blockId) => liveLogs.get(blockId) ?? [],
     runTests: (s) => runTests({ scope: s }),
     testing: () => testing,
     running: () => runtime.busy,
     modulesChanged: () => modulesChanged(),
-    openAppTab: (s) => openAppTab(s),
-    allowScripts: () => {
-      delete wf.untrusted;
-      commit();
-      panel.flash("Scripts allowed for this workflow.");
-    },
+    allowScripts: () => allowScripts(),
     setAutoRun: (on) => setAutoRun(on),
   },
   chat,
   tools,
 );
 
-// Import a .step.json into this workflow. Its scripts are unreviewed, so the workflow locks again.
-const stepInput = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: async () => {
-  const file = stepInput.files?.[0];
-  stepInput.value = "";
+function allowScripts() {
+  delete wf.untrusted;
+  commit();
+  flash("Scripts allowed for this workflow.");
+}
+
+const runBtn = h("button", { type: "button", class: "primary", onclick: () => void runAll() }, "Run workflow");
+const stopBtn = h("button", { type: "button", hidden: true, onclick: () => stopAll() }, "Stop");
+
+/** The header's Run / Stop, as the run state stands. */
+function runButtons() {
+  const live = runtime.live.length;
+  const elsewhere = presence.registry.entries().length;
+  runBtn.disabled = runtime.busy || !!wf.untrusted;
+  // Only while something runs (the chat has its own Stop).
+  stopBtn.hidden = !runtime.busy && !live && !elsewhere;
+  stopBtn.textContent = live || elsewhere ? `Stop all (${live + elsewhere} running)` : "Stop all";
+  stopBtn.title = elsewhere ? "Stop the run and every block, those in their own tabs too" : "Stop the run and every live block";
+}
+
+const main = h("div", { class: "wf-main" }, canvas.element, panel.element);
+
+// Import a .block.json into this workflow. Its code is unreviewed, so the workflow locks again.
+const blockInput = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: async () => {
+  const file = blockInput.files?.[0];
+  blockInput.value = "";
   if (!file) return;
   try {
-    const imported = await readStepFile(file);
-    const r = insertImportedStep(wf, imported);
+    const imported = await readBlockFile(file);
+    const r = insertImportedBlocks(wf, imported);
     commit();
-    select(r.step.id);
-    const parts = [`Imported step "${r.step.title}".`];
+    select(r.blocks[0].id);
+    const parts = [`Imported ${r.blocks.length > 1 ? `${r.blocks.length} blocks` : `block "${r.blocks[0].title}"`}.`];
     if (r.addedGlobals.length) parts.push(`Added globals: ${r.addedGlobals.join(", ")}.`);
     if (r.skippedGlobals.length) parts.push(`Kept existing globals: ${r.skippedGlobals.join(", ")}.`);
     if (r.addedVars.length) parts.push(`Added variables: ${r.addedVars.join(", ")}.`);
     if (r.skippedVars.length) parts.push(`Kept existing variables: ${r.skippedVars.join(", ")}.`);
-    parts.push("Review its scripts, then click Allow scripts on the Run tab.");
+    parts.push("Review its code, then click Allow scripts on the Run tab.");
     panel.flash(parts.join(" "));
   } catch (e) {
     panel.flash(`${file.name}: ${(e as Error).message}`, true);
@@ -451,11 +640,36 @@ const nameInput = h("input", { class: "wf-name", "aria-label": "Workflow name", 
   commit();
 } });
 
-async function main() {
+async function start() {
   if (!id) throw new Error("No workflow id in the address");
   const loaded = await getWorkflow(id);
   if (!loaded) throw new Error("This workflow doesn't exist (it may have been deleted)");
   wf = loaded;
+  sync = new WorkflowSync(wf, {
+    status: (text, error) => {
+      saveState.textContent = text;
+      saveState.classList.toggle("warn-text", error);
+    },
+    adopted,
+  });
+  presence = new Presence(wf.id, {
+    view: "workflow",
+    local: () => runtime.claimed.map((blockId) => ({ block: blockId, location: placements.get(blockId) ?? "panel", state: states.get(blockId) ?? "running" })),
+    run: async (blockId, input, location) => {
+      try {
+        return await runtime.run(blockId, undefined, { input: { value: input }, ...(location ? { in: location } : {}) });
+      } finally {
+        redraw();
+      }
+    },
+    // Asked by another page: stop here only (never ask the others back).
+    stop: (blockId) => {
+      if (blockId) runtime.runner.stop(blockId, "Stopped");
+      else runtime.stopHere();
+      redraw();
+    },
+    changed: () => redraw(),
+  });
   // Listen first: the Tools panel rendered before the built-ins were seeded.
   registryEvents.addEventListener("change", () => {
     chat.markToolsStale();
@@ -483,17 +697,14 @@ async function main() {
   onWorkflowChange(async (c) => {
     if (c.id !== wf.id || c.source === TAB_ID) return;
     if (c.deleted) {
+      runtime.stop();
       app.replaceChildren(h("p", { class: "warn" }, "This workflow was deleted in another tab."));
       return;
     }
-    if (runtime.busy) return;
-    const fresh = await getWorkflow(wf.id);
-    if (!fresh) return;
-    wf = fresh;
-    commit();
+    // Merged in: what this page changed since it last saved stays.
+    void sync.pull();
   });
 
-  const main = h("div", { class: "wf-main" }, canvas.element, panel.element);
   app.append(
     h("header", { class: "wf-head row" },
       modeTabs("workflows"),
@@ -501,17 +712,36 @@ async function main() {
       nameInput,
       saveState,
       h("span", { class: "pg-spacer" }),
-      h("button", { type: "button", title: "Add a step from a .step.json file", onclick: () => stepInput.click() }, "Import step…"),
-      stepInput,
+      h("button", { type: "button", title: "Add a block from a .block.json file", onclick: () => blockInput.click() }, "Import block…"),
+      blockInput,
       h("button", { type: "button", onclick: () => downloadWorkflow(wf) }, "Export"),
-      h("button", { type: "button", class: "primary", onclick: () => void runAll() }, "Run workflow"),
+      runBtn,
+      stopBtn,
       h("a", { href: "options.html", class: "small" }, "Settings")),
     main,
+    layer.element,
   );
   panel.attach(main);
-  commit();
+  nameInput.value = wf.name;
+  document.title = `${wf.name} · Workflow`;
+  fileIds = new Set(allFiles(wf).map(({ file }) => file.id));
+  runtime.runner.changed();
+  redraw();
+  if (wf.view.x === 0 && wf.view.y === 0 && wf.view.zoom === 1 && wf.blocks.length) canvas.fit();
   saveState.textContent = "";
-  if (wf.view.x === 0 && wf.view.y === 0 && wf.view.zoom === 1 && wf.steps.length) canvas.fit();
+  // Opened to run a block (a block's tab moved it here).
+  const runId = params.get("run");
+  const runIn = params.get("in");
+  if (runId) {
+    const url = new URL(location.href);
+    url.searchParams.delete("run");
+    url.searchParams.delete("in");
+    history.replaceState(null, "", url);
+    if (wf.blocks.some((b) => b.id === runId)) {
+      select(runId);
+      void runBlock(runId, isBlockLocation(runIn) ? runIn : undefined);
+    }
+  }
 }
 
-main().catch((e) => app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, String((e as Error).message ?? e)), h("a", { href: "workflows.html" }, "← All workflows"))));
+start().catch((e) => app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, String((e as Error).message ?? e)), h("a", { href: "workflows.html" }, "← All workflows"))));

@@ -1,0 +1,282 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1060" width="1280" height="1060" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .title { font-size: 22px; font-weight: 700; fill: #0f172a; }
+      .sub { font-size: 13px; fill: #475569; }
+      .h { font-size: 15px; font-weight: 700; fill: #0f172a; }
+      .hs { font-size: 12px; fill: #475569; }
+      .b { font-size: 13px; font-weight: 600; fill: #0f172a; }
+      .t { font-size: 11.5px; fill: #334155; }
+      .m { font-size: 11px; fill: #334155; font-family: ui-monospace, Menlo, monospace; }
+      .lbl { font-size: 11.5px; fill: #334155; font-style: italic; }
+      .flow { stroke: #475569; stroke-width: 1.6; fill: none; marker-end: url(#arr); }
+      .flow2 { stroke: #475569; stroke-width: 1.6; fill: none; marker-start: url(#arr); marker-end: url(#arr); }
+      .dash { stroke: #475569; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arr); }
+      .dash2 { stroke: #475569; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-start: url(#arr); marker-end: url(#arr); }
+      .inner { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; }
+      .tab { fill: #f5f3ff; stroke: #a78bfa; stroke-width: 1; }
+      .tabt { font-size: 12px; font-weight: 600; fill: #5b21b6; }
+    </style>
+  </defs>
+
+  <rect width="1280" height="1060" fill="#f8fafc"/>
+  <text x="20" y="34" class="title">Workflow mode: design</text>
+  <text x="20" y="54" class="sub">A workflow is one canvas of blocks: code with an optional UI, run once or live, on the canvas, in the side panel or in a tab of its own. Blocks run only in sandbox frames.</text>
+
+  <!-- ============ Top row ============ -->
+  <rect x="20" y="72" width="270" height="96" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text x="36" y="95" class="h">Workflows list</text>
+  <text x="36" y="114" class="t">ui/workflows.html · workflows.ts</text>
+  <text x="36" y="131" class="t">create, rename, delete, import,</text>
+  <text x="36" y="148" class="t">open a tab per workflow</text>
+
+  <rect x="330" y="72" width="330" height="96" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
+  <text x="346" y="95" class="h">store.ts</text>
+  <text x="414" y="95" class="hs">IndexedDB "local-llm-workflows"</text>
+  <text x="346" y="114" class="t">workflows: one record per workflow (schema 2)</text>
+  <text x="346" y="131" class="t">files: one Blob per file ("wfId:fileId")</text>
+  <text x="346" y="148" class="t">migrate() converts schema 1 steps on read</text>
+
+  <rect x="700" y="72" width="560" height="96" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+  <text x="716" y="95" class="h">portable.ts</text>
+  <text x="806" y="95" class="hs">export / import</text>
+  <text x="716" y="114" class="t">.workflow.json: the whole workflow · .block.json: one block plus globals · v1 files converted</text>
+  <text x="716" y="131" class="t">carries module references (name, version, https URLs), never code, keys, settings or file bytes</text>
+  <text x="716" y="148" class="t">imports stay untrusted (no block runs) until the user clicks Allow scripts; autoRun never travels</text>
+
+  <path d="M290,120 L330,120" class="flow2"/>
+  <path d="M660,120 L700,120" class="flow2"/>
+  <path d="M495,168 L495,198" class="flow2"/>
+  <text x="505" y="188" class="lbl">load / save</text>
+
+  <!-- ============ Canvas tab ============ -->
+  <rect x="20" y="200" width="880" height="610" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text x="36" y="223" class="h">Workflow tab</text>
+  <text x="142" y="223" class="hs">ui/workflow.html?id= · page.ts: owns the canvas and panel runs, the chat port and tab access</text>
+
+  <!-- Canvas graph -->
+  <rect x="40" y="236" width="410" height="200" rx="6" class="inner"/>
+  <text x="54" y="256" class="b">Canvas (model.ts)</text>
+  <rect x="54" y="266" width="382" height="44" rx="5" fill="#fef9c3" stroke="#ca8a04" stroke-width="1"/>
+  <text x="66" y="284" class="b" style="font-size:12px">Global scope</text>
+  <text x="66" y="300" class="t">components · files · variables · active modules · backend</text>
+
+  <rect x="54" y="330" width="100" height="50" rx="5" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="66" y="350" class="b" style="font-size:12px">Block A</text>
+  <text x="66" y="367" class="t">private scope</text>
+  <rect x="195" y="322" width="100" height="40" rx="5" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="207" y="346" class="b" style="font-size:12px">Block B</text>
+  <rect x="195" y="372" width="100" height="40" rx="5" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="207" y="396" class="b" style="font-size:12px">Block C</text>
+  <rect x="336" y="346" width="100" height="44" rx="5" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="348" y="365" class="b" style="font-size:12px">Block D</text>
+  <text x="348" y="381" class="t">live · UI</text>
+  <path d="M154,350 L195,342" class="flow"/>
+  <path d="M154,360 L195,390" class="flow"/>
+  <path d="M295,342 L336,362" class="flow"/>
+  <path d="M295,392 L336,376" class="flow"/>
+  <path d="M104,330 L104,310" class="dash"/>
+  <text x="110" y="324" class="lbl" style="font-size:10.5px">scope chain</text>
+  <text x="54" y="428" class="lbl">edges → runOrder() (topological); predecessors' outputs → api.input</text>
+
+  <!-- Data model -->
+  <rect x="462" y="236" width="418" height="200" rx="6" class="inner"/>
+  <text x="476" y="256" class="b">Data model</text>
+  <text x="476" y="275" class="m">Workflow</text>
+  <text x="490" y="291" class="m">globals: Component[]  script|html|css|dataset|text</text>
+  <text x="490" y="306" class="m">files: FileMeta[]     metadata; bytes in store</text>
+  <text x="490" y="321" class="m">vars: Variable[]  kind, io?, type?, options?</text>
+  <text x="490" y="336" class="m">modules: ModuleRef[]  blocks: Block[]  edges</text>
+  <text x="490" y="351" class="m">defaultBackend · blockLocation? · untrusted? · autoRun?</text>
+  <text x="476" y="373" class="m">Block</text>
+  <text x="490" y="389" class="m">title, instruction, backend?, mode?</text>
+  <text x="490" y="404" class="m">ui?, location?, uiSize?, startUrl?</text>
+  <text x="490" y="419" class="m">components, files, vars, lastRun</text>
+
+  <!-- Side panel tabs -->
+  <text x="40" y="462" class="b">Side panel (follows the canvas selection)</text>
+  <rect x="320" y="448" width="66" height="24" rx="12" class="tab"/><text x="353" y="465" class="tabt" text-anchor="middle">Chat</text>
+  <rect x="392" y="448" width="104" height="24" rx="12" class="tab"/><text x="444" y="465" class="tabt" text-anchor="middle">Components</text>
+  <rect x="502" y="448" width="62" height="24" rx="12" class="tab"/><text x="533" y="465" class="tabt" text-anchor="middle">Data</text>
+  <rect x="570" y="448" width="84" height="24" rx="12" class="tab"/><text x="612" y="465" class="tabt" text-anchor="middle">Modules</text>
+  <rect x="660" y="448" width="60" height="24" rx="12" class="tab"/><text x="690" y="465" class="tabt" text-anchor="middle">Run</text>
+  <rect x="726" y="448" width="60" height="24" rx="12" class="tab"/><text x="756" y="465" class="tabt" text-anchor="middle">App</text>
+  <rect x="792" y="448" width="66" height="24" rx="12" class="tab"/><text x="825" y="465" class="tabt" text-anchor="middle">Tools</text>
+
+  <!-- Four engines -->
+  <rect x="40" y="486" width="202" height="310" rx="6" class="inner"/>
+  <text x="52" y="506" class="b">Chat</text>
+  <text x="92" y="506" class="hs">chat.ts, context.ts</text>
+  <text x="52" y="526" class="t">one conversation per scope,</text>
+  <text x="52" y="542" class="t">on that scope's backend</text>
+  <text x="52" y="564" class="t">workflow tools (canvas only):</text>
+  <text x="60" y="580" class="m">workflow_* block_*</text>
+  <text x="60" y="595" class="m">component_* var_*</text>
+  <text x="60" y="610" class="m">file_* module_*</text>
+  <text x="60" y="625" class="m">block_run block_stop</text>
+  <text x="60" y="640" class="m">block_preview run_tests</text>
+  <text x="52" y="662" class="t">+ enabled extension tools</text>
+  <text x="52" y="678" class="t">+ active modules' tools</text>
+  <text x="52" y="700" class="t">Context panel: system prompt,</text>
+  <text x="52" y="716" class="t">tools and last request the</text>
+  <text x="52" y="732" class="t">model got; flags it outdated</text>
+  <text x="52" y="754" class="t">deletes and module_add ask</text>
+  <text x="52" y="770" class="t">first unless auto-run is on</text>
+
+  <rect x="252" y="486" width="202" height="310" rx="6" class="inner"/>
+  <text x="264" y="506" class="b">Block runner</text>
+  <text x="358" y="506" class="hs">runtime.ts</text>
+  <text x="264" y="526" class="t">Run / Start one block, or Run</text>
+  <text x="264" y="542" class="t">workflow: live blocks first</text>
+  <text x="264" y="564" class="t">blocks.ts: one sandbox frame</text>
+  <text x="264" y="580" class="t">per running block; its calls:</text>
+  <text x="272" y="597" class="m">in out llm tool read log</text>
+  <text x="272" y="612" class="m">vars.* data.* watch</text>
+  <text x="272" y="627" class="m">files.* tabs.* lib module</text>
+  <text x="264" y="648" class="t">changes (cards, chat, other</text>
+  <text x="264" y="664" class="t">blocks) → api-event → watch</text>
+  <text x="264" y="686" class="t">live api.llm: 1 at a time, 30/min</text>
+  <text x="264" y="702" class="t">once: 10 min without a UI</text>
+  <text x="264" y="724" class="t">Stop · Stop all · api.onStop</text>
+  <text x="264" y="746" class="t">tool calls prompt the user</text>
+  <text x="264" y="762" class="t">unless auto-run is on</text>
+  <text x="264" y="778" class="t">untrusted: nothing runs</text>
+
+  <rect x="464" y="486" width="202" height="310" rx="6" class="inner"/>
+  <text x="476" y="506" class="b">Run locations</text>
+  <text x="476" y="522" class="hs">presence.ts, block-view.ts, sync.ts</text>
+  <text x="476" y="544" class="t">canvas: its UI under its node,</text>
+  <text x="476" y="560" class="t">zoomed with the canvas</text>
+  <text x="476" y="576" class="t">panel: the App tab</text>
+  <text x="476" y="592" class="t">tab: ui/workflow.html?…&amp;block=,</text>
+  <text x="476" y="608" class="t">its own Runtime and frame</text>
+  <text x="476" y="630" class="t">block.location → workflow's →</text>
+  <text x="476" y="646" class="t">panel; Run ▾ runs it elsewhere</text>
+  <text x="476" y="668" class="t">one place at a time: a Web Lock</text>
+  <text x="476" y="684" class="t">per running block; pages say</text>
+  <text x="476" y="700" class="t">what they run, run / stop on</text>
+  <text x="476" y="716" class="t">the workflow-blocks channel</text>
+  <text x="476" y="738" class="t">canvas ↔ panel: no reload</text>
+  <text x="476" y="754" class="t">(FrameLayer); tab: restarts</text>
+  <text x="476" y="776" class="t">saves merge across pages</text>
+
+  <rect x="676" y="486" width="204" height="310" rx="6" class="inner"/>
+  <text x="688" y="506" class="b">Tests</text>
+  <text x="732" y="506" class="hs">testing.ts, test-*.ts</text>
+  <text x="688" y="526" class="t">script components *.test.js,</text>
+  <text x="688" y="542" class="t">run by run_tests or the Run tab</text>
+  <text x="688" y="564" class="t">harness in the tool sandbox:</text>
+  <text x="696" y="580" class="m">test describe expect t</text>
+  <text x="688" y="602" class="t">t.block(): the block off-screen;</text>
+  <text x="688" y="618" class="t">the test agent drives its UI</text>
+  <text x="688" y="634" class="t">t.setInput / t.output: its I/O</text>
+  <text x="688" y="650" class="t">t.done(): a once block's output</text>
+  <text x="688" y="672" class="t">fake api (test-api.ts): writes</text>
+  <text x="688" y="688" class="t">dropped, llm + tools mocked,</text>
+  <text x="688" y="704" class="t">tabs blocked</text>
+  <text x="688" y="726" class="t">t.real(...) asks the user first;</text>
+  <text x="688" y="742" class="t">auto-run skips it</text>
+  <text x="688" y="764" class="t">errors map to component, line</text>
+  <text x="688" y="780" class="t">and source line (stack.ts)</text>
+
+  <!-- ============ Right column ============ -->
+  <rect x="940" y="200" width="320" height="110" rx="10" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="956" y="223" class="h">LLM backends</text>
+  <text x="956" y="244" class="t">llm-client.ts → llm-playground port →</text>
+  <text x="956" y="261" class="t">router (service worker) → offscreen host</text>
+  <text x="956" y="278" class="t">→ local engine or cloud provider</text>
+  <text x="956" y="295" class="t">backend: block → workflow default</text>
+
+  <rect x="940" y="326" width="320" height="76" rx="10" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="956" y="349" class="h">Browser tabs</text>
+  <text x="956" y="370" class="t">api.tabs.* and browser tools, run from the</text>
+  <text x="956" y="387" class="t">canvas page (chrome.tabs / scripting)</text>
+
+  <rect x="940" y="418" width="320" height="76" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
+  <text x="956" y="441" class="h">Module bank</text>
+  <text x="956" y="462" class="t">shared libraries (IndexedDB); a workflow</text>
+  <text x="956" y="479" class="t">activates them (modules.ts, Modules tab)</text>
+
+  <rect x="940" y="520" width="320" height="290" rx="10" fill="#e2e8f0" stroke="#475569" stroke-width="1.5"/>
+  <text x="956" y="543" class="h">Sandbox pages</text>
+  <text x="956" y="561" class="hs">opaque origin, no extension APIs</text>
+  <rect x="956" y="574" width="288" height="104" rx="6" class="inner"/>
+  <text x="968" y="594" class="b">ui/tool-sandbox.html</text>
+  <text x="968" y="612" class="t">tool code · test files + harness</text>
+  <text x="968" y="628" class="t">module code via api.module()</text>
+  <text x="968" y="644" class="t">module tools; every call is a message</text>
+  <text x="968" y="660" class="t">the canvas serves or refuses</text>
+  <rect x="956" y="690" width="288" height="106" rx="6" class="inner"/>
+  <text x="968" y="710" class="b">ui/app-sandbox.html</text>
+  <text x="968" y="728" class="t">one frame per block (run or preview)</text>
+  <text x="968" y="744" class="t">headless main.js or its index.html,</text>
+  <text x="968" y="760" class="t">modules inlined; test agent for tests</text>
+  <text x="968" y="776" class="t">api → postMessage → runner (by frame)</text>
+
+  <!-- arrows canvas -> right column -->
+  <path d="M900,255 L940,255" class="flow2"/>
+  <path d="M900,364 L940,364" class="flow2"/>
+  <path d="M900,456 L940,456" class="flow"/>
+  <path d="M900,626 L956,626" class="dash2"/>
+  <path d="M900,742 L956,742" class="dash2"/>
+
+  <!-- ============ Run sequence ============ -->
+  <text x="20" y="848" class="h">Run workflow</text>
+  <text x="128" y="848" class="hs">what happens on Run workflow (header or Run tab); a block that lives in its tab runs there</text>
+
+  <rect x="20" y="862" width="190" height="112" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="32" y="882" class="b">1. Reset globals</text>
+  <text x="32" y="902" class="t">global dynamic variables</text>
+  <text x="32" y="918" class="t">go back to their initial</text>
+  <text x="32" y="934" class="t">value; persistent ones keep</text>
+  <text x="32" y="950" class="t">their value; live blocks start</text>
+
+  <rect x="230" y="862" width="190" height="112" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="242" y="882" class="b">2. Order</text>
+  <text x="242" y="902" class="t">runOrder(): topological</text>
+  <text x="242" y="918" class="t">over the edges, ties by list</text>
+  <text x="242" y="934" class="t">order; a cycle is an error</text>
+
+  <rect x="440" y="862" width="190" height="112" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="452" y="882" class="b">3. Block input</text>
+  <text x="452" y="902" class="t">api.input = the outputs of</text>
+  <text x="452" y="918" class="t">its direct predecessors</text>
+
+  <rect x="650" y="862" width="190" height="112" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="662" y="882" class="b">4. Block start</text>
+  <text x="662" y="902" class="t">private dynamic variables</text>
+  <text x="662" y="918" class="t">reset; startUrl opens in a</text>
+  <text x="662" y="934" class="t">tab that becomes current</text>
+
+  <rect x="860" y="862" width="190" height="112" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="872" y="882" class="b">5. Execute</text>
+  <text x="872" y="902" class="t">its frame runs main.js to</text>
+  <text x="872" y="918" class="t">its return value, or its UI</text>
+  <text x="872" y="934" class="t">until api.done / fail /</text>
+  <text x="872" y="950" class="t">Stop; then the frame ends</text>
+
+  <rect x="1070" y="862" width="190" height="112" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="1082" y="882" class="b">6. Record</text>
+  <text x="1082" y="902" class="t">output, logs, status, ms</text>
+  <text x="1082" y="918" class="t">→ block.lastRun (Data tab);</text>
+  <text x="1082" y="934" class="t">close its tabs if asked;</text>
+  <text x="1082" y="950" class="t">next block, or stop on error</text>
+
+  <path d="M210,918 L230,918" class="flow"/>
+  <path d="M420,918 L440,918" class="flow"/>
+  <path d="M630,918 L650,918" class="flow"/>
+  <path d="M840,918 L860,918" class="flow"/>
+  <path d="M1050,918 L1070,918" class="flow"/>
+  <path d="M1165,974 L1165,994 L545,994 L545,974" class="dash"/>
+  <text x="700" y="1010" class="lbl">for each once block in order</text>
+
+  <!-- Legend -->
+  <path d="M24,1040 L64,1040" class="flow2"/>
+  <text x="72" y="1044" class="t">calls / data</text>
+  <path d="M170,1040 L210,1040" class="dash2"/>
+  <text x="218" y="1044" class="t">sandboxed iframe (postMessage)</text>
+  <text x="440" y="1044" class="t">Workflow tools exist only on the canvas; blocks can't call them. Auto-run is set only by the user and ignored while untrusted.</text>
+</svg>

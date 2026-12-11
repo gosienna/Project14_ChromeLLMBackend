@@ -1,4 +1,4 @@
-// The api code under test sees during a workflow test (testing.ts): the step api (api.* in step
+// The api code under test sees during a workflow test (testing.ts): the block api (api.* in block
 // scripts, workflowApi.* in apps) with its side effects faked. Reads see the real workflow; writes
 // (datasets, variables, files) go to an in-memory overlay that is thrown away with the test;
 // api.llm answers from replies the test mocked; tools answer from mocks (module tools, which have no
@@ -149,7 +149,7 @@ export class TestSession {
     throw new Error(`t.writes.${kind} is not a thing (data, vars or files)`);
   }
 
-  /** The fake api for code running in `scope` (a step script, an app, the test file itself). */
+  /** The fake api for code running in `scope` (a block script, an app, the test file itself). */
   handler(scope: string): Handle {
     return async (method, args) => {
       const mocked = !this.passesThrough(method);

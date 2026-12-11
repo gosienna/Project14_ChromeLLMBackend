@@ -3,14 +3,14 @@ import type { ToolContext } from "../src/ui/tools/builtin";
 import { WORKFLOW_TOOLS, type WorkflowHost } from "../src/ui/tools/workflow";
 import { base64Bytes, bytesToBase64, fileNameFor, guessMime, sniffImageMime, toBlob } from "../src/ui/workflow/data-files";
 import {
-  addStep,
+  addBlock,
   allFiles,
   emptyWorkflow,
   GLOBAL,
   LIMITS,
   moveFile,
   removeFileMeta,
-  removeStep,
+  removeBlock,
   renameFile,
   resolveFile,
   totalFileBytes,
@@ -24,13 +24,13 @@ import { imageInput, llmInput } from "../src/ui/workflow/runtime";
 describe("workflow files: model", () => {
   it("resolves private first, then global, and lists visible files", () => {
     const wf = emptyWorkflow();
-    const step = addStep(wf);
+    const block = addBlock(wf);
     upsertFileMeta(wf, GLOBAL, "logo.png", "image/png", 10);
     upsertFileMeta(wf, GLOBAL, "shared.pdf", "application/pdf", 20);
-    upsertFileMeta(wf, step.id, "logo.png", "image/png", 30);
-    expect(resolveFile(wf, step.id, "logo.png")).toMatchObject({ scope: step.id, file: { size: 30 } });
+    upsertFileMeta(wf, block.id, "logo.png", "image/png", 30);
+    expect(resolveFile(wf, block.id, "logo.png")).toMatchObject({ scope: block.id, file: { size: 30 } });
     expect(resolveFile(wf, GLOBAL, "logo.png")).toMatchObject({ scope: GLOBAL, file: { size: 10 } });
-    expect(visibleFiles(wf, step.id).map((v) => [v.file.name, v.scope])).toEqual([["logo.png", step.id], ["shared.pdf", GLOBAL]]);
+    expect(visibleFiles(wf, block.id).map((v) => [v.file.name, v.scope])).toEqual([["logo.png", block.id], ["shared.pdf", GLOBAL]]);
     expect(totalFileBytes(wf)).toBe(60);
   });
 
@@ -47,21 +47,21 @@ describe("workflow files: model", () => {
 
   it("renames, moves and removes", () => {
     const wf = emptyWorkflow();
-    const step = addStep(wf);
-    upsertFileMeta(wf, step.id, "shot.png", "image/png", 3);
-    renameFile(wf, step.id, "shot.png", "page.png");
-    moveFile(wf, step.id, GLOBAL, "page.png");
-    expect(resolveFile(wf, step.id, "page.png")?.scope).toBe(GLOBAL);
+    const block = addBlock(wf);
+    upsertFileMeta(wf, block.id, "shot.png", "image/png", 3);
+    renameFile(wf, block.id, "shot.png", "page.png");
+    moveFile(wf, block.id, GLOBAL, "page.png");
+    expect(resolveFile(wf, block.id, "page.png")?.scope).toBe(GLOBAL);
     const removed = removeFileMeta(wf, GLOBAL, "page.png");
     expect(removed.name).toBe("page.png");
     expect(allFiles(wf)).toEqual([]);
   });
 
-  it("drops a removed step's files from allFiles", () => {
+  it("drops a removed block's files from allFiles", () => {
     const wf = emptyWorkflow();
-    const step = addStep(wf);
-    upsertFileMeta(wf, step.id, "x.png", "image/png", 1);
-    removeStep(wf, step.id);
+    const block = addBlock(wf);
+    upsertFileMeta(wf, block.id, "x.png", "image/png", 1);
+    removeBlock(wf, block.id);
     expect(allFiles(wf)).toEqual([]);
   });
 });
@@ -95,9 +95,9 @@ describe("workflow files: data", () => {
 
   it("leaves files out of exports but names them in the summary", () => {
     const wf = emptyWorkflow("Pics");
-    const step = addStep(wf, { title: "Shoot" });
+    const block = addBlock(wf, { title: "Shoot" });
     upsertFileMeta(wf, GLOBAL, "logo.png", "image/png", 10);
-    upsertFileMeta(wf, step.id, "shot.png", "image/png", 20);
+    upsertFileMeta(wf, block.id, "shot.png", "image/png", 20);
     const file = exportWorkflow(wf);
     expect(JSON.stringify(file.workflow)).not.toContain("shot.png");
     expect(file.summary).toContain("**Global files (not included in this file):** `logo.png` (image/png, 10 bytes)");
@@ -110,16 +110,17 @@ describe("workflow files: data", () => {
 describe("workflow files: tools", () => {
   function setup() {
     const wf = emptyWorkflow();
-    const step = addStep(wf);
-    const scope = { current: step.id as Scope };
+    const block = addBlock(wf);
+    const scope = { current: block.id as Scope };
     const deleted: string[] = [];
     const host: WorkflowHost = {
       get: () => wf,
       scope: () => scope.current,
       commit: () => {},
-      runStep: async () => ({ status: "ok", startedAt: 0, ms: 1, logs: [] }),
+      runBlock: async () => ({ status: "ok", startedAt: 0, ms: 1, logs: [] }),
       openTab: async (_id, url) => ({ tabId: 1, url }),
-      previewApp: async () => "ok",
+      previewBlock: async () => "ok",
+      stopBlock: () => {},
       backends: async () => [],
       fileBlob: async () => undefined,
       deleteFile: async (s, name) => {
@@ -130,13 +131,13 @@ describe("workflow files: tools", () => {
     };
     const ctx = { webSearch: async () => null, registry: {} as ToolContext["registry"], workflow: host } as ToolContext;
     const run = (name: string, args: Record<string, unknown> = {}) => WORKFLOW_TOOLS.find((t) => t.name === name)!.run(args, ctx);
-    return { wf, step, scope, run, deleted };
+    return { wf, block, scope, run, deleted };
   }
 
   it("lists, describes and deletes files; delete asks first", async () => {
-    const { wf, step, run, deleted } = setup();
+    const { wf, block, run, deleted } = setup();
     upsertFileMeta(wf, GLOBAL, "logo.png", "image/png", 10);
-    upsertFileMeta(wf, step.id, "report.pdf", "application/pdf", 99);
+    upsertFileMeta(wf, block.id, "report.pdf", "application/pdf", 99);
     expect(await run("file_list")).toEqual([
       { name: "report.pdf", mime: "application/pdf", bytes: 99, scope: "private" },
       { name: "logo.png", mime: "image/png", bytes: 10, scope: "global" },
@@ -146,9 +147,9 @@ describe("workflow files: tools", () => {
     expect(WORKFLOW_TOOLS.find((t) => t.name === "file_delete")!.confirm).toBe(true);
     expect(await run("file_delete", { name: "report.pdf" })).toMatchObject({ ok: true, name: "report.pdf" });
     expect(deleted).toEqual(["report.pdf"]);
-    const summary = (await run("workflow_get")) as { globalFiles: unknown[]; steps: Array<{ files: unknown[] }> };
+    const summary = (await run("workflow_get")) as { globalFiles: unknown[]; blocks: Array<{ files: unknown[] }> };
     expect(summary.globalFiles).toEqual([{ name: "logo.png", mime: "image/png", bytes: 10 }]);
-    expect(summary.steps[0].files).toEqual([]);
+    expect(summary.blocks[0].files).toEqual([]);
   });
 });
 

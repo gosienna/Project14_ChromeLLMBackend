@@ -1,23 +1,42 @@
 // The infinite canvas: a world layer moved with translate/scale. Drag the background (or hold
-// Space) to pan, pinch or Ctrl/⌘ + wheel to zoom, wheel to scroll. Step nodes drag by their
+// Space) to pan, pinch or Ctrl/⌘ + wheel to zoom, wheel to scroll. Block nodes drag by their
 // header; drag a node's ● handle onto another node to set run order; double-click empty space to
-// add a step. The Global node lists the components every step shares.
+// add a block. The Global node lists the components every block shares. A node shows whether the
+// block runs once or live, what it runs (a UI or code), its I/O variables, its state and where it
+// runs (canvas, side panel, its own tab). A block on the canvas gets a resizable UI area under its
+// node: a slot the page lays the block's frame or I/O card over (FrameLayer), zoomed with the canvas.
 
 import { h } from "../dom";
-import { hasApp } from "./app";
-import type { StepState } from "./runtime";
-import { GLOBAL, isAppStep, previewValue, type Component, type Scope, type Step, type Variable, type Workflow } from "./model";
+import type { BlockState } from "./runtime";
+import { blockEntry, blockLocation, blockMode, BLOCK_LOCATIONS, clampUiSize, DEFAULT_UI_SIZE, GLOBAL, hasUi, LOCATION_LABEL, previewValue, type BlockLocation, type Component, type Scope, type Block, type UiSize, type Variable, type Workflow } from "./model";
 
 export interface CanvasEvents {
   select(scope: Scope): void;
-  moveStep(id: string, position: { x: number; y: number }): void;
-  addStep(position: { x: number; y: number }): void;
+  moveBlock(id: string, position: { x: number; y: number }): void;
+  addBlock(position: { x: number; y: number }): void;
   connect(from: string, to: string): void;
   disconnect(from: string, to: string): void;
-  runStep(id: string): void;
+  /** Run a block (at `where`: moves it there if it runs elsewhere). */
+  runBlock(id: string, where?: BlockLocation): void;
+  stopBlock(id: string): void;
+  /** Open the block's start URL. */
   openTab(id: string): void;
-  preview(scope: Scope): void;
+  preview(blockId: string): void;
+  /** Bring the tab the block runs in to the front. */
+  focusTab(id: string): void;
+  /** The user resized a block's UI area. */
+  resizeUi(id: string, size: UiSize): void;
   viewChanged(view: Workflow["view"]): void;
+}
+
+/** Where the page shows a block now, for its node. */
+export interface NodeInfo {
+  /** Where it runs now (another page: "tab"), if it runs. */
+  at?: BlockLocation;
+  /** It runs in another page (its tab, or this workflow open twice). */
+  elsewhere?: boolean;
+  /** Give it a UI area under its node. */
+  uiArea: boolean;
 }
 
 const NODE_W = 248;
@@ -40,8 +59,12 @@ export class Canvas {
   private zoomLabel = h("span", { class: "small muted" });
   private wf!: Workflow;
   private selected: Scope = GLOBAL;
-  private states = new Map<string, StepState>();
+  private states = new Map<string, BlockState>();
   private nodes = new Map<string, HTMLElement>();
+  private uiSlots = new Map<string, HTMLElement>();
+  /** The block whose Run ▾ menu is open (it stays open across re-renders). */
+  private menuOpen: string | null = null;
+  private info: (blockId: string) => NodeInfo = () => ({ uiArea: false });
   private spaceDown = false;
 
   constructor(private on: CanvasEvents) {
@@ -52,20 +75,31 @@ export class Canvas {
       this.zoomLabel,
       h("button", { type: "button", title: "Zoom in", onclick: () => this.zoomBy(1.2) }, "+"),
       h("button", { type: "button", title: "Show everything", onclick: () => this.fit() }, "Fit"),
-      h("button", { type: "button", title: "Add a step", onclick: () => this.on.addStep(this.nextFreeSpot()) }, "+ Step"));
-    this.element.append(this.world, toolbar, h("p", { class: "wf-hint small muted" }, "Drag to pan · pinch or Ctrl/⌘ + wheel to zoom · double-click to add a step · drag ● onto a step to set run order"));
+      h("button", { type: "button", title: "Add a block", onclick: () => this.on.addBlock(this.nextFreeSpot()) }, "+ Block"));
+    this.element.append(this.world, toolbar, h("p", { class: "wf-hint small muted" }, "Drag to pan · pinch or Ctrl/⌘ + wheel to zoom · double-click to add a block · drag ● onto a block to set run order"));
     this.bindPanZoom();
   }
 
-  render(wf: Workflow, selected: Scope, states: Map<string, StepState>) {
+  render(wf: Workflow, selected: Scope, states: Map<string, BlockState>, info?: (blockId: string) => NodeInfo) {
     this.wf = wf;
     this.selected = selected;
     this.states = states;
+    if (info) this.info = info;
     this.nodes.clear();
-    const nodes = [this.globalNode(), ...wf.steps.map((s, i) => this.stepNode(s, i))];
+    this.uiSlots.clear();
+    const nodes = [this.globalNode(), ...wf.blocks.map((s, i) => this.blockNode(s, i))];
     this.world.replaceChildren(this.edges, ...nodes);
     this.applyView();
     this.drawEdges();
+  }
+
+  /** The UI area under a block's node, when it has one. */
+  uiSlot(blockId: string): HTMLElement | undefined {
+    return this.uiSlots.get(blockId);
+  }
+
+  get zoom(): number {
+    return this.wf?.view.zoom ?? 1;
   }
 
   /** Move the selection highlight without rebuilding (a drag may be starting on the node). */
@@ -79,63 +113,130 @@ export class Canvas {
   private globalNode() {
     const wf = this.wf;
     const el = h("section", { class: `wf-node wf-global${this.selected === GLOBAL ? " selected" : ""}`, style: `left:${GLOBAL_POS.x}px;top:${GLOBAL_POS.y}px;width:${NODE_W}px`, "data-scope": GLOBAL },
-      h("header", { class: "wf-node-head" }, h("strong", {}, "Global"), h("span", { class: "small muted" }, "shared by every step")),
+      h("header", { class: "wf-node-head" }, h("strong", {}, "Global"), h("span", { class: "small muted" }, "shared by every block")),
       chips(wf.globals),
       varLines(wf.vars),
       h("div", { class: "row wf-node-actions" },
-        wf.defaultBackend ? h("span", { class: "wf-badge", title: "Default backend" }, wf.defaultBackend) : h("span", { class: "wf-badge muted" }, "default backend"),
-        hasApp(wf, GLOBAL) ? h("button", { type: "button", class: "small", onclick: (e: Event) => (e.stopPropagation(), this.on.preview(GLOBAL)) }, "App") : ""));
+        wf.defaultBackend ? h("span", { class: "wf-badge", title: "Default backend" }, wf.defaultBackend) : h("span", { class: "wf-badge muted" }, "default backend")));
     el.addEventListener("pointerdown", () => this.on.select(GLOBAL));
     this.nodes.set(GLOBAL, el);
     return el;
   }
 
-  private stepNode(step: Step, index: number) {
-    const state = this.states.get(step.id) ?? "idle";
-    const running = state !== "idle";
-    const status = state === "waiting" ? "waiting for you…" : running ? "running…" : step.lastRun ? `${step.lastRun.status} · ${(step.lastRun.ms / 1000).toFixed(1)} s` : "not run";
+  private blockNode(block: Block, index: number) {
+    const state = this.states.get(block.id) ?? "idle";
+    const active = state !== "idle";
+    const live = blockMode(block) === "live";
+    const entry = blockEntry(block);
+    const info = this.info(block.id);
+    const home = blockLocation(this.wf, block);
+    const where = info.at ?? home;
+    const status =
+      (info.elsewhere ? "in its tab · " : "") +
+      (state === "waiting" ? "waiting for you…" : state === "live" ? "live" : active ? "running…" : block.lastRun ? `${block.lastRun.status} · ${(block.lastRun.ms / 1000).toFixed(1)} s` : "not run");
+    const runIn = (e: Event, at?: BlockLocation) => {
+      e.stopPropagation();
+      this.menuOpen = null;
+      (e.currentTarget as HTMLElement).closest("details")?.removeAttribute("open");
+      this.on.runBlock(block.id, at);
+    };
+    const menu = h("details", { class: "wf-run-menu", ...(this.menuOpen === block.id ? { open: true } : {}), ontoggle: (e: Event) => {
+      const open = (e.currentTarget as HTMLDetailsElement).open;
+      if (open) this.menuOpen = block.id;
+      else if (this.menuOpen === block.id) this.menuOpen = null;
+    } },
+      h("summary", { class: "small", title: "Run it somewhere else this time", "aria-label": "Run in…" }, "▾"),
+      h("div", { class: "wf-run-menu-list" },
+        ...BLOCK_LOCATIONS.map((loc) =>
+          h("button", { type: "button", class: "small", disabled: !entry || (active && loc === where), title: active && loc !== where && (loc === "tab" || info.elsewhere) ? "Restarts it there" : "", onclick: (e: Event) => runIn(e, loc) },
+            `${active ? "Move to" : live ? "Start in" : "Run in"} ${LOCATION_LABEL[loc].toLowerCase()}${loc === home ? " (default)" : ""}`))));
     const head = h("header", { class: "wf-node-head", title: "Drag to move" },
-      h("span", { class: "wf-step-num" }, String(index + 1)),
-      h("strong", { class: "wf-step-title" }, step.title));
-    const handle = h("span", { class: "wf-handle", title: "Drag onto another step: it runs after this one" }, "●");
+      h("span", { class: "wf-block-num" }, String(index + 1)),
+      h("strong", { class: "wf-block-title" }, block.title),
+      h("span", { class: `wf-badge wf-mode-${live ? "live" : "once"}`, title: live ? "Live: keeps running until stopped" : "Once: runs to an output, in run order" }, live ? "live" : "once"));
+    const handle = h("span", { class: "wf-handle", title: "Drag onto another block: it runs after this one" }, "●");
+    const stop = (e: Event) => (e.stopPropagation(), this.on.stopBlock(block.id));
     const el = h("section", {
-      class: `wf-node wf-step${this.selected === step.id ? " selected" : ""}${running ? " running" : ""}${state === "waiting" ? " waiting" : ""}${step.lastRun?.status === "error" ? " failed" : ""}`,
-      style: `left:${step.position.x}px;top:${step.position.y}px;width:${NODE_W}px`,
-      "data-scope": step.id,
+      class: `wf-node wf-block${this.selected === block.id ? " selected" : ""}${active ? " running" : ""}${state === "waiting" ? " waiting" : ""}${state === "live" ? " live" : ""}${block.lastRun?.status === "error" ? " failed" : ""}`,
+      style: `left:${block.position.x}px;top:${block.position.y}px;width:${NODE_W}px`,
+      "data-scope": block.id,
     },
       head,
-      step.instruction ? h("p", { class: "small wf-instruction" }, step.instruction) : "",
-      step.startUrl ? h("p", { class: "small muted wf-url", title: step.startUrl }, "↗ ", step.startUrl) : "",
-      chips(step.components),
-      varLines(step.vars),
+      block.instruction ? h("p", { class: "small wf-instruction" }, block.instruction) : "",
+      block.startUrl ? h("p", { class: "small muted wf-url", title: block.startUrl }, "↗ ", block.startUrl) : "",
+      chips(block.components),
+      varLines(block.vars),
       h("div", { class: "row wf-node-actions" },
-        h("span", { class: "wf-badge", title: "Backend for this step's LLM calls" }, step.backend ?? "inherit"),
-        h("span", { class: `small wf-status wf-status-${running ? state : (step.lastRun?.status ?? "none")}` }, status),
+        h("span", { class: "wf-badge", title: entry ? `Runs its ${entry.name}` : "Nothing to run yet: add a private main.js (code) or index.html (a UI)" }, entry ? (entry.kind === "html" ? "UI" : "code") : "empty"),
+        h("span", { class: "wf-badge", title: "Backend for this block's LLM calls" }, block.backend ?? "inherit"),
+        h("span", { class: `wf-badge wf-where`, title: `Runs in: ${LOCATION_LABEL[home]}${block.location ? "" : " (the workflow's default)"}` }, LOCATION_LABEL[where].toLowerCase())),
+      h("div", { class: "row wf-node-actions" },
+        h("span", { class: `small wf-status wf-status-${active ? state : (block.lastRun?.status ?? "none")}` }, status),
         h("span", { class: "pg-spacer" }),
-        step.startUrl ? h("button", { type: "button", class: "small", title: "Open the start URL in a new tab and make it this step's current tab", onclick: (e: Event) => (e.stopPropagation(), this.on.openTab(step.id)) }, "Tab") : "",
-        isAppStep(this.wf, step) ? h("span", { class: "wf-badge", title: "App step: running it shows its app (index.html), which ends the step" }, "app") : "",
-        hasApp(this.wf, step.id) ? h("button", { type: "button", class: "small", onclick: (e: Event) => (e.stopPropagation(), this.on.preview(step.id)) }, "App") : "",
-        h("button", { type: "button", class: "small primary", disabled: running, onclick: (e: Event) => (e.stopPropagation(), this.on.runStep(step.id)) }, "Run")),
+        info.elsewhere ? h("button", { type: "button", class: "small", title: "Bring the tab it runs in to the front", onclick: (e: Event) => (e.stopPropagation(), this.on.focusTab(block.id)) }, "Focus tab") : "",
+        block.startUrl ? h("button", { type: "button", class: "small", title: "Open the start URL in a new tab and make it this block's current tab", onclick: (e: Event) => (e.stopPropagation(), this.on.openTab(block.id)) }, "URL") : "",
+        hasUi(block) && !active ? h("button", { type: "button", class: "small", title: "Show its UI without running it", onclick: (e: Event) => (e.stopPropagation(), this.on.preview(block.id)) }, "View") : "",
+        active && (live || state === "waiting" || info.elsewhere)
+          ? h("button", { type: "button", class: "small danger", onclick: stop }, "Stop")
+          : h("button", { type: "button", class: "small primary", disabled: active || !entry, title: `${live ? "Start" : "Run"} it in ${LOCATION_LABEL[home].toLowerCase()}`, onclick: (e: Event) => runIn(e) }, live ? "Start" : "Run"),
+        menu),
+      info.uiArea ? this.uiArea(block) : "",
       handle);
-    el.addEventListener("pointerdown", () => this.on.select(step.id));
-    this.dragNode(el, head, step);
-    this.dragEdge(handle, step);
-    this.nodes.set(step.id, el);
+    if (info.uiArea) el.style.width = `${Math.max(NODE_W, (block.uiSize ?? DEFAULT_UI_SIZE).width + 16)}px`;
+    el.addEventListener("pointerdown", () => this.on.select(block.id));
+    this.dragNode(el, head, block);
+    this.dragEdge(handle, block);
+    this.nodes.set(block.id, el);
     return el;
   }
 
-  private dragNode(el: HTMLElement, head: HTMLElement, step: Step) {
+  /** The block's UI area: a slot sized uiSize, and a corner handle to resize it. */
+  private uiArea(block: Block) {
+    const size = block.uiSize ?? DEFAULT_UI_SIZE;
+    const slot = h("div", { class: "wf-node-ui-slot", style: `width:${size.width}px;height:${size.height}px` });
+    const grip = h("span", { class: "wf-node-ui-grip", title: "Drag to resize", "aria-hidden": "true" });
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      grip.setPointerCapture(e.pointerId);
+      const start = { x: e.clientX, y: e.clientY, w: size.width, h: size.height };
+      let next = size;
+      const move = (ev: PointerEvent) => {
+        const z = this.wf.view.zoom;
+        next = clampUiSize({ width: start.w + (ev.clientX - start.x) / z, height: start.h + (ev.clientY - start.y) / z });
+        slot.style.width = `${next.width}px`;
+        slot.style.height = `${next.height}px`;
+        const node = this.nodes.get(block.id);
+        if (node) node.style.width = `${Math.max(NODE_W, next.width + 16)}px`;
+        this.drawEdges();
+      };
+      const up = () => {
+        grip.removeEventListener("pointermove", move);
+        grip.removeEventListener("pointerup", up);
+        grip.removeEventListener("pointercancel", up);
+        if (next !== size) this.on.resizeUi(block.id, next);
+      };
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("pointerup", up);
+      grip.addEventListener("pointercancel", up);
+    });
+    this.uiSlots.set(block.id, slot);
+    return h("div", { class: "wf-node-ui" }, slot, grip);
+  }
+
+  private dragNode(el: HTMLElement, head: HTMLElement, block: Block) {
     head.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       head.setPointerCapture(e.pointerId);
-      const start = { x: e.clientX, y: e.clientY, px: step.position.x, py: step.position.y };
+      const start = { x: e.clientX, y: e.clientY, px: block.position.x, py: block.position.y };
       let moved = false;
       const move = (ev: PointerEvent) => {
         const z = this.wf.view.zoom;
-        step.position = { x: Math.round(start.px + (ev.clientX - start.x) / z), y: Math.round(start.py + (ev.clientY - start.y) / z) };
-        el.style.left = `${step.position.x}px`;
-        el.style.top = `${step.position.y}px`;
+        block.position = { x: Math.round(start.px + (ev.clientX - start.x) / z), y: Math.round(start.py + (ev.clientY - start.y) / z) };
+        el.style.left = `${block.position.x}px`;
+        el.style.top = `${block.position.y}px`;
         moved = true;
         this.drawEdges();
       };
@@ -143,7 +244,7 @@ export class Canvas {
         head.removeEventListener("pointermove", move);
         head.removeEventListener("pointerup", up);
         head.removeEventListener("pointercancel", up);
-        if (moved) this.on.moveStep(step.id, step.position);
+        if (moved) this.on.moveBlock(block.id, block.position);
       };
       head.addEventListener("pointermove", move);
       head.addEventListener("pointerup", up);
@@ -151,7 +252,7 @@ export class Canvas {
     });
   }
 
-  private dragEdge(handle: HTMLElement, step: Step) {
+  private dragEdge(handle: HTMLElement, block: Block) {
     handle.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -160,7 +261,7 @@ export class Canvas {
       const temp = document.createElementNS(SVG, "path");
       temp.classList.add("wf-edge", "wf-edge-temp");
       this.edges.append(temp);
-      const from = this.port(step.id, "out");
+      const from = this.port(block.id, "out");
       const move = (ev: PointerEvent) => {
         const to = this.toWorld(ev.clientX, ev.clientY);
         temp.setAttribute("d", curve(from, to));
@@ -169,9 +270,9 @@ export class Canvas {
         handle.removeEventListener("pointermove", move);
         handle.removeEventListener("pointerup", up);
         temp.remove();
-        const target = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null)?.closest<HTMLElement>(".wf-step");
+        const target = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null)?.closest<HTMLElement>(".wf-block");
         const to = target?.dataset.scope;
-        if (to && to !== step.id) this.on.connect(step.id, to);
+        if (to && to !== block.id) this.on.connect(block.id, to);
       };
       handle.addEventListener("pointermove", move);
       handle.addEventListener("pointerup", up);
@@ -182,10 +283,10 @@ export class Canvas {
 
   private port(id: string, side: "in" | "out") {
     const el = this.nodes.get(id);
-    const step = this.wf.steps.find((s) => s.id === id);
-    if (!el || !step) return { x: 0, y: 0 };
+    const block = this.wf.blocks.find((s) => s.id === id);
+    if (!el || !block) return { x: 0, y: 0 };
     const hgt = el.offsetHeight || 120;
-    return { x: step.position.x + (side === "out" ? NODE_W : 0), y: step.position.y + Math.min(hgt / 2, 60) };
+    return { x: block.position.x + (side === "out" ? el.offsetWidth || NODE_W : 0), y: block.position.y + Math.min(hgt / 2, 60) };
   }
 
   private drawEdges() {
@@ -263,10 +364,10 @@ export class Canvas {
 
   /** Fit every node in view. */
   fit() {
-    const boxes = [{ x: GLOBAL_POS.x, y: GLOBAL_POS.y }, ...this.wf.steps.map((s) => s.position)];
+    const boxes = [{ x: GLOBAL_POS.x, y: GLOBAL_POS.y }, ...this.wf.blocks.map((s) => s.position)];
     const minX = Math.min(...boxes.map((b) => b.x)) - 40;
     const minY = Math.min(...boxes.map((b) => b.y)) - 40;
-    const maxX = Math.max(...boxes.map((b) => b.x)) + NODE_W + 40;
+    const maxX = Math.max(...this.wf.blocks.map((b) => b.position.x + (this.nodes.get(b.id)?.offsetWidth ?? NODE_W)), GLOBAL_POS.x + NODE_W) + 40;
     const maxY = Math.max(...boxes.map((b) => b.y)) + 260;
     const r = this.element.getBoundingClientRect();
     const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min(r.width / (maxX - minX), r.height / (maxY - minY), 1.2)));
@@ -274,9 +375,9 @@ export class Canvas {
     this.viewChanged();
   }
 
-  /** A spot right of the last step, for "+ Step". */
+  /** A spot right of the last block, for "+ Block". */
   nextFreeSpot() {
-    const last = this.wf.steps.at(-1);
+    const last = this.wf.blocks.at(-1);
     return last ? { x: last.position.x + NODE_W + 72, y: last.position.y } : { x: GLOBAL_POS.x + NODE_W + 72, y: GLOBAL_POS.y };
   }
 
@@ -321,7 +422,7 @@ export class Canvas {
     }, { passive: false });
     el.addEventListener("dblclick", (e) => {
       if (!this.isBackground(e.target)) return;
-      this.on.addStep(this.toWorld(e.clientX, e.clientY));
+      this.on.addBlock(this.toWorld(e.clientX, e.clientY));
     });
     window.addEventListener("keydown", (e) => {
       if (e.code === "Space" && !isTyping(e.target)) {
@@ -350,7 +451,8 @@ function varLines(vars: Variable[] | undefined) {
   if (!vars?.length) return "";
   const shown = vars.slice(0, 3);
   return h("ul", { class: "wf-node-vars" },
-    ...shown.map((v) => h("li", { class: "small", title: `${v.name} (${v.kind})${v.description ? `: ${v.description}` : ""}\n${previewValue(v.value, 400)}`, "data-var": v.name },
+    ...shown.map((v) => h("li", { class: "small", title: `${v.name} (${[v.io, v.type, v.kind].filter(Boolean).join(", ")})${v.description ? `: ${v.description}` : ""}\n${previewValue(v.value, 400)}`, "data-var": v.name },
+      v.io ? h("span", { class: `wf-io wf-io-${v.io}`, title: v.io === "input" ? "Input" : "Output" }, v.io === "input" ? "in" : "out") : "",
       h("code", {}, v.name), " = ", previewValue(v.value, 40))),
     vars.length > shown.length ? h("li", { class: "small muted" }, `+${vars.length - shown.length} more`) : "");
 }

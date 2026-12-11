@@ -265,8 +265,8 @@ button.pg-link:hover { text-decoration: underline; }
 .wf-global { background: var(--panel); border-style: dashed; }
 .wf-node-head { display: flex; gap: 8px; align-items: center; cursor: grab; margin: -8px -10px 0; padding: 8px 10px 4px; }
 .wf-node-head:active { cursor: grabbing; }
-.wf-step-num { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-size: 12px; font-weight: 700; flex: none; }
-.wf-step-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-block-num { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-size: 12px; font-weight: 700; flex: none; }
+.wf-block-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-instruction { margin: 0; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .wf-url { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wf-chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -335,6 +335,55 @@ button.pg-link:hover { text-decoration: underline; }
   .wf-main.wf-wide { grid-template-rows: minmax(0, 1fr); }
   .wf-resizer { display: none; }
 }
+/* Where blocks run. Frames of blocks running in the workflow tab live in one fixed layer, laid
+   over the canvas slot under their node (scaled with the zoom, clipped to the canvas) or the App
+   tab's slot (FrameLayer); a frame without a visible slot is hidden but keeps running. */
+.wf-frame-layer { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+body:has(.wf-app-full) .wf-frame-layer { z-index: 11; }
+.wf-frame-box { position: fixed; pointer-events: auto; }
+.wf-frame-box.wf-frame-hidden { left: 0; top: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.wf-block-frame { display: block; width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.wf-canvas-card { overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; box-sizing: border-box; }
+.wf-app-slot { flex: 1; min-height: 320px; }
+.wf-app-slot[hidden] { display: none; }
+.wf-mode-live { color: var(--accent); border-color: var(--accent); }
+.wf-status-live { color: var(--accent); font-weight: 600; }
+.wf-where { text-transform: none; }
+/* A block's UI area under its node on the canvas. */
+.wf-node-ui { position: relative; margin-top: 6px; }
+.wf-node-ui-slot { border-radius: 8px; background: var(--panel); }
+.wf-node-ui-grip { position: absolute; right: -4px; bottom: -4px; width: 14px; height: 14px; cursor: nwse-resize; border-right: 3px solid var(--muted, #888); border-bottom: 3px solid var(--muted, #888); border-radius: 0 0 4px 0; }
+/* Run ▾: run (or move) a block at another location. */
+.wf-run-menu { position: relative; }
+.wf-run-menu > summary { list-style: none; cursor: pointer; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; }
+.wf-run-menu > summary::-webkit-details-marker { display: none; }
+.wf-run-menu-list { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 3; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 15%); white-space: nowrap; }
+.wf-run-menu-list button { text-align: left; }
+/* A block in a tab of its own (block-view.ts). */
+.wf-block-view { display: flex; flex-direction: column; height: 100vh; }
+.wf-block-view > .warn[hidden], .wf-block-note:empty { display: none; }
+.wf-block-note { margin: 0 16px; }
+.wf-block-view-title { font-size: 16px; }
+.wf-block-view-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; overflow: auto; }
+.wf-block-view-body > p:empty { display: none; }
+.wf-block-view-slot { flex: 1; min-height: 360px; }
+.wf-block-view-slot[hidden], .wf-block-view-card[hidden] { display: none; }
+.wf-block-view-card { max-width: 720px; }
+.wf-block-logs { margin: 0; max-height: 240px; overflow: auto; white-space: pre-wrap; font: 12px/1.4 ui-monospace, monospace; }
+.wf-io-card { display: flex; flex-direction: column; gap: 10px; }
+.wf-io-inputs, .wf-io-outputs { gap: 8px; }
+.wf-io-outputs { border-top: 1px dashed var(--line); padding-top: 8px; }
+.wf-io-inputs:first-child + .wf-io-outputs, .wf-io-outputs:first-child { border-top: none; padding-top: 0; }
+.wf-io-row { gap: 4px; min-width: 0; }
+.wf-io-row input:not([type="checkbox"]), .wf-io-row select, .wf-io-row textarea { width: 100%; box-sizing: border-box; }
+.wf-io-label { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-io-check { gap: 6px; }
+.wf-io-value { font-size: 14px; background: var(--panel); border-radius: 6px; padding: 6px 8px; min-height: 1.4em; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+.wf-io-long .wf-io-value { font-size: 13px; }
+.wf-io-image { max-width: 100%; max-height: 240px; object-fit: contain; border-radius: 6px; }
+.wf-io-image[hidden] { display: none; }
+.wf-modal { position: fixed; inset: 0; z-index: 20; background: rgb(0 0 0 / 35%); display: grid; place-items: center; }
+.wf-modal-box { max-width: min(560px, 92vw); max-height: 80vh; overflow: auto; background: var(--bg); }
 .wf-run-error { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.4 ui-monospace, monospace; }
 
 /* Workflow Data tab: files (image thumbnails, type badges) and read-only datasets. */

@@ -1,18 +1,26 @@
 import { describe, expect, it } from "vitest";
 import {
   addEdge,
-  addStep,
+  addBlock,
   autoRuns,
   defineVar,
   deleteComponent,
   emptyWorkflow,
   GLOBAL,
-  insertImportedStep,
-  isAppStep,
-  syncEntry,
+  insertImportedBlocks,
+  blockEntry,
+  blockMode,
+  blockUi,
+  blockLocation,
+  clampUiSize,
+  DEFAULT_UI_SIZE,
+  hasUi,
+  migrate,
+  migrateAppCode,
+  typeError,
   LIMITS,
   moveComponent,
-  removeStep,
+  removeBlock,
   renameComponent,
   resolveBackend,
   resolveComponent,
@@ -22,26 +30,23 @@ import {
   visibleComponents,
   writeComponent,
 } from "../src/ui/workflow/model";
-import { runAppStep, type AppRunEvents, type AppStepRun, type AppSurface } from "../src/ui/workflow/step-channel";
-import { backendsUsed, exportStep, exportWorkflow, importStep, importWorkflow, stepFileName, summarize, toolsUsed } from "../src/ui/workflow/portable";
+import { backendsUsed, exportBlock, exportWorkflow, importBlock, importWorkflow, blockFileName, summarize, toolsUsed } from "../src/ui/workflow/portable";
 
 function sample() {
   const wf = emptyWorkflow("News digest");
-  const a = addStep(wf, { title: "Log in", instruction: "Open site A and log in" });
-  const b = addStep(wf, { title: "Extract", instruction: "Get the latest news from B" });
+  const a = addBlock(wf, { title: "Log in", instruction: "Open site A and log in" });
+  const b = addBlock(wf, { title: "Extract", instruction: "Get the latest news from B" });
   writeComponent(wf, GLOBAL, "style.css", "css", "body{color:red}");
   writeComponent(wf, GLOBAL, "config", "dataset", '{"site":"https://a.example"}');
-  writeComponent(wf, a.id, "main", "script", 'await api.tool("navigate", { url: "https://a.example" }); return 1;');
-  writeComponent(wf, b.id, "main", "script", 'return await api.llm("summarize " + api.input);');
+  writeComponent(wf, a.id, "main.js", "script", 'await api.tool("navigate", { url: "https://a.example" }); return 1;');
+  writeComponent(wf, b.id, "main.js", "script", 'return await api.llm("summarize " + api.input);');
   writeComponent(wf, b.id, "config", "dataset", '{"site":"https://b.example"}');
-  a.entry = "main";
-  b.entry = "main";
   b.backend = "anthropic";
   return { wf, a, b };
 }
 
 describe("workflow model", () => {
-  it("chains new steps and orders them", () => {
+  it("chains new blocks and orders them", () => {
     const { wf, a, b } = sample();
     expect(wf.edges).toEqual([{ from: a.id, to: b.id }]);
     expect(runOrder(wf).map((s) => s.id)).toEqual([a.id, b.id]);
@@ -52,12 +57,12 @@ describe("workflow model", () => {
     expect(resolveComponent(wf, b.id, "config")?.scope).toBe(b.id);
     expect(resolveComponent(wf, a.id, "config")?.scope).toBe(GLOBAL);
     expect(resolveComponent(wf, a.id, "style.css")?.component.kind).toBe("css");
-    expect(resolveComponent(wf, GLOBAL, "main")).toBeUndefined();
-    expect(visibleComponents(wf, b.id).map((v) => v.component.name).sort()).toEqual(["config", "main", "style.css"]);
+    expect(resolveComponent(wf, GLOBAL, "main.js")).toBeUndefined();
+    expect(visibleComponents(wf, b.id).map((v) => v.component.name).sort()).toEqual(["config", "main.js", "style.css"]);
     expect(scopeChain(wf, b.id)).toEqual([b.id, GLOBAL]);
   });
 
-  it("walks parents in the scope chain (reserved for sub-steps)", () => {
+  it("walks parents in the scope chain (reserved for sub-blocks)", () => {
     const { wf, a, b } = sample();
     b.parentId = a.id;
     expect(scopeChain(wf, b.id)).toEqual([b.id, a.id, GLOBAL]);
@@ -66,7 +71,7 @@ describe("workflow model", () => {
     expect(resolveBackend(wf, b.id, "local")).toBe("openai");
   });
 
-  it("inherits backends: step, then workflow default, then fallback", () => {
+  it("inherits backends: block, then workflow default, then fallback", () => {
     const { wf, a, b } = sample();
     expect(resolveBackend(wf, b.id, "local")).toBe("anthropic");
     expect(resolveBackend(wf, a.id, "local")).toBe("local");
@@ -84,10 +89,11 @@ describe("workflow model", () => {
 
   it("replaces, renames, moves and deletes components", () => {
     const { wf, a } = sample();
-    writeComponent(wf, a.id, "main", "script", "return 2;");
-    expect(wf.steps[0].components).toHaveLength(1);
-    renameComponent(wf, a.id, "main", "run.js");
-    expect(a.entry).toBe("run.js");
+    writeComponent(wf, a.id, "main.js", "script", "return 2;");
+    expect(wf.blocks[0].components).toHaveLength(1);
+    expect(blockEntry(a)).toEqual({ kind: "script", name: "main.js" });
+    renameComponent(wf, a.id, "main.js", "run.js");
+    expect(blockEntry(a)).toBeNull();
     moveComponent(wf, a.id, GLOBAL, "run.js");
     expect(resolveComponent(wf, a.id, "run.js")?.scope).toBe(GLOBAL);
     expect(() => moveComponent(wf, GLOBAL, a.id, "config")).not.toThrow();
@@ -95,21 +101,21 @@ describe("workflow model", () => {
     expect(() => deleteComponent(wf, GLOBAL, "run.js")).toThrow(/No component/);
   });
 
-  it("refuses loops and reconnects around removed steps", () => {
+  it("refuses loops and reconnects around removed blocks", () => {
     const { wf, a, b } = sample();
-    const c = addStep(wf, { title: "Show" });
+    const c = addBlock(wf, { title: "Show" });
     expect(() => addEdge(wf, c.id, a.id)).toThrow(/loop/);
     expect(() => addEdge(wf, a.id, a.id)).toThrow();
-    removeStep(wf, b.id);
+    removeBlock(wf, b.id);
     expect(wf.edges).toEqual([{ from: a.id, to: c.id }]);
     expect(runOrder(wf).map((s) => s.title)).toEqual(["Log in", "Show"]);
   });
 
-  it("keeps list order for unconnected steps", () => {
+  it("keeps list order for unconnected blocks", () => {
     const wf = emptyWorkflow();
-    const x = addStep(wf, { title: "x" });
+    const x = addBlock(wf, { title: "x" });
     wf.edges = [];
-    const y = addStep(wf, { title: "y" });
+    const y = addBlock(wf, { title: "y" });
     wf.edges = [];
     expect(runOrder(wf).map((s) => s.id)).toEqual([x.id, y.id]);
     wf.edges = [{ from: y.id, to: x.id }];
@@ -147,16 +153,16 @@ describe("workflow file", () => {
     const back = importWorkflow(text);
     expect(back.untrusted).toBe(true);
     expect(back.id).not.toBe(wf.id);
-    expect(back.steps.map((s) => s.title)).toEqual(["Log in", "Extract"]);
-    expect(back.steps[0].id).not.toBe(a.id);
-    expect(back.edges).toEqual([{ from: back.steps[0].id, to: back.steps[1].id }]);
-    expect(back.steps[0].startUrl).toBe("https://a.example/login");
-    expect(back.steps[1].backend).toBe("anthropic");
+    expect(back.blocks.map((s) => s.title)).toEqual(["Log in", "Extract"]);
+    expect(back.blocks[0].id).not.toBe(a.id);
+    expect(back.edges).toEqual([{ from: back.blocks[0].id, to: back.blocks[1].id }]);
+    expect(back.blocks[0].startUrl).toBe("https://a.example/login");
+    expect(back.blocks[1].backend).toBe("anthropic");
     expect(back.globals.map((c) => c.name)).toEqual(["style.css", "config"]);
-    expect(back.steps[0].lastRun).toBeUndefined();
+    expect(back.blocks[0].lastRun).toBeUndefined();
   });
 
-  it("summarizes steps, components and requirements", () => {
+  it("summarizes blocks, components and requirements", () => {
     const { wf } = sample();
     const md = summarize(wf);
     expect(md).toContain("# News digest");
@@ -178,20 +184,22 @@ describe("workflow file", () => {
     };
     expect(() => importWorkflow("not json")).toThrow(/JSON/);
     expect(bad((f) => (f.format = "other"))).toThrow(/not a workflow/);
-    expect(bad((f) => (f.version = 2))).toThrow(/version/);
+    expect(bad((f) => (f.version = 3))).toThrow(/version/);
     expect(bad((f) => (f.apiKey = "sk-1"))).toThrow(/Unknown field/);
-    expect(bad((f) => (f.workflow.steps[0].lastRun = {}))).toThrow(/Unknown field/);
-    expect(bad((f) => (f.workflow.steps[0].components[0].kind = "exe"))).toThrow(/kind/);
-    expect(bad((f) => (f.workflow.steps[0].startUrl = "javascript:alert(1)"))).toThrow(/http/);
-    expect(bad((f) => (f.workflow.steps[0].entry = "missing"))).toThrow(/entry/);
+    expect(bad((f) => (f.workflow.blocks[0].lastRun = {}))).toThrow(/Unknown field/);
+    expect(bad((f) => (f.workflow.blocks[0].components[0].kind = "exe"))).toThrow(/kind/);
+    expect(bad((f) => (f.workflow.blocks[0].startUrl = "javascript:alert(1)"))).toThrow(/http/);
+    expect(bad((f) => (f.workflow.blocks[0].entry = "main.js"))).toThrow(/Unknown field/);
+    expect(bad((f) => (f.workflow.blocks[0].mode = "forever"))).toThrow(/mode/);
+    expect(bad((f) => (f.workflow.blocks[0].location = "moon" as never))).toThrow(/canvas, panel or tab/);
     expect(bad((f) => (f.workflow.edges = [{ from: "x", to: "y" }]))).toThrow(/isn't in the file/);
-    expect(bad((f) => f.workflow.edges.push({ from: f.workflow.steps[1].id, to: f.workflow.steps[0].id }))).toThrow(/loop/);
+    expect(bad((f) => f.workflow.edges.push({ from: f.workflow.blocks[1].id, to: f.workflow.blocks[0].id }))).toThrow(/loop/);
     expect(bad((f) => (f.workflow.globals[1].content = "{bad"))).toThrow(/JSON/);
   });
 });
 
-describe("step file", () => {
-  it("round-trips one step with the workflow's globals, without values, files or ids", () => {
+describe("block file", () => {
+  it("round-trips one block with the workflow's globals, without values, files or ids", () => {
     const { wf, a, b } = sample();
     b.startUrl = "https://b.example/news";
     b.closeTabsAfter = true;
@@ -199,20 +207,22 @@ describe("step file", () => {
     defineVar(wf, b.id, "count", { kind: "persistent", initial: 0, description: "runs" });
     setVar(wf, b.id, "count", 5);
     defineVar(wf, GLOBAL, "site", { initial: "x" });
-    const file = exportStep(wf, b.id);
-    expect(file.format).toBe("agent-browser-toolkit/workflow-step");
+    const file = exportBlock(wf, b.id);
+    expect(file.format).toBe("agent-browser-toolkit/workflow-block");
     expect(file.requires.backends).toEqual(["anthropic"]);
     expect(file.summary).toContain("logo.png");
     expect(JSON.stringify(file)).not.toContain('"value"');
     expect(JSON.stringify(file)).not.toContain(a.title);
-    expect(stepFileName(b)).toBe("extract.step.json");
+    expect(blockFileName(b)).toBe("extract.block.json");
 
-    const back = importStep(JSON.stringify(file));
-    expect(back.step.id).not.toBe(b.id);
-    expect(back.step).toMatchObject({ title: "Extract", entry: "main", backend: "anthropic", startUrl: "https://b.example/news", closeTabsAfter: true });
-    expect(back.step.files).toBeUndefined();
-    expect(back.step.components.map((c) => c.name).sort()).toEqual(["config", "main"]);
-    expect(back.step.vars?.[0]).toMatchObject({ name: "count", value: 0, initial: 0, kind: "persistent" });
+    const back = importBlock(JSON.stringify(file));
+    expect(back.blocks).toHaveLength(1);
+    const [block] = back.blocks;
+    expect(block.id).not.toBe(b.id);
+    expect(block).toMatchObject({ title: "Extract", backend: "anthropic", startUrl: "https://b.example/news", closeTabsAfter: true });
+    expect(block.files).toBeUndefined();
+    expect(block.components.map((c) => c.name).sort()).toEqual(["config", "main.js"]);
+    expect(block.vars?.[0]).toMatchObject({ name: "count", value: 0, initial: 0, kind: "persistent" });
     expect(back.globals.map((c) => c.name).sort()).toEqual(["config", "style.css"]);
     expect(back.vars.map((v) => v.name)).toEqual(["site"]);
   });
@@ -220,21 +230,21 @@ describe("step file", () => {
   it("merges globals by name, keeps existing ones and locks the workflow", () => {
     const { wf, b } = sample();
     defineVar(wf, GLOBAL, "site", { initial: "x" });
-    const imported = importStep(JSON.stringify(exportStep(wf, b.id)));
+    const imported = importBlock(JSON.stringify(exportBlock(wf, b.id)));
 
     const target = emptyWorkflow("Other");
     writeComponent(target, GLOBAL, "style.css", "css", "body{color:blue}");
-    const first = addStep(target, { title: "First" });
+    const first = addBlock(target, { title: "First" });
     target.autoRun = true;
     expect(autoRuns(target)).toBe(true);
 
-    const r = insertImportedStep(target, imported);
+    const r = insertImportedBlocks(target, imported);
     expect(r.addedGlobals).toEqual(["config"]);
     expect(r.skippedGlobals).toEqual(["style.css"]);
     expect(r.addedVars).toEqual(["site"]);
     expect(target.globals.find((c) => c.name === "style.css")?.content).toBe("body{color:blue}");
-    expect(target.steps.map((s) => s.title)).toEqual(["First", "Extract"]);
-    expect(r.step.position).toEqual({ x: first.position.x + 320, y: first.position.y });
+    expect(target.blocks.map((s) => s.title)).toEqual(["First", "Extract"]);
+    expect(r.blocks[0].position).toEqual({ x: first.position.x + 320, y: first.position.y });
     expect(target.edges).toEqual([]);
     expect(target.untrusted).toBe(true);
     expect(autoRuns(target)).toBe(false);
@@ -243,132 +253,201 @@ describe("step file", () => {
 
   it("is strict and refuses the other format", () => {
     const { wf, b } = sample();
-    const file = exportStep(wf, b.id);
-    expect(() => importStep(JSON.stringify({ ...file, extra: 1 }))).toThrow(/Unknown field/);
-    expect(() => importStep(JSON.stringify({ ...file, step: { ...file.step, lastRun: {} } }))).toThrow(/Unknown field/);
-    expect(() => importStep(JSON.stringify({ ...file, untrusted: false }))).toThrow(/Unknown field/);
-    expect(() => importStep(JSON.stringify({ ...file, version: 2 }))).toThrow(/version/);
-    expect(() => importStep(JSON.stringify(exportWorkflow(wf)))).toThrow(/whole workflow/);
-    expect(() => importWorkflow(JSON.stringify(file))).toThrow(/step file/);
+    const file = exportBlock(wf, b.id);
+    expect(() => importBlock(JSON.stringify({ ...file, extra: 1 }))).toThrow(/Unknown field/);
+    expect(() => importBlock(JSON.stringify({ ...file, block: { ...file.block, lastRun: {} } }))).toThrow(/Unknown field/);
+    expect(() => importBlock(JSON.stringify({ ...file, untrusted: false }))).toThrow(/Unknown field/);
+    expect(() => importBlock(JSON.stringify({ ...file, version: 3 }))).toThrow(/version/);
+    expect(() => importBlock(JSON.stringify(exportWorkflow(wf)))).toThrow(/whole workflow/);
+    expect(() => importWorkflow(JSON.stringify(file))).toThrow(/block file/);
   });
 
-  it("enforces the step limit", () => {
+  it("enforces the block limit", () => {
     const { wf, b } = sample();
-    const imported = importStep(JSON.stringify(exportStep(wf, b.id)));
+    const imported = importBlock(JSON.stringify(exportBlock(wf, b.id)));
     const full = emptyWorkflow();
-    for (let i = 0; i < LIMITS.steps; i++) full.steps.push({ ...imported.step, id: `s_${i}` });
-    expect(() => insertImportedStep(full, imported)).toThrow(/at most/);
+    for (let i = 0; i < LIMITS.blocks; i++) full.blocks.push({ ...imported.blocks[0], id: `s_${i}` });
+    expect(() => insertImportedBlocks(full, imported)).toThrow(/at most/);
     expect(full.untrusted).toBeUndefined();
   });
 });
 
-describe("app steps", () => {
-  it("is an app step only with its own html index.html", () => {
+
+describe("blocks", () => {
+  it("runs its own index.html, else its own main.js, else nothing", () => {
     const wf = emptyWorkflow("w");
-    const s = addStep(wf, { title: "Ask" });
-    expect(isAppStep(wf, s)).toBe(false);
-    // A global index.html is the workflow's app, not the step's.
+    const s = addBlock(wf, { title: "Ask" });
+    expect(blockEntry(s)).toBeNull();
+    expect(blockMode(s)).toBe("once");
+    writeComponent(wf, s.id, "main.js", "script", "return 1;");
+    expect(blockEntry(s)).toEqual({ kind: "script", name: "main.js" });
+    expect(hasUi(s)).toBe(false);
+    expect(blockUi(s)).toBe("card");
+    // A global index.html is not the block's UI.
     writeComponent(wf, GLOBAL, "index.html", "html", "<p>global</p>");
-    expect(isAppStep(wf, s)).toBe(false);
+    expect(hasUi(s)).toBe(false);
     writeComponent(wf, s.id, "index.html", "html", "<form></form>");
-    expect(isAppStep(wf, s)).toBe(true);
+    expect(blockEntry(s)).toEqual({ kind: "html", name: "index.html" });
+    expect(blockUi(s)).toBe("custom");
+    s.ui = "card";
+    expect(blockUi(s)).toBe("card");
+    expect(blockMode(addBlock(wf, { title: "Clock", mode: "live" }))).toBe("live");
   });
 
-  it("doesn't make the app's own scripts the step's entry", () => {
+  it("round-trips mode, ui, location, uiSize and the workflow's blockLocation", () => {
     const wf = emptyWorkflow("w");
-    const s = addStep(wf, { title: "Ask" });
-    // app.js first, then the html that loads it: app.js stops being the entry.
-    syncEntry(s, writeComponent(wf, s.id, "app.js", "script", "1"));
-    expect(s.entry).toBe("app.js");
-    syncEntry(s, writeComponent(wf, s.id, "index.html", "html", '<script src="./app.js"></script>'));
-    expect(s.entry).toBeUndefined();
-    syncEntry(s, writeComponent(wf, s.id, "more.js", "script", "2"));
-    expect(s.entry).toBe("more.js");
-    // html that doesn't load the entry leaves it.
-    syncEntry(s, writeComponent(wf, s.id, "index.html", "html", "<p>x</p>"));
-    expect(s.entry).toBe("more.js");
+    const s = addBlock(wf, { title: "Clock", mode: "live" });
+    s.ui = "card";
+    s.location = "tab";
+    s.uiSize = { width: 400, height: 300 };
+    wf.blockLocation = "canvas";
+    const back = importWorkflow(JSON.stringify(exportWorkflow(wf)));
+    expect(back.blocks[0]).toMatchObject({ mode: "live", ui: "card", location: "tab", uiSize: { width: 400, height: 300 } });
+    expect(back.blockLocation).toBe("canvas");
+    expect(back.autoRun).toBeUndefined();
   });
 
-  it("carries appSize through export and import, and refuses unknown sizes", () => {
+  it("reads Work-mode fields of earlier files and drops them (a tile height becomes the UI height)", () => {
     const wf = emptyWorkflow("w");
-    const s = addStep(wf, { title: "Draw" });
-    s.appSize = "tab";
-    const t = addStep(wf, { title: "Ask" });
-    t.appSize = "panel";
+    addBlock(wf, { title: "Clock" });
     const file = exportWorkflow(wf);
-    expect(file.workflow.steps.find((x) => x.title === "Ask")).not.toHaveProperty("appSize");
+    Object.assign(file.workflow.blocks[0], { hideInWork: true, tile: { cols: 2, height: 300 } });
     const back = importWorkflow(JSON.stringify(file));
-    expect(back.steps.find((x) => x.title === "Draw")?.appSize).toBe("tab");
-    expect(back.steps.find((x) => x.title === "Ask")?.appSize).toBeUndefined();
-    (file.workflow.steps[0] as { appSize?: string }).appSize = "huge";
-    expect(() => importWorkflow(JSON.stringify(file))).toThrow(/appSize/);
+    expect(back.blocks[0]).not.toHaveProperty("hideInWork");
+    expect(back.blocks[0]).not.toHaveProperty("tile");
+    expect(back.blocks[0].uiSize).toEqual({ width: DEFAULT_UI_SIZE.width, height: 300 });
+    const bad = exportWorkflow(wf);
+    Object.assign(bad.workflow.blocks[0], { location: "moon" });
+    expect(() => importWorkflow(JSON.stringify(bad))).toThrow(/canvas, panel or tab/);
+  });
+
+  it("migrates stored Work-mode fields away", () => {
+    const wf = emptyWorkflow("w");
+    const b = addBlock(wf, { title: "Clock" });
+    Object.assign(b, { hideInWork: true, tile: { cols: 3, height: 500 } });
+    const m = migrate(wf);
+    expect(m.blocks[0]).not.toHaveProperty("tile");
+    expect(m.blocks[0]).not.toHaveProperty("hideInWork");
+    expect(m.blocks[0].uiSize?.height).toBe(500);
+    expect(migrate(m)).toBe(m);
+  });
+
+  it("resolves where a block runs: its own location, the workflow's, else the side panel", () => {
+    const wf = emptyWorkflow("w");
+    const b = addBlock(wf, { title: "A" });
+    expect(blockLocation(wf, b)).toBe("panel");
+    wf.blockLocation = "canvas";
+    expect(blockLocation(wf, b)).toBe("canvas");
+    b.location = "tab";
+    expect(blockLocation(wf, b)).toBe("tab");
+    expect(clampUiSize({ width: 10, height: 99999 })).toEqual({ width: 200, height: 2000 });
+    expect(clampUiSize({ height: 120 }, { width: 500, height: 300 })).toEqual({ width: 500, height: 120 });
   });
 });
 
-describe("runAppStep", () => {
-  const surface = () => {
-    const log: string[] = [];
-    let events: AppRunEvents | null = null;
-    const s: AppSurface & { log: string[]; events: () => AppRunEvents } = {
-      log,
-      events: () => events!,
-      start: (run, e) => {
-        events = e;
-        log.push(`start ${run.size}`);
-      },
-      resize: (size) => log.push(`resize ${size}`),
-      end: () => log.push("end"),
+describe("I/O variables", () => {
+  it("checks values against the type", () => {
+    expect(typeError("a", "text")).toBeNull();
+    expect(typeError(1, "text")).toMatch(/text/);
+    expect(typeError(null, "number")).toBeNull();
+    expect(typeError(Number.NaN, "number")).toMatch(/number/);
+    expect(typeError(true, "boolean")).toBeNull();
+    expect(typeError("b", "select", ["a"])).toMatch(/"a"/);
+    expect(typeError("shot.png", "image")).toBeNull();
+    expect(typeError("data:image/png;base64,AA", "image")).toBeNull();
+    expect(typeError("not a name", "image")).toMatch(/image/);
+    expect(typeError({ x: 1 }, "json")).toBeNull();
+  });
+
+  it("defines inputs as persistent, and refuses values of another type", () => {
+    const wf = emptyWorkflow("w");
+    const s = addBlock(wf, { title: "Clock", mode: "live" });
+    const tz = defineVar(wf, s.id, "timezone", { io: "input", type: "select", options: ["Asia/Tokyo", "Europe/Paris"], initial: "Asia/Tokyo" });
+    expect(tz).toMatchObject({ kind: "persistent", io: "input", type: "select", value: "Asia/Tokyo" });
+    expect(defineVar(wf, s.id, "time", { io: "output", type: "text" }).kind).toBe("dynamic");
+    expect(() => setVar(wf, s.id, "timezone", "Mars/Base")).toThrow(/one of/);
+    setVar(wf, s.id, "timezone", "Europe/Paris");
+    expect(() => defineVar(wf, s.id, "n", { type: "number", initial: "x" })).toThrow(/number/);
+    // A new type that the value doesn't fit resets it.
+    defineVar(wf, s.id, "timezone", { type: "number", initial: 0 });
+    expect(tz.value).toBe(0);
+    defineVar(wf, s.id, "timezone", { io: null, type: null });
+    expect(tz.io).toBeUndefined();
+    expect(tz.type).toBeUndefined();
+  });
+
+  it("exports and imports io, type and options", () => {
+    const wf = emptyWorkflow("w");
+    const s = addBlock(wf, { title: "Clock" });
+    defineVar(wf, s.id, "timezone", { io: "input", type: "select", options: ["UTC"], initial: "UTC" });
+    const back = importWorkflow(JSON.stringify(exportWorkflow(wf)));
+    expect(back.blocks[0].vars?.[0]).toMatchObject({ io: "input", type: "select", options: ["UTC"], value: "UTC" });
+  });
+});
+
+describe("schema 1 → 2", () => {
+  const comp = (name: string, kind: "script" | "html" | "css", content: string) => ({ id: `c_${name}`, name, kind, content, updatedAt: 1 });
+  const v1 = (steps: Array<Record<string, unknown>>, globals: ReturnType<typeof comp>[] = [], edges: Array<{ from: string; to: string }> = []) =>
+    ({ id: "w", name: "Old", description: "", schema: 1, createdAt: 1, updatedAt: 1, view: { x: 0, y: 0, zoom: 1 }, globals, steps, edges }) as never;
+  const step = (id: string, extra: Record<string, unknown>) => ({ id, title: id, instruction: "", position: { x: 0, y: 0 }, components: [], ...extra });
+
+  it("makes a step's entry script main.js", () => {
+    const wf = migrate(v1([step("a", { entry: "run", components: [comp("run", "script", "return 1;"), comp("main.js", "script", "x")] })]));
+    expect(wf.schema).toBe(2);
+    const [a] = wf.blocks;
+    expect(a).not.toHaveProperty("entry");
+    expect(a.components.map((c) => c.name).sort()).toEqual(["main-old.js", "main.js"]);
+    expect(a.components.find((c) => c.name === "main.js")?.content).toBe("return 1;");
+    expect(blockEntry(a)).toEqual({ kind: "script", name: "main.js" });
+  });
+
+  it("loads a global entry with api.lib", () => {
+    const wf = migrate(v1([step("a", { entry: "shared" })], [comp("shared", "script", "return 2;")]));
+    expect(wf.blocks[0].components[0]).toMatchObject({ name: "main.js", content: 'return await api.lib("shared");' });
+  });
+
+  it("splits a step with a script and an app into two connected blocks", () => {
+    const wf = migrate(v1(
+      [step("p", {}), step("a", { entry: "run", startUrl: "https://a.example", appSize: "tab", components: [comp("run", "script", "return 1;"), comp("index.html", "html", "<button onclick=\"workflowApi.step.done(1)\">")] })],
+      [],
+      [{ from: "p", to: "a" }],
+    ));
+    const [p, script, app] = wf.blocks;
+    expect(p.id).toBe("p");
+    expect(script.title).toBe("a (script)");
+    expect(script.startUrl).toBe("https://a.example");
+    expect(blockEntry(script)?.name).toBe("main.js");
+    expect(app.startUrl).toBeUndefined();
+    expect(app).not.toHaveProperty("appSize");
+    expect(app.components.map((c) => c.name)).toEqual(["index.html"]);
+    expect(app.components[0].content).toContain("api.done(1)");
+    expect(wf.edges).toEqual([{ from: "p", to: script.id }, { from: script.id, to: "a" }]);
+    expect(runOrder(wf).map((b) => b.id)).toEqual(["p", script.id, "a"]);
+  });
+
+  it("rewrites workflowApi calls", () => {
+    expect(migrateAppCode("window.workflowApi.step.done(x); workflowApi.step.resize('full'); workflowApi.vars.get('a'); const w = workflowApi;"))
+      .toBe("api.done(x); api.ui.resize('full'); api.vars.get('a'); const w = api;");
+  });
+
+  it("leaves schema 2 alone", () => {
+    const wf = emptyWorkflow("w");
+    expect(migrate(wf)).toBe(wf);
+  });
+
+  it("imports version 1 workflow and step files", () => {
+    const wf1 = {
+      format: "agent-browser-toolkit/workflow", version: 1, exportedAt: "", summary: "", requires: { backends: [], tools: [] },
+      workflow: { name: "Old", description: "", schema: 1, globals: [], edges: [], steps: [{ id: "x", title: "Ask", instruction: "", entry: "run", appSize: "full", components: [{ name: "run", kind: "script", content: "return 1;" }, { name: "index.html", kind: "html", content: "<p>" }] }] },
     };
-    return s;
-  };
-  const run: AppStepRun = { step: { id: "s", title: "S", input: 1 }, size: "panel", handle: async () => null };
-  const tick = () => new Promise((r) => setTimeout(r, 0));
-
-  it("resolves with done and ends the surface", async () => {
-    const panel = surface();
-    const p = runAppStep(run, new AbortController().signal, { panel, tab: surface() });
-    await tick();
-    panel.events().done({ ok: 1 });
-    await expect(p).resolves.toEqual({ ok: 1 });
-    expect(panel.log).toEqual(["start panel", "end"]);
-  });
-
-  it("moves between panel and tab, ignoring the surface it left", async () => {
-    const panel = surface();
-    const tab = surface();
-    const p = runAppStep({ ...run, size: "tab" }, new AbortController().signal, { panel, tab });
-    await tick();
-    const old = tab.events();
-    old.resize("full");
-    await tick();
-    old.done("stale");
-    panel.events().resize("panel");
-    panel.events().fail("nope");
-    await expect(p).rejects.toThrow("nope");
-    expect(tab.log).toEqual(["start tab", "end"]);
-    expect(panel.log).toEqual(["start full", "resize panel", "end"]);
-  });
-
-  it("rejects with AbortError on Stop and on cancel", async () => {
-    const ctrl = new AbortController();
-    const panel = surface();
-    const p = runAppStep(run, ctrl.signal, { panel, tab: surface() });
-    await tick();
-    ctrl.abort();
-    await expect(p).rejects.toMatchObject({ name: "AbortError" });
-    const q = runAppStep(run, new AbortController().signal, { panel, tab: surface() });
-    await tick();
-    panel.events().cancel();
-    await expect(q).rejects.toMatchObject({ name: "AbortError" });
-  });
-
-  it("falls back to the panel when the tab can't open", async () => {
-    const panel = surface();
-    const tab = { start: () => Promise.reject(new Error("no tab")), end: () => {} };
-    const p = runAppStep({ ...run, size: "tab" }, new AbortController().signal, { panel, tab });
-    await tick();
-    await tick();
-    panel.events().done(2);
-    await expect(p).resolves.toBe(2);
+    const back = importWorkflow(JSON.stringify(wf1));
+    expect(back.untrusted).toBe(true);
+    expect(back.blocks.map((b) => b.title)).toEqual(["Ask (script)", "Ask"]);
+    expect(back.edges).toEqual([{ from: back.blocks[0].id, to: back.blocks[1].id }]);
+    const step1 = { format: "agent-browser-toolkit/workflow-step", version: 1, exportedAt: "", summary: "", requires: { backends: [], tools: [] }, step: wf1.workflow.steps[0], globals: [] };
+    const imported = importBlock(JSON.stringify(step1));
+    expect(imported.blocks).toHaveLength(2);
+    expect(imported.edges).toHaveLength(1);
+    expect(() => importWorkflow(JSON.stringify({ ...wf1, workflow: { ...wf1.workflow, steps: [{ ...wf1.workflow.steps[0], entry: "gone" }] } }))).toThrow(/entry/);
   });
 });

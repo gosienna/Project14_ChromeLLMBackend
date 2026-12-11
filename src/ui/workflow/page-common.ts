@@ -1,0 +1,61 @@
+// Parts shared by the workflow tab (page.ts) and a block's own tab (block-view.ts): the I/O cards'
+// host, the backend fallback, and the "Ask first" tool prompt shown over the page.
+
+import { h } from "../dom";
+import type { IoCardHost } from "./io-card";
+import { resolveFile, setVar, type Workflow } from "./model";
+import { getFileBlob } from "./store";
+
+/** The backend the user last picked in the playground, else the first one set up. */
+export function fallbackBackend(backends: Array<[string, string]>): string {
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem("playground.backend");
+  } catch {
+    /* storage unavailable */
+  }
+  return backends.some(([b]) => b === saved) ? saved! : (backends[0]?.[0] ?? "local");
+}
+
+/** I/O cards edit variables and show files of the workflow `wf()` returns. */
+export function cardHost(wf: () => Workflow, commit: () => void): IoCardHost {
+  /** Object URLs of file bytes, by `${id}:${updatedAt}`. */
+  const urls = new Map<string, string>();
+  return {
+    wf,
+    set: (s, name, value) => {
+      setVar(wf(), s, name, value);
+      commit();
+    },
+    fileUrl: async (s, name) => {
+      const found = resolveFile(wf(), s, name);
+      if (!found) return null;
+      const key = `${found.file.id}:${found.file.updatedAt}`;
+      const have = urls.get(key);
+      if (have) return have;
+      const blob = await getFileBlob(wf().id, found.file.id);
+      if (!blob) return null;
+      const url = URL.createObjectURL(blob);
+      urls.set(key, url);
+      return url;
+    },
+  };
+}
+
+/** "Block … wants to run <tool>": Run / Deny, over the page. */
+export function confirmModal(name: string, args: Record<string, unknown>, who: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const answer = (ok: boolean) => {
+      overlay.remove();
+      resolve(ok);
+    };
+    const overlay = h("div", { class: "wf-modal", role: "dialog", "aria-modal": "true", "aria-label": "Allow a tool" },
+      h("div", { class: "card stack wf-modal-box" },
+        h("p", {}, `Block “${who}” wants to run `, h("code", {}, name)),
+        h("pre", { class: "pg-tool-args" }, JSON.stringify(args, null, 2)),
+        h("div", { class: "row" },
+          h("button", { type: "button", class: "primary", onclick: () => answer(true) }, "Run"),
+          h("button", { type: "button", onclick: () => answer(false) }, "Deny"))));
+    document.body.append(overlay);
+  });
+}

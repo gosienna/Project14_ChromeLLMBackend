@@ -140,8 +140,11 @@ export function testHarness() {
         T.dom(cmd, args);
     return {
       api: a,
-      /** Render an app: t.app(), t.app("global"), t.app({ scope, input }). */
-      app: (o?: unknown) => T.app(typeof o === "string" ? { scope: o } : (o ?? {})),
+      /** Run a block off-screen: t.block(), t.block({ input }), t.block("Clock", { input }). */
+      block: (target?: unknown, o?: unknown) => (target !== null && typeof target === "object" ? T.block(null, target) : T.block(target ?? null, o ?? {})),
+      /** Set an input variable of the block under test (its watchers fire), and read an output. */
+      setInput: (name: string, value: unknown) => T.setInput(name, value === undefined ? null : value),
+      output: (name: string) => T.output(name),
       click: dom("click"),
       type: dom("type"),
       select: dom("select"),
@@ -157,10 +160,10 @@ export function testHarness() {
       outline: dom("outline"),
       html: dom("html"),
       evaluate: (code: unknown) => T.dom("evaluate", [typeof code === "function" ? `(${String(code)})()` : String(code)]),
-      /** An app step's result once its app calls workflowApi.step.done / fail. */
+      /** A once block's output once it ends (api.done, or main.js's return value); throws on api.fail. */
       done: (ms?: number) => T.done(ms ?? 5000),
-      /** Run a step script: t.step(), t.step({ input }), t.step("Step 2", { input, script }). */
-      step: (target?: unknown, o?: unknown) => (target !== null && typeof target === "object" ? T.step(null, target) : T.step(target ?? null, o ?? {})),
+      /** Wait (ms) for timers and listeners in the block. */
+      wait: (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, Math.min(30_000, Number(ms) || 0)))),
       tool: (name: string, args?: unknown) => T.tool(name, args ?? {}),
       module: (name: string) => a.module(name),
       real: (...kinds: string[]) => T.real(kinds),

@@ -41,7 +41,7 @@ const fileInput = h("input", { type: "file", accept: ".json,application/json", h
 } });
 
 function card(wf: Workflow) {
-  const components = wf.globals.length + wf.steps.reduce((n, s) => n + s.components.length, 0);
+  const components = wf.globals.length + wf.blocks.reduce((n, s) => n + s.components.length, 0);
   return h("article", { class: "card wf-card" },
     h("div", { class: "row" },
       h("h2", {}, h("a", { href: `workflow.html?id=${encodeURIComponent(wf.id)}`, onclick: (e: Event) => {
@@ -50,7 +50,7 @@ function card(wf: Workflow) {
       } }, wf.name)),
       wf.untrusted ? h("span", { class: "small warn-text" }, "imported · scripts not allowed yet") : ""),
     wf.description ? h("p", { class: "small" }, wf.description) : "",
-    h("p", { class: "small muted" }, `${wf.steps.length} step${wf.steps.length === 1 ? "" : "s"} · ${components} component${components === 1 ? "" : "s"} · updated ${fmtTime(wf.updatedAt)}`),
+    h("p", { class: "small muted" }, `${wf.blocks.length} block${wf.blocks.length === 1 ? "" : "s"} · ${components} component${components === 1 ? "" : "s"} · updated ${fmtTime(wf.updatedAt)}`),
     h("div", { class: "row" },
       h("button", { type: "button", class: "primary", onclick: () => void openWorkflow(wf.id) }, "Open"),
       h("button", { type: "button", onclick: async () => {
@@ -86,7 +86,7 @@ app.append(
     h("div", { class: "row" }, modeTabs("workflows"), h("span", { class: "pg-spacer" }), h("a", { href: "options.html", class: "small" }, "Settings")),
     h("h1", {}, "Workflows"),
     h("p", { class: "muted small" },
-      "A workflow is a canvas of steps. Each step has its own scripts, datasets, HTML and CSS, and can open tabs, use the browser tools and call the LLM; global components are shared by every step. Build them by chatting with the model, run them, and export them as one file to share."),
+      "A workflow is a canvas of blocks. Each block has its own scripts, datasets, HTML and CSS, and can open tabs, use the browser tools and call the LLM; global components are shared by every block. Build them by chatting with the model, run them, and export them as one file to share."),
     h("div", { class: "row" },
       h("button", { type: "button", class: "primary", onclick: () => void create() }, "New workflow"),
       h("button", { type: "button", onclick: () => fileInput.click() }, "Import…"),
