@@ -23,8 +23,8 @@ import { parsePageRequest } from "../src/shared/protocol";
 import { defaultSite } from "../src/shared/settings";
 import type { ToolContext } from "../src/ui/tools/builtin";
 import { WORKFLOW_TOOLS, type WorkflowHost } from "../src/ui/tools/workflow";
-import { composeApp } from "../src/ui/workflow/app";
-import { activeModules, emptyWorkflow, GLOBAL, setModuleActive, writeComponent, type Workflow } from "../src/ui/workflow/model";
+import { composeBlock } from "../src/ui/workflow/block-doc";
+import { activeModules, addBlock, emptyWorkflow, GLOBAL, setModuleActive, writeComponent, type Workflow } from "../src/ui/workflow/model";
 import { exportWorkflow, importWorkflow } from "../src/ui/workflow/portable";
 
 const UMD = `!function(t,e){"object"==typeof exports&&"undefined"!=typeof module?module.exports=e():(t=t||self).Fixture=e()}(this,function(){return{ok:true}});`;
@@ -223,17 +223,19 @@ describe("workflows and modules", () => {
     expect(() => importWorkflow(withMods([{ name: "a b" }]))).toThrow(/module name/);
   });
 
-  it("apps get active modules before their own scripts", async () => {
+  it("blocks get active modules before their own scripts", async () => {
     const wf = emptyWorkflow("w");
-    writeComponent(wf, GLOBAL, "index.html", "html", '<html><head><script src="app.js"></script></head><body></body></html>');
+    const b = addBlock(wf, { title: "App" });
+    writeComponent(wf, b.id, "index.html", "html", '<html><head><script src="app.js"></script></head><body></body></html>');
     writeComponent(wf, GLOBAL, "app.js", "script", "document.body.textContent = Fixture.ok;");
     const m = await mod("alpha", { files: [await moduleFile("alpha.js", `${UMD}/*</script>*/`)] });
-    const html = composeApp(wf, GLOBAL, [m])!.html;
+    const run = { input: null, running: true };
+    const html = composeBlock(wf, b, [m], run)!.html;
     const lib = html.indexOf('data-module="alpha"');
     expect(lib).toBeGreaterThan(-1);
     expect(lib).toBeLessThan(html.indexOf('data-component="app.js"'));
     expect(html).toContain("<\\/script");
-    expect(composeApp(wf, GLOBAL)!.html).not.toContain("data-module");
+    expect(composeBlock(wf, b, [], run)!.html).not.toContain("data-module");
   });
 
   it("the model can list and activate modules", async () => {
@@ -244,9 +246,10 @@ describe("workflows and modules", () => {
       get: () => wf,
       scope: () => GLOBAL,
       commit: () => {},
-      runStep: async () => ({ status: "ok", startedAt: 0, ms: 1, logs: [] }),
+      runBlock: async () => ({ status: "ok", startedAt: 0, ms: 1, logs: [] }),
       openTab: async (_id, url) => ({ tabId: 1, url }),
-      previewApp: async () => "ok",
+      previewBlock: async () => "ok",
+      stopBlock: () => {},
       backends: async () => ["local"],
       fileBlob: async () => undefined,
       deleteFile: async () => {},

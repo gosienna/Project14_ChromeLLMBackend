@@ -1,52 +1,84 @@
-// Runs workflow steps: open the step's start URL, then execute its entry script in the sandbox
-// page with the step API (input, llm, tool, data, vars, files, read, lib, log, tabs). Apps get a subset of the
-// same API (app.ts APP_METHODS). Tabs a run opens are tracked in a RunContext that lasts for the
-// page, so a tab step 1 logged in to is still the current tab for step 2.
+// Runs workflow blocks. Every block runs in its own app-sandbox frame (blocks.ts) with one api
+// (block-doc.ts), served here by handler(): llm, read, log, data, vars, files, tool, tabs. A
+// preview gets the reads and harmless writes; a running block also gets tools, tabs and deletes.
+// A "once" block ends with an output (api.done, or main.js's return value); a "live" block keeps
+// running until it is stopped. Tabs a run opens are tracked in a RunContext that lasts for the
+// page, so a tab block 1 logged in to is still the current tab for block 2.
+//
+// Where a block runs: the workflow tab runs blocks on the canvas or in the side panel itself, and
+// hands a block that belongs in its own tab (or already runs in another page) to that page through
+// `remote` (presence.ts). A block running for real holds its lock, so it runs in one place only.
 
 import { IMAGE_MIME_TYPES, MAX_IMAGE_BASE64, MAX_IMAGES_PER_MESSAGE, type ChatMessage, type ImageInput, type SessionInfo } from "../../shared/protocol";
+import type { BankModule } from "../../shared/modules";
 import { send as uiSend } from "../dom";
 import type { LlmClient } from "../llm-client";
 import type { ToolRecord } from "../tools/registry";
-import { runTool, Sandbox } from "../tools/run";
-import { activeModuleLib, ModuleToolRunner } from "./modules";
+import { runTool } from "../tools/run";
+import { BlockRunner, LlmGate, type RunningBlock } from "./blocks";
+import { ModuleToolRunner } from "./modules";
 import { blobToDataUrl, bytesToBase64, deleteFile, describeFile, readFile, saveFile, sniffImageMime, toBlob } from "./data-files";
-import type { AppStepRun } from "./step-channel";
-import { GLOBAL, isAppStep, predecessors, resolveBackend, resetVars, resolveComponent, resolveVar, runOrder, setVar, defineVar, deleteVar, visibleFiles, visibleVars, previewValue, VARIABLE_KINDS, type VariableKind, writeComponent, type RunRecord, type Scope, type Step, type Workflow } from "./model";
+import { blockEntry, blockLocation, blockMode, GLOBAL, predecessors, resolveBackend, resetVars, resolveComponent, resolveVar, runOrder, setVar, defineVar, deleteVar, visibleFiles, visibleVars, previewValue, varDefinition, type Block, type BlockLocation, type UiSize, writeComponent, type RunRecord, type Scope, type Workflow } from "./model";
 
 type Args = Record<string, unknown>;
 
-export const STEP_TIMEOUT_MS = 10 * 60_000;
+/** How long a headless once block may run; a block with a UI waits for the user as long as it takes. */
+export const BLOCK_TIMEOUT_MS = 10 * 60_000;
 const TAB_LOAD_TIMEOUT_MS = 30_000;
 const MAX_LOGS = 500;
 const MAX_LOG_LINE = 2000;
-
-export const STEP_METHODS = [
-  "llm", "tool", "data.get", "data.set", "read", "log",
-  "vars.get", "vars.set", "vars.define", "vars.list", "vars.delete",
-  "files.list", "files.get", "files.dataUrl", "files.save", "files.delete",
-  "tabs.open", "tabs.list", "tabs.close", "tabs.use", "tabs.current",
-  "modules.code",
-];
 
 export interface RuntimeHost {
   get(): Workflow;
   commit(): void;
   client: LlmClient;
-  /** Backend used when neither the step nor the workflow names one. */
+  /** Backend used when neither the block nor the workflow names one. */
   fallbackBackend(): string;
-  /** Ask the user before a tool marked "ask first" runs from a step. */
-  confirmTool(rec: ToolRecord, args: Args, stepId: string): Promise<boolean>;
-  /**
-   * Show an app step's app until it ends the step (workflowApi.step.done / fail); resolves with
-   * its output. `signal` aborts on Stop. Only the canvas runs app steps.
-   */
-  runApp?(run: AppStepRun, signal: AbortSignal): Promise<unknown>;
-  onLog?(stepId: string, line: string): void;
-  onState?(stepId: string, state: StepState): void;
+  /** Ask the user before a tool marked "ask first" runs from a block. */
+  confirmTool(rec: ToolRecord, args: Args, blockId: string): Promise<boolean>;
+  /** The workflow's active modules with their code (preloaded in every block). */
+  modules(): Promise<BankModule[]>;
+  onLog?(blockId: string, line: string): void;
+  onState?(blockId: string, state: BlockState): void;
+  /** The running blocks changed (one started, ended or reported an error). */
+  framesChanged?(): void;
+  /** A block asked for another UI size on the canvas (api.ui.resize). */
+  resizeUi?(blockId: string, size: Partial<UiSize>): void;
+  /** Take a block's lock before it runs for real (presence.ts claimBlock); null: another page has it. */
+  claim?(blockId: string, waitMs: number): Promise<(() => void) | null>;
+  /** Other pages: a block's own tab, or a page that runs a block now. Absent in a block's own tab. */
+  remote?: RemoteBlocks;
+  /** A block is about to run in this page, shown at `where` (canvas or side panel). */
+  place?(blockId: string, where: BlockLocation): void;
+  /** Where this page shows a block it runs (canvas or side panel). */
+  placement?(blockId: string): BlockLocation | undefined;
 }
 
-/** "waiting": an app step's app is waiting for the user. */
-export type StepState = "running" | "waiting" | "idle";
+/** A run as another page reports it: the record (a live block: its start) and a live block's report. */
+export interface RunResult {
+  record: RunRecord;
+  report?: string;
+}
+
+/** Running blocks in other pages (presence.ts). */
+export interface RemoteBlocks {
+  /** The page that runs `blockId` now, if another one does. */
+  owner(blockId: string): { page: string; location: BlockLocation } | undefined;
+  /** Ask that page to run it. */
+  request(page: string, blockId: string, input: unknown): Promise<RunResult>;
+  /** Open the block's own tab and run it there. */
+  runInNewTab(blockId: string, input: unknown, active: boolean): Promise<RunResult>;
+  /** Stop it where it runs and wait until it let go. */
+  stopAndWait(blockId: string): Promise<void>;
+  /** Stop this workflow's blocks in every other page. */
+  stopAll(): void;
+}
+
+/** How long a page waits for a block's lock (another page may be letting go of it). */
+const CLAIM_WAIT_MS = 3000;
+
+/** "waiting": a once block's UI is waiting for the user; "live": a live block is running. */
+export type BlockState = "running" | "waiting" | "live" | "idle";
 
 /** Tabs opened by workflow runs on this page; `current` is what browser tools default to. */
 export class RunContext {
@@ -158,7 +190,7 @@ export async function imageInput(ref: unknown, readNamed: (name: string) => Prom
   return { mimeType: mime as ImageInput["mimeType"], data };
 }
 
-/** A step's input as kept in its run record: as is, or a preview when it is large. */
+/** A block's input as kept in its run record: as is, or a preview when it is large. */
 const RECORD_INPUT_BYTES = 20_000;
 function forRecord(input: unknown): unknown {
   let text: string | undefined;
@@ -173,19 +205,83 @@ function forRecord(input: unknown): unknown {
 
 export class Runtime {
   readonly ctx = new RunContext();
-  private sandbox = new Sandbox();
-  /** Tools of the workflow's active modules (step scripts' api.tool and the canvas chat). */
+  readonly runner: BlockRunner;
+  /** Tools of the workflow's active modules (blocks' api.tool and the canvas chat). */
   readonly moduleTools = new ModuleToolRunner();
   private requests = new Set<string>();
-  /** App steps in progress (Stop aborts them). */
-  private appRuns = new Set<AbortController>();
+  /** A once run in progress: one block, or "all" for the whole workflow. */
   private running: string | null = null;
   private stopped = false;
+  /** Live blocks' LLM gates, by block id. */
+  private gates = new Map<string, LlmGate>();
+  /** Locks this page holds, by block id; `run` is the run holding it (a restart takes it over). */
+  private claims = new Map<string, { release: () => void; run: symbol }>();
 
-  constructor(private host: RuntimeHost) {}
+  constructor(
+    private host: RuntimeHost,
+    /** Where block frames live (FrameLayer.element). */
+    layer: HTMLElement,
+  ) {
+    this.runner = new BlockRunner(
+      {
+        get: () => this.host.get(),
+        modules: () => this.host.modules(),
+        handler: (block, o) => this.handler(block.id, o.log, { running: o.running, blockId: block.id, ...(blockMode(block) === "live" && o.running ? { gate: this.gate(block.id) } : {}) }),
+        log: (id, line) => this.host.onLog?.(id, line),
+        changed: () => this.host.framesChanged?.(),
+        resize: (id, size) => this.host.resizeUi?.(id, size),
+      },
+      layer,
+    );
+  }
 
+  /** A once run (a block or the whole workflow) is in progress. */
   get busy() {
     return this.running !== null;
+  }
+
+  /** Live blocks running now. */
+  get live(): RunningBlock[] {
+    return this.runner.active.filter((b) => b.mode === "live");
+  }
+
+  private gate(id: string): LlmGate {
+    let g = this.gates.get(id);
+    if (!g) this.gates.set(id, (g = new LlmGate()));
+    return g;
+  }
+
+  /** Hold the block's lock for run `run` (taking over this page's own hold on it, on a restart). */
+  private async claim(blockId: string, run: symbol): Promise<void> {
+    const held = this.claims.get(blockId);
+    if (held) {
+      held.run = run;
+      return;
+    }
+    if (!this.host.claim) return;
+    const release = await this.host.claim(blockId, CLAIM_WAIT_MS);
+    if (!release) throw new Error("This block is running in another tab: stop it there, or run it there");
+    // Another run of it may have claimed it while this one waited.
+    const now = this.claims.get(blockId);
+    if (now) {
+      release();
+      now.run = run;
+      return;
+    }
+    this.claims.set(blockId, { release, run });
+  }
+
+  /** Let go of the block's lock, if run `run` still holds it. */
+  private unclaim(blockId: string, run: symbol) {
+    const held = this.claims.get(blockId);
+    if (!held || held.run !== run) return;
+    this.claims.delete(blockId);
+    held.release();
+  }
+
+  /** Blocks this page runs for real now. */
+  get claimed(): string[] {
+    return [...this.claims.keys()];
   }
 
   /**
@@ -234,19 +330,21 @@ export class Runtime {
   }
 
   /**
-   * Serve one api call from a step script (`stepScope` = its step) or an app (`app` = true: only
-   * APP_METHODS, unless `appStep`: the app is running as its step and gets the step methods too,
-   * except modules.code). `opened` collects the tabs this step opened.
+   * Serve one api call from a block in `scope`. `running`: the block runs for real (a preview gets
+   * only reads and harmless writes; tools, tabs and deletes need a run). `gate`: a live block's
+   * LLM gate. `opened` collects the tabs this run opened.
    */
-  handler(scope: Scope, log: (line: string) => void, opts: { app?: boolean; appStep?: boolean; opened?: Set<number>; stepId?: string } = {}) {
+  handler(scope: Scope, log: (line: string) => void, opts: { running?: boolean; opened?: Set<number>; blockId?: string; gate?: LlmGate } = {}) {
     const wf = () => this.host.get();
     return async (method: string, a: unknown[]): Promise<unknown> => {
       switch (method) {
         case "log":
           log(fmt(a));
           return null;
-        case "llm":
-          return this.llm(resolveBackend(wf(), scope, this.host.fallbackBackend()), a[0], scope);
+        case "llm": {
+          const call = () => this.llm(resolveBackend(wf(), scope, this.host.fallbackBackend()), a[0], scope);
+          return opts.gate ? opts.gate.run(call) : call();
+        }
         case "read": {
           const found = resolveComponent(wf(), scope, String(a[0] ?? ""));
           if (!found) throw new Error(`No component "${a[0]}"`);
@@ -271,25 +369,13 @@ export class Runtime {
         case "vars.get":
           return resolveVar(wf(), scope, String(a[0] ?? ""))?.variable.value ?? null;
         case "vars.list":
-          return visibleVars(wf(), scope).map(({ variable: v, scope: s }) => ({ name: v.name, kind: v.kind, value: v.value, scope: s === GLOBAL ? "global" : "private", description: v.description }));
+          return visibleVars(wf(), scope).map(({ variable: v, scope: s }) => ({ name: v.name, kind: v.kind, value: v.value, scope: s === GLOBAL ? "global" : "private", description: v.description, ...(v.io ? { io: v.io } : {}), ...(v.type ? { type: v.type } : {}), ...(v.options ? { options: v.options } : {}) }));
         case "vars.set": {
           const name = String(a[0] ?? "");
           const r = setVar(wf(), scope, name, a[1] === undefined ? null : a[1]);
           this.host.commit();
           log(`var ${name} = ${previewValue(r.variable.value)}${r.created ? " (new, dynamic)" : ""}`);
           return r.variable.value;
-        }
-        case "vars.define": {
-          const name = String(a[0] ?? "");
-          const o = (a[1] && typeof a[1] === "object" ? a[1] : {}) as { kind?: unknown; initial?: unknown; description?: unknown; global?: unknown };
-          if (o.kind !== undefined && !VARIABLE_KINDS.includes(o.kind as VariableKind)) throw new Error(`kind is "persistent" or "dynamic"`);
-          const v = defineVar(wf(), o.global === true ? GLOBAL : scope, name, {
-            ...(o.kind ? { kind: o.kind as VariableKind } : {}),
-            ...(o.initial !== undefined ? { initial: o.initial } : {}),
-            ...(typeof o.description === "string" ? { description: o.description } : {}),
-          });
-          this.host.commit();
-          return { name: v.name, kind: v.kind, value: v.value };
         }
         case "files.list":
           return visibleFiles(wf(), scope).map(({ file, scope: s }) => describeFile(file, s));
@@ -305,8 +391,14 @@ export class Runtime {
           return { ok: true, ...describeFile(r.file, r.scope) };
         }
       }
-      if (opts.app && !opts.appStep) throw new Error(`workflowApi.${method} works only while the app runs as its step`);
+      if (!opts.running) throw new Error(`api.${method} works only while the block runs (Run it; a preview only shows it)`);
       switch (method) {
+        case "vars.define": {
+          const name = String(a[0] ?? "");
+          const v = defineVar(wf(), (a[1] as { global?: unknown } | undefined)?.global === true ? GLOBAL : scope, name, varDefinition(a[1]));
+          this.host.commit();
+          return { name: v.name, kind: v.kind, value: v.value, ...(v.io ? { io: v.io } : {}), ...(v.type ? { type: v.type } : {}) };
+        }
         case "vars.delete": {
           const found = resolveVar(wf(), scope, String(a[0] ?? ""));
           if (!found) throw new Error(`No variable "${a[0]}" is visible here`);
@@ -317,9 +409,6 @@ export class Runtime {
         case "files.delete":
           await deleteFile(wf(), scope, String(a[0] ?? ""), () => this.host.commit());
           return { ok: true };
-        case "modules.code":
-          if (opts.app) throw new Error("Apps get their modules preloaded");
-          return activeModuleLib(wf(), String(a[0] ?? ""));
         case "tool": {
           const name = String(a[0] ?? "");
           const args = (a[1] && typeof a[1] === "object" ? a[1] : {}) as Args;
@@ -328,7 +417,7 @@ export class Runtime {
           const moduleResult = await this.moduleTools.run(wf(), name, args);
           if (moduleResult) return moduleResult.value;
           return runTool(name, args, {
-            confirm: (rec, args) => this.host.confirmTool(rec, args, opts.stepId ?? ""),
+            confirm: (rec, args) => this.host.confirmTool(rec, args, opts.blockId ?? ""),
             webSearch: (args) => uiSend({ type: "tool:web_search", args }),
             defaultTabId: () => this.ctx.current,
             denyGroups: ["workflow"],
@@ -373,113 +462,245 @@ export class Runtime {
     };
   }
 
-  /** The input a step receives: its predecessors' last outputs (one value, or a list for several). */
-  inputFor(step: Step, outputs?: Map<string, unknown>): unknown {
-    const preds = predecessors(this.host.get(), step.id);
+  /** The input a block receives: its predecessors' last outputs (one value, or a list for several). */
+  inputFor(block: Block, outputs?: Map<string, unknown>): unknown {
+    const preds = predecessors(this.host.get(), block.id);
     const values = preds.map((p) => (outputs?.has(p.id) ? outputs.get(p.id) : (p.lastRun?.output ?? null)));
     return values.length === 0 ? null : values.length === 1 ? values[0] : values;
   }
 
-  async runStep(stepId: string, outputs?: Map<string, unknown>): Promise<RunRecord> {
-    const wf = this.host.get();
-    const step = wf.steps.find((s) => s.id === stepId);
-    if (!step) throw new Error("That step no longer exists");
-    if (wf.untrusted) throw new Error("This workflow was imported: review its scripts and click Allow scripts first");
-    if (this.running && this.running !== "all") throw new Error("A step is already running");
-    const logs: string[] = [];
-    const log = (line: string) => {
-      if (logs.length < MAX_LOGS) logs.push(line);
-      this.host.onLog?.(step.id, line);
+  private record(blockId: string, r: RunRecord) {
+    // The block may have been deleted meanwhile.
+    const live = this.host.get().blocks.find((s) => s.id === blockId);
+    if (!live) return;
+    live.lastRun = r;
+    this.host.commit();
+  }
+
+  private logger(blockId: string, logs: string[]) {
+    return (line: string) => {
+      if (logs.length < MAX_LOGS) logs.push(line.slice(0, MAX_LOG_LINE));
+      this.host.onLog?.(blockId, line);
     };
+  }
+
+  /**
+   * Run a block. A once block runs to its output (the record says how it went); a live block is
+   * started and keeps running (the record is its start; Stop or a failure updates it).
+   */
+  async runBlock(blockId: string, outputs?: Map<string, unknown>, opts: { in?: BlockLocation } = {}): Promise<RunRecord> {
+    return (await this.run(blockId, outputs, opts)).record;
+  }
+
+  /**
+   * Run a block where it belongs. If another page runs it now, that page runs it again, unless
+   * `opts.in` names another location: then it moves (stops there, starts at `in`). Otherwise it
+   * runs at `in`, else its location: its own tab (opened for the run), or here (canvas or panel).
+   * `opts.input` replaces the predecessors' outputs (a run another page asked for).
+   */
+  async run(blockId: string, outputs?: Map<string, unknown>, opts: { in?: BlockLocation; input?: { value: unknown } } = {}): Promise<RunResult> {
+    const wf = this.host.get();
+    const block = wf.blocks.find((s) => s.id === blockId);
+    if (!block) throw new Error("That block no longer exists");
+    if (wf.untrusted) throw new Error("This workflow was imported: review its code and click Allow scripts first");
+    const remote = this.host.remote;
+    if (remote) {
+      // Running here: between the canvas and the side panel it only moves (it keeps running).
+      if (opts.in && opts.in !== "tab" && this.runner.get(blockId)?.running) {
+        this.host.place?.(blockId, opts.in);
+        return { record: { status: "ok", startedAt: Date.now(), ms: 0, logs: [`moved to the ${opts.in === "canvas" ? "canvas" : "side panel"}`] }, report: "ok" };
+      }
+      const input = opts.input ? opts.input.value : this.inputFor(block, outputs);
+      const owner = remote.owner(blockId);
+      if (owner && (!opts.in || opts.in === owner.location)) return this.remotely(block, () => remote.request(owner.page, blockId, input));
+      if (owner) await remote.stopAndWait(blockId);
+      // Run again where it runs here now, unless asked for another location.
+      const here = this.runner.get(blockId)?.running ? this.host.placement?.(blockId) : undefined;
+      const where = opts.in ?? here ?? blockLocation(wf, block);
+      if (where === "tab") {
+        if (this.runner.get(blockId)) this.runner.stop(blockId, "Moved to its own tab");
+        return this.remotely(block, () => remote.runInNewTab(blockId, input, !!blockEntry(block) && (blockEntry(block)!.kind === "html" || blockMode(block) === "live")));
+      }
+      this.host.place?.(blockId, where);
+      opts = { ...opts, input: { value: input } };
+    }
+    if (blockMode(block) === "live") return this.startLive(blockId, outputs, opts.input);
+    return { record: await this.runOnce(blockId, outputs, opts.input) };
+  }
+
+  /** A run in another page, counted as this page's run (Run workflow waits for a once block). */
+  private async remotely(block: Block, fn: () => Promise<RunResult>): Promise<RunResult> {
+    const once = blockMode(block) === "once";
+    const wasAll = this.running === "all";
+    if (once && this.running && !wasAll) throw new Error("A block is already running");
+    if (once && !wasAll) {
+      this.running = block.id;
+      this.stopped = false;
+    }
+    const startedAt = Date.now();
+    try {
+      return await fn();
+    } catch (e) {
+      return { record: { status: this.stopped ? "stopped" : "error", startedAt, ms: Date.now() - startedAt, error: (e as Error).message, logs: [] } };
+    } finally {
+      if (once && !wasAll) this.running = null;
+    }
+  }
+
+  /** Run a once block here, to its output. */
+  private async runOnce(blockId: string, outputs?: Map<string, unknown>, given?: { value: unknown }): Promise<RunRecord> {
+    const wf = this.host.get();
+    const block = wf.blocks.find((s) => s.id === blockId);
+    if (!block) throw new Error("That block no longer exists");
+    if (this.running && this.running !== "all") throw new Error("A block is already running");
+    const logs: string[] = [];
+    const log = this.logger(block.id, logs);
     const opened = new Set<number>();
     const startedAt = Date.now();
     const wasAll = this.running === "all";
     if (!wasAll) {
-      this.running = step.id;
+      this.running = block.id;
       this.stopped = false;
     }
-    this.host.onState?.(step.id, "running");
-    // The step's dynamic variables start over with each run of it.
-    if (resetVars(wf, step.id)) this.host.commit();
-    const input = this.inputFor(step, outputs);
-    const recordedInput = forRecord(input);
+    const run = Symbol(block.id);
     let record: RunRecord;
+    const input = given ? given.value : this.inputFor(block, outputs);
+    const recordedInput = forRecord(input);
+    try {
+      await this.claim(block.id, run);
+    } catch (e) {
+      if (!wasAll) this.running = null;
+      record = { status: "error", startedAt, ms: 0, input: recordedInput, error: (e as Error).message, logs };
+      this.record(blockId, record);
+      return record;
+    }
+    this.host.onState?.(block.id, "running");
+    // The block's dynamic variables start over with each run of it.
+    if (resetVars(wf, block.id)) this.host.commit();
     try {
       let output: unknown = null;
-      if (step.startUrl) {
-        const r = await this.openTab(step.startUrl);
+      if (block.startUrl) {
+        const r = await this.openTab(block.startUrl);
         opened.add(r.tabId);
         log(`opened tab ${r.tabId}: ${r.url}`);
         output = r;
       }
-      if (step.entry) {
-        const found = resolveComponent(wf, step.id, step.entry);
-        if (!found || found.component.kind !== "script") throw new Error(`Entry script "${step.entry}" not found`);
-        output = await this.sandbox.run(found.component.content, {}, {
-          values: { input, step: { id: step.id, title: step.title } },
-          methods: STEP_METHODS,
-          handle: this.handler(step.id, log, { opened, stepId: step.id }),
-          timeoutMs: STEP_TIMEOUT_MS,
-          name: found.component.name,
-        });
-      }
-      if (isAppStep(wf, step)) {
-        if (!this.host.runApp) throw new Error("App steps run on the workflow canvas");
-        const ctrl = new AbortController();
-        this.appRuns.add(ctrl);
-        log("app started: waiting for the user");
-        this.host.onState?.(step.id, "waiting");
-        try {
-          output = await this.host.runApp(
-            {
-              // The app works on what the entry script returned, else on the step's input.
-              step: { id: step.id, title: step.title, input: step.entry ? output : input },
-              size: step.appSize ?? "panel",
-              handle: this.handler(step.id, log, { app: true, appStep: true, opened, stepId: step.id }),
-            },
-            ctrl.signal,
-          );
-        } finally {
-          this.appRuns.delete(ctrl);
+      const entry = blockEntry(block);
+      if (entry) {
+        // Its own handler, so the tabs it opens close with it (closeTabsAfter).
+        const b = await this.runner.start(block, { running: true, input, handle: this.handler(block.id, log, { running: true, opened, blockId: block.id }) });
+        if (b.status === "loading") throw new Error(`The block did not load: ${(await this.runner.report(b, 0)).split("\n").slice(1).join("; ") || "no answer from its frame"}`);
+        if (entry.kind === "html") {
+          log("UI started: waiting for the user");
+          this.host.onState?.(block.id, "waiting");
+          output = await b.result;
+        } else {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          output = await Promise.race([
+            b.result,
+            new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`The block did not finish within ${BLOCK_TIMEOUT_MS / 60_000} min`)), BLOCK_TIMEOUT_MS))),
+          ]).finally(() => clearTimeout(timer));
         }
-        // Never the output itself: an app may return what the user typed (a password, say).
-        log("app finished");
-      } else if (!step.entry && !step.startUrl) {
-        log("Nothing to run: give the step an entry script, a start URL or an app (a private index.html)");
+        // Never the output itself: a UI may return what the user typed (a password, say).
+        log("finished");
+      } else if (!block.startUrl) {
+        log("Nothing to run: give the block a private main.js (code), index.html (a UI) or a start URL");
       }
       record = { status: "ok", startedAt, ms: Date.now() - startedAt, input: recordedInput, output, logs };
     } catch (e) {
       const err = e as Error;
       record = { status: this.stopped || err.name === "AbortError" ? "stopped" : "error", startedAt, ms: Date.now() - startedAt, input: recordedInput, error: err.message, logs };
     } finally {
-      if (step.closeTabsAfter) for (const id of opened) await this.closeTab(id);
+      if (this.runner.get(block.id)?.running) this.runner.stop(block.id, "Finished");
+      if (block.closeTabsAfter) for (const id of opened) await this.closeTab(id);
       if (!wasAll) this.running = null;
-      this.host.onState?.(step.id, "idle");
+      this.unclaim(block.id, run);
+      this.host.onState?.(block.id, "idle");
     }
-    // The step may have been deleted meanwhile.
-    const live = this.host.get().steps.find((s) => s.id === stepId);
-    if (live) {
-      live.lastRun = record;
-      this.host.commit();
-    }
+    this.record(blockId, record);
     return record;
   }
 
-  /** Run every step in order; each step's output feeds the steps after it. Stops at the first error. */
-  async runAll(onStep?: (step: Step, r: RunRecord) => void): Promise<void> {
+  /**
+   * Start a live block (restarting it if it runs). Resolves once it loaded, with its start record
+   * and "ok" or the errors it reported while starting.
+   */
+  async startLive(blockId: string, outputs?: Map<string, unknown>, given?: { value: unknown }): Promise<{ record: RunRecord; report: string }> {
+    const wf = this.host.get();
+    const block = wf.blocks.find((s) => s.id === blockId);
+    if (!block) throw new Error("That block no longer exists");
+    if (wf.untrusted) throw new Error("This workflow was imported: review its code and click Allow scripts first");
+    if (!blockEntry(block)) throw new Error(`Block "${block.title}" has nothing to run: give it a private main.js (code) or index.html (a UI)`);
+    const logs: string[] = [];
+    const log = this.logger(blockId, logs);
+    const startedAt = Date.now();
+    const run = Symbol(blockId);
+    await this.claim(blockId, run);
+    let b: RunningBlock;
+    const input = given ? given.value : this.inputFor(block, outputs);
+    try {
+      if (resetVars(wf, block.id)) this.host.commit();
+      if (block.startUrl) {
+        const r = await this.openTab(block.startUrl);
+        log(`opened tab ${r.tabId}: ${r.url}`);
+      }
+      b = await this.runner.start(block, { running: true, input, handle: this.handler(block.id, log, { running: true, blockId, gate: this.gate(blockId) }) });
+    } catch (e) {
+      this.unclaim(blockId, run);
+      throw e;
+    }
+    this.host.onState?.(blockId, "live");
+    log("live: running until stopped");
+    const end = (status: RunRecord["status"], error?: string) => {
+      if (this.runner.get(blockId) === b) this.runner.stop(blockId, "Ended");
+      this.unclaim(blockId, run);
+      // Restarted: the new run is live.
+      if (!this.runner.get(blockId)?.running) this.host.onState?.(blockId, "idle");
+      this.record(blockId, { status, startedAt, ms: Date.now() - startedAt, input: forRecord(input), ...(error ? { error } : {}), logs });
+    };
+    b.result.then(
+      (output) => {
+        this.record(blockId, { status: "ok", startedAt, ms: Date.now() - startedAt, input: forRecord(input), output, logs });
+        end("ok");
+      },
+      (e: Error) => end(e.name === "AbortError" ? "stopped" : "error", e.name === "AbortError" ? undefined : e.message),
+    );
+    const report = await this.runner.report(b);
+    const record: RunRecord = { status: b.status === "failed" ? "error" : "ok", startedAt, ms: Date.now() - startedAt, input: forRecord(input), logs, ...(report !== "ok" ? { error: report } : {}) };
+    return { record, report };
+  }
+
+  /** Stop one block (a live one, or a once block's UI that the user leaves), here or where it runs. */
+  stopBlock(blockId: string) {
+    if (!this.runner.get(blockId) && this.host.remote?.owner(blockId)) void this.host.remote.stopAndWait(blockId).catch(() => {});
+    this.runner.stop(blockId, "Stopped");
+  }
+
+  /**
+   * Run the whole workflow: global dynamic variables start over, every live block starts, then the
+   * once blocks run in order, each one's output feeding the blocks after it. Stops at the first error.
+   */
+  async runAll(onBlock?: (block: Block, r: RunRecord) => void): Promise<void> {
     if (this.running) throw new Error("A run is already in progress");
     const order = runOrder(this.host.get());
-    // Global dynamic variables start over with each run of the whole workflow.
+    if (this.host.get().untrusted) throw new Error("This workflow was imported: review its code and click Allow scripts first");
     if (resetVars(this.host.get(), GLOBAL)) this.host.commit();
     this.running = "all";
     this.stopped = false;
     const outputs = new Map<string, unknown>();
     try {
-      for (const step of order) {
+      for (const block of order) {
+        if (blockMode(block) !== "live" || !blockEntry(block)) continue;
         if (this.stopped) break;
-        const r = await this.runStep(step.id, outputs);
-        outputs.set(step.id, r.output ?? null);
-        onStep?.(step, r);
+        const r = await this.run(block.id);
+        onBlock?.(block, r.record);
+      }
+      for (const block of order) {
+        if (this.stopped) break;
+        if (blockMode(block) === "live") continue;
+        const r = await this.runBlock(block.id, outputs);
+        outputs.set(block.id, r.output ?? null);
+        onBlock?.(block, r);
         if (r.status !== "ok") break;
       }
     } finally {
@@ -487,13 +708,18 @@ export class Runtime {
     }
   }
 
+  /** Stop everything: the run, every block (live ones too, and those in other pages) and their LLM calls. */
   stop() {
+    this.stopHere();
+    this.host.remote?.stopAll();
+  }
+
+  /** Stop the run and the blocks of this page, and their LLM calls (another page asked). */
+  stopHere() {
     this.stopped = true;
     for (const id of this.requests) this.host.client.abort(id);
     this.requests.clear();
-    for (const c of this.appRuns) c.abort();
-    this.appRuns.clear();
-    this.sandbox.reset("Stopped");
+    this.runner.stopAll("Stopped");
     this.moduleTools.reset();
   }
 }

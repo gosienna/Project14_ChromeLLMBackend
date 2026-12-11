@@ -1,6 +1,6 @@
-// A workflow's active modules (module bank): their tools for the canvas chat and step scripts'
+// A workflow's active modules (module bank): their tools for the canvas chat and block scripts'
 // api.tool(), their code for api.module() and for apps. Tools run in a sandbox on this page, like
-// step scripts; only modules the workflow activated are reachable.
+// block scripts; only modules the workflow activated are reachable.
 
 import { getModule, listModules } from "../../shared/module-store";
 import { findModuleTool, moduleToolDecls, sandboxLib, toolRunCode, type BankModule, type ModuleToolDecl, type SandboxLib } from "../../shared/modules";

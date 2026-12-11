@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { describeStack, errorHead, frameAt, sourceUrl, type SourceInfo } from "../src/shared/stack";
-import { composeApp, locateAppError } from "../src/ui/workflow/app";
-import { addStep, emptyWorkflow, GLOBAL, isTestName, syncEntry, writeComponent } from "../src/ui/workflow/model";
+import { composeBlock, locateAppError } from "../src/ui/workflow/block-doc";
+import { addBlock, blockEntry, emptyWorkflow, GLOBAL, isTestName, writeComponent } from "../src/ui/workflow/model";
 import { TestSession, type TestSessionHost } from "../src/ui/workflow/test-api";
 import { testHarness } from "../src/ui/workflow/test-harness";
 import { shapeReport, testFiles, wrapTestFile, type TestResult } from "../src/ui/workflow/testing";
@@ -28,13 +28,16 @@ describe("stack mapping", () => {
   });
 });
 
-describe("app error locations", () => {
+const run = { input: null, running: true };
+
+describe("block error locations", () => {
   it("tags inlined scripts and inline html scripts with source urls", () => {
     const wf = emptyWorkflow();
+    const b = addBlock(wf);
     writeComponent(wf, GLOBAL, "app.js", "script", "const a = 1;\nnull.x;");
     writeComponent(wf, GLOBAL, "app.test.js", "script", "test('x', () => {})");
-    writeComponent(wf, GLOBAL, "index.html", "html", '<html><body>\n<p>hi</p>\n<script>\nlet x = 1;\nboom();\n</script>\n<script type="application/json">{"a":1}</script>\n<script src="app.js"></script>\n<script src="app.test.js"></script>\n</body></html>');
-    const app = composeApp(wf, GLOBAL)!;
+    writeComponent(wf, b.id, "index.html", "html", '<html><body>\n<p>hi</p>\n<script>\nlet x = 1;\nboom();\n</script>\n<script type="application/json">{"a":1}</script>\n<script src="app.js"></script>\n<script src="app.test.js"></script>\n</body></html>');
+    const app = composeBlock(wf, b, [], run)!;
     expect(app.html).toContain("//# sourceURL=component/app.js");
     expect(app.html).toContain("//# sourceURL=component/index.html-inline-1");
     expect(app.html).not.toContain("index.html-inline-2"); // JSON data is not a script
@@ -50,31 +53,41 @@ describe("app error locations", () => {
     );
   });
 
+  it("maps main.js lines in a headless block", () => {
+    const wf = emptyWorkflow();
+    const b = addBlock(wf);
+    writeComponent(wf, b.id, "main.js", "script", "const a = 1;\nnull.x;\nreturn a;");
+    const doc = composeBlock(wf, b, [], run)!;
+    expect(doc.kind).toBe("script");
+    expect(doc.html).toContain("(async () => {");
+    // Line 1 of main.js is line 3 of the inlined script.
+    expect(locateAppError({ message: "Uncaught TypeError: x", filename: "component/main.js", lineno: 4, colno: 1 }, doc.sources)).toBe("TypeError: x\n  at main.js line 2:1: null.x;");
+  });
+
   it("adds the test agent only for tests", () => {
     const wf = emptyWorkflow();
-    writeComponent(wf, GLOBAL, "index.html", "html", "<p>x</p>");
-    expect(composeApp(wf, GLOBAL)!.html).not.toContain("test-cmd");
-    expect(composeApp(wf, GLOBAL, [], null, { test: true })!.html).toContain("test-cmd");
+    const b = addBlock(wf);
+    writeComponent(wf, b.id, "index.html", "html", "<p>x</p>");
+    expect(composeBlock(wf, b, [], run)!.html).not.toContain("test-cmd");
+    expect(composeBlock(wf, b, [], run, { test: true })!.html).toContain("test-cmd");
   });
 });
 
 describe("test files", () => {
-  it("are never a step's entry", () => {
+  it("are never a block's entry", () => {
     const wf = emptyWorkflow();
-    const s = addStep(wf);
+    const s = addBlock(wf);
     expect(isTestName("app.test.js")).toBe(true);
     expect(isTestName("app.js")).toBe(false);
-    const t = writeComponent(wf, s.id, "main.test.js", "script", "");
-    syncEntry(s, t);
-    expect(s.entry).toBeUndefined();
-    const m = writeComponent(wf, s.id, "main.js", "script", "");
-    syncEntry(s, m);
-    expect(s.entry).toBe("main.js");
+    writeComponent(wf, s.id, "main.test.js", "script", "");
+    expect(blockEntry(s)).toBeNull();
+    writeComponent(wf, s.id, "main.js", "script", "");
+    expect(blockEntry(s)?.name).toBe("main.js");
   });
 
-  it("are collected per scope, globally from every step, or by name", () => {
+  it("are collected per scope, globally from every block, or by name", () => {
     const wf = emptyWorkflow();
-    const s = addStep(wf);
+    const s = addBlock(wf);
     writeComponent(wf, GLOBAL, "g.test.js", "script", "g");
     writeComponent(wf, s.id, "s.test.js", "script", "s");
     writeComponent(wf, s.id, "main.js", "script", "m");
@@ -193,7 +206,7 @@ describe("test harness", () => {
       test: {
         begin: async () => null,
         end: async () => ({ appErrors: [], logs: [] }),
-        step: async (_target, o) => ({ echo: (o as { input?: unknown }).input }),
+        block: async (_target, o) => ({ echo: (o as { input?: unknown }).input }),
         mock: async () => null,
       },
     };
@@ -207,7 +220,7 @@ describe("test harness", () => {
   it("runs tests and reports pass, fail and error", async () => {
     const results = await run(`
 describe("group", () => {
-  test("passes", async (t) => { expect(await t.step({ input: 2 })).toEqual({ echo: 2 }); });
+  test("passes", async (t) => { expect(await t.block({ input: 2 })).toEqual({ echo: 2 }); });
   test("fails", () => { expect([1, 2]).toHaveLength(3); });
 });
 test("errors", () => { null.x; });

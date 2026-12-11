@@ -1,0 +1,238 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1000" width="1280" height="1000" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .title { font-size: 22px; font-weight: 700; fill: #0f172a; }
+      .sub { font-size: 13px; fill: #475569; }
+      .h { font-size: 15px; font-weight: 700; fill: #0f172a; }
+      .hs { font-size: 12px; fill: #475569; }
+      .b { font-size: 13px; font-weight: 600; fill: #0f172a; }
+      .t { font-size: 11.5px; fill: #334155; }
+      .lbl { font-size: 11.5px; fill: #334155; font-style: italic; }
+      .flow { stroke: #475569; stroke-width: 1.6; fill: none; marker-end: url(#arr); }
+      .flow2 { stroke: #475569; stroke-width: 1.6; fill: none; marker-start: url(#arr); marker-end: url(#arr); }
+      .dash { stroke: #475569; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arr); }
+      .inner { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <rect width="1280" height="1000" fill="#f8fafc"/>
+  <text x="20" y="34" class="title">Local LLM for the Web: system design</text>
+  <text x="20" y="54" class="sub">MV3 Chrome extension exposing a local or user-keyed cloud LLM to user-approved sites through a Prompt API–compatible window.LanguageModel</text>
+
+  <!-- ============ Web page ============ -->
+  <rect x="20" y="75" width="760" height="140" rx="10" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="36" y="98" class="h">Web page</text>
+  <text x="120" y="98" class="hs">an origin the user enabled (content scripts registered only there)</text>
+
+  <rect x="40" y="110" width="320" height="90" rx="6" class="inner"/>
+  <text x="54" y="130" class="b">MAIN world · src/polyfill/</text>
+  <text x="54" y="149" class="t">polyfill.js: window.LanguageModel + window.localLLM</text>
+  <text x="54" y="166" class="t">no model, no extension APIs; leaves a native</text>
+  <text x="54" y="183" class="t">LanguageModel alone unless "override native" is on</text>
+
+  <rect x="440" y="110" width="320" height="90" rx="6" class="inner"/>
+  <text x="454" y="130" class="b">ISOLATED world · src/bridge/</text>
+  <text x="454" y="149" class="t">bridge.ts: MessageChannel handshake + nonce</text>
+  <text x="454" y="166" class="t">strict schema validation of page requests</text>
+  <text x="454" y="183" class="t">relays over a chrome.runtime port</text>
+
+  <path d="M360,170 L440,170" class="flow2"/>
+  <text x="400" y="150" class="lbl" text-anchor="middle">Message-</text>
+  <text x="400" y="163" class="lbl" text-anchor="middle">Channel</text>
+
+  <!-- page -> router -->
+  <path d="M600,215 L600,268" class="flow2"/>
+  <text x="610" y="240" class="lbl">chrome.runtime port</text>
+  <text x="610" y="255" class="lbl">(only port.sender.origin is trusted)</text>
+
+  <!-- ============ Service worker ============ -->
+  <rect x="20" y="270" width="760" height="215" rx="10" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="36" y="293" class="h">Service worker</text>
+  <text x="152" y="293" class="hs">src/background/</text>
+
+  <rect x="40" y="305" width="720" height="52" rx="6" fill="#ffffff" stroke="#dc2626" stroke-width="2" stroke-dasharray="7 4"/>
+  <text x="54" y="326" class="b">router.ts: the trust boundary</text>
+  <text x="54" y="345" class="t">backend, model and key come from settings for the sender's origin, never from the page</text>
+
+  <rect x="40" y="370" width="113" height="100" rx="6" class="inner"/>
+  <text x="50" y="389" class="b">policy.ts</text>
+  <text x="50" y="407" class="t">consent gate</text>
+  <text x="50" y="423" class="t">per site + backend</text>
+  <text x="50" y="439" class="t">consent.html</text>
+  <text x="50" y="455" class="t">dialog</text>
+
+  <rect x="161" y="370" width="113" height="100" rx="6" class="inner"/>
+  <text x="171" y="389" class="b">limits.ts</text>
+  <text x="171" y="407" class="t">rate limits</text>
+  <text x="171" y="423" class="t">spend / token caps</text>
+  <text x="171" y="439" class="t">usage log (no</text>
+  <text x="171" y="455" class="t">prompts, no keys)</text>
+
+  <rect x="282" y="370" width="113" height="100" rx="6" class="inner"/>
+  <text x="292" y="389" class="b">models.ts</text>
+  <text x="292" y="407" class="t">site model list</text>
+  <text x="292" y="423" class="t">(allowed + ready)</text>
+  <text x="292" y="439" class="t">model-refresh.ts</text>
+  <text x="292" y="455" class="t">provider lists</text>
+
+  <rect x="403" y="370" width="113" height="100" rx="6" class="inner"/>
+  <text x="413" y="389" class="b">registration.ts</text>
+  <text x="413" y="407" class="t">content scripts</text>
+  <text x="413" y="423" class="t">for enabled,</text>
+  <text x="413" y="439" class="t">permitted origins</text>
+
+  <rect x="524" y="370" width="113" height="100" rx="6" class="inner"/>
+  <text x="534" y="389" class="b">search.ts</text>
+  <text x="534" y="407" class="t">web search switch</text>
+  <text x="534" y="423" class="t">Google fallback</text>
+  <text x="534" y="439" class="t">fetch-image.ts</text>
+  <text x="534" y="455" class="t">(searched urls only)</text>
+
+  <rect x="645" y="370" width="115" height="100" rx="6" class="inner"/>
+  <text x="655" y="389" class="b">host-link.ts</text>
+  <text x="655" y="407" class="t">creates / talks to</text>
+  <text x="655" y="423" class="t">the offscreen</text>
+  <text x="655" y="439" class="t">document</text>
+
+  <!-- router -> offscreen -->
+  <path d="M700,485 L700,538" class="flow2"/>
+  <text x="420" y="508" class="lbl">host protocol (runtime messages): request carries</text>
+  <text x="420" y="523" class="lbl">backend, model, key and settings from the router</text>
+
+  <!-- ============ Offscreen host ============ -->
+  <rect x="20" y="540" width="760" height="240" rx="10" fill="#dcfce7" stroke="#22c55e" stroke-width="1.5"/>
+  <text x="36" y="563" class="h">Offscreen host</text>
+  <text x="152" y="563" class="hs">src/offscreen/ · only chrome.runtime messaging available</text>
+
+  <rect x="40" y="575" width="720" height="40" rx="6" class="inner"/>
+  <text x="54" y="600" class="b">host.ts</text>
+  <text x="112" y="600" class="t">sessions · FIFO generation queue · streaming · diagnostics (ids, timings, never content) · one Backend interface</text>
+
+  <rect x="40" y="628" width="240" height="138" rx="6" class="inner"/>
+  <text x="54" y="648" class="b">LocalRuntime · engines/</text>
+  <text x="54" y="666" class="t">one loaded model, idle unload</text>
+  <text x="54" y="684" class="t">• WebLLM (WebGPU)</text>
+  <text x="54" y="700" class="t">• wllama (llama.cpp WASM)</text>
+  <text x="54" y="716" class="t">• Transformers.js</text>
+  <text x="54" y="732" class="t">• Gemini Nano (built-in)</text>
+  <text x="54" y="748" class="t">• echo engine (tests)</text>
+
+  <rect x="290" y="628" width="230" height="138" rx="6" class="inner"/>
+  <text x="304" y="648" class="b">Cloud adapters · adapters/</text>
+  <text x="304" y="666" class="t">user-keyed, opt-in per site</text>
+  <text x="304" y="684" class="t">• anthropic</text>
+  <text x="304" y="700" class="t">• openai-compat (OpenAI, xAI,</text>
+  <text x="304" y="716" class="t">  DeepSeek, OpenRouter, Ollama…)</text>
+  <text x="304" y="732" class="t">• gemini</text>
+  <text x="304" y="748" class="t">SSE streaming, abortable</text>
+
+  <rect x="530" y="628" width="230" height="138" rx="6" class="inner"/>
+  <text x="544" y="648" class="b">Site tools</text>
+  <text x="544" y="666" class="t">module-tools.ts: module-bank</text>
+  <text x="544" y="682" class="t">tools a site was granted, run in</text>
+  <text x="544" y="698" class="t">one tool sandbox per origin</text>
+  <text x="544" y="720" class="t">Tavily search (key from router)</text>
+  <text x="544" y="742" class="t">model-store.ts: weight cache</text>
+
+  <!-- offscreen -> external -->
+  <path d="M160,766 L160,838" class="flow"/>
+  <path d="M405,766 L405,838" class="flow"/>
+  <path d="M645,766 L645,838" class="flow"/>
+  <!-- module tools -> tool sandbox -->
+  <path d="M760,700 L860,700" class="dash"/>
+  <text x="768" y="692" class="lbl">iframe</text>
+
+  <!-- ============ External ============ -->
+  <rect x="20" y="840" width="760" height="100" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+  <text x="36" y="863" class="h">Network</text>
+  <text x="108" y="863" class="hs">optional host permissions, requested from the click that enables them</text>
+  <rect x="40" y="875" width="240" height="52" rx="6" class="inner"/>
+  <text x="54" y="895" class="b">Model hubs</text>
+  <text x="54" y="913" class="t">weights only; all code + .wasm bundled</text>
+  <rect x="290" y="875" width="230" height="52" rx="6" class="inner"/>
+  <text x="304" y="895" class="b">Provider APIs</text>
+  <text x="304" y="913" class="t">cloud providers, local Ollama / LM Studio</text>
+  <rect x="530" y="875" width="230" height="52" rx="6" class="inner"/>
+  <text x="544" y="895" class="b">Search</text>
+  <text x="544" y="913" class="t">Tavily API · Google (fallback window)</text>
+
+  <!-- ============ Extension pages ============ -->
+  <rect x="860" y="75" width="400" height="410" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text x="876" y="98" class="h">Extension pages</text>
+  <text x="1000" y="98" class="hs">src/ui/</text>
+
+  <rect x="880" y="110" width="175" height="62" rx="6" class="inner"/>
+  <text x="892" y="130" class="b">popup</text>
+  <text x="892" y="148" class="t">enable this site,</text>
+  <text x="892" y="164" class="t">pick backend</text>
+
+  <rect x="1065" y="110" width="175" height="62" rx="6" class="inner"/>
+  <text x="1077" y="130" class="b">options</text>
+  <text x="1077" y="148" class="t">sites, backends, keys,</text>
+  <text x="1077" y="164" class="t">Tools · Modules bank</text>
+
+  <rect x="880" y="182" width="360" height="62" rx="6" class="inner"/>
+  <text x="892" y="202" class="b">playground</text>
+  <text x="892" y="220" class="t">chat + images, raw I/O views, extension-only tools</text>
+  <text x="892" y="236" class="t">(browser automation, web search, custom code, registry)</text>
+
+  <rect x="880" y="254" width="360" height="98" rx="6" class="inner"/>
+  <text x="892" y="274" class="b">Workflow mode</text>
+  <text x="892" y="292" class="t">workflows.html list · workflow.html?id= canvas</text>
+  <text x="892" y="308" class="t">blocks (once / live), I/O variables, files, chat,</text>
+  <text x="892" y="324" class="t">modules, tests (run_tests), export / import</text>
+  <text x="892" y="340" class="t">blocks run on the canvas, in the panel or own tab</text>
+
+  <rect x="880" y="362" width="360" height="40" rx="6" class="inner"/>
+  <text x="892" y="387" class="b">ui/chat/</text>
+  <text x="956" y="387" class="t">shared chat UI · llm-client.ts port client</text>
+
+  <text x="880" y="425" class="lbl">llm-playground port: only from the playground and</text>
+  <text x="880" y="441" class="lbl">workflow pages; may name the backend, attach images,</text>
+  <text x="880" y="457" class="lbl">and receives trace + tool-input responses</text>
+
+  <!-- extension pages -> router -->
+  <path d="M860,331 L760,331" class="flow2"/>
+
+  <!-- ============ Sandbox pages ============ -->
+  <rect x="860" y="540" width="400" height="240" rx="10" fill="#e2e8f0" stroke="#475569" stroke-width="1.5"/>
+  <text x="876" y="563" class="h">Manifest sandbox pages</text>
+  <text x="876" y="581" class="hs">opaque origin, no extension APIs: all untrusted code runs here</text>
+
+  <rect x="880" y="595" width="360" height="82" rx="6" class="inner"/>
+  <text x="892" y="615" class="b">tool-sandbox.html</text>
+  <text x="892" y="633" class="t">custom tool code · workflow tool calls</text>
+  <text x="892" y="649" class="t">module-bank code (UMD) · workflow test harness</text>
+  <text x="892" y="665" class="t">(tests: api calls faked unless t.real() is approved)</text>
+
+  <rect x="880" y="687" width="360" height="80" rx="6" class="inner"/>
+  <text x="892" y="707" class="b">app-sandbox.html</text>
+  <text x="892" y="725" class="t">one frame per running workflow block, modules inlined</text>
+  <text x="892" y="741" class="t">its api calls are scoped to the frame they come from</text>
+  <text x="892" y="757" class="t">imported workflows stay untrusted until allowed</text>
+
+  <!-- extension pages -> sandbox -->
+  <path d="M1060,485 L1060,538" class="dash"/>
+  <text x="1070" y="516" class="lbl">iframe / postMessage</text>
+
+  <!-- ============ Storage ============ -->
+  <rect x="860" y="840" width="400" height="100" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
+  <text x="876" y="863" class="h">Storage</text>
+  <rect x="880" y="875" width="175" height="52" rx="6" class="inner"/>
+  <text x="892" y="895" class="b">chrome.storage.local</text>
+  <text x="892" y="913" class="t">settings, sites, keys</text>
+  <rect x="1065" y="875" width="175" height="52" rx="6" class="inner"/>
+  <text x="1077" y="895" class="b">IndexedDB</text>
+  <text x="1077" y="913" class="t">tools, workflows, modules</text>
+
+  <!-- ============ Legend ============ -->
+  <path d="M24,970 L64,970" class="flow2"/>
+  <text x="72" y="974" class="t">message channel / port</text>
+  <path d="M230,970 L270,970" class="dash"/>
+  <text x="278" y="974" class="t">sandboxed iframe</text>
+  <rect x="400" y="962" width="40" height="16" rx="3" fill="#fff" stroke="#dc2626" stroke-width="2" stroke-dasharray="7 4"/>
+  <text x="448" y="974" class="t">trust boundary: keys never leave storage except to the host for a provider call; pages get model output only</text>
+</svg>

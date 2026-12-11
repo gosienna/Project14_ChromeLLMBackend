@@ -54,18 +54,20 @@ document.getElementById("f").onsubmit = async (e) => {
   }
   items.push(v);
   document.getElementById("list").innerHTML = items.map((i) => "<li>" + i + "</li>").join("");
-  await workflowApi.data.set("items", items);
-  document.getElementById("note").textContent = await workflowApi.llm("Say something about " + v);
+  await api.data.set("items", items);
+  document.getElementById("note").textContent = await api.llm("Say something about " + v);
 };`;
 
-test("run_tests drives an app with faked calls and maps failures to their lines", async ({ context, sw }) => {
+test("run_tests drives a UI block with faked calls and maps failures to their lines", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const canvas = await newWorkflow(context, extId);
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
   await write(canvas, "index.html", "html", APP_HTML);
   await write(canvas, "app.js", "script", APP_JS);
   await write(canvas, "app.test.js", "script", `test("adds an item", async (t) => {
   t.mock.llm({ milk: "Milk is white" });
-  await t.app();
+  await t.block();
   await t.type("#item", "milk");
   await t.click("#add");
   await t.waitFor({ text: "Milk is white" });
@@ -84,7 +86,7 @@ test("run_tests drives an app with faked calls and maps failures to their lines"
   // A failing assertion points at the test file's line.
   await write(canvas, "app.test.js", "script", `test("wrong text", async (t) => {
   t.mock.llm(["ok"]);
-  await t.app();
+  await t.block();
   expect(await t.text("#list")).toBe("something");
 });`);
   r = await runTests(canvas);
@@ -94,7 +96,7 @@ test("run_tests drives an app with faked calls and maps failures to their lines"
 
   // An error in the app's own script fails the test with the app's line.
   await write(canvas, "app.test.js", "script", `test("crash", async (t) => {
-  await t.app();
+  await t.block();
   await t.type("#item", "crash");
   await t.press("Enter", "#item");
   await new Promise((r) => setTimeout(r, 100));
@@ -105,11 +107,11 @@ test("run_tests drives an app with faked calls and maps failures to their lines"
 
   // A selector miss says what is on the page; api.llm without a mock says how to mock it.
   await write(canvas, "app.test.js", "script", `test("miss", async (t) => {
-  await t.app();
+  await t.block();
   await t.click("#nope");
 });
 test("no mock", async (t) => {
-  await t.app();
+  await t.block();
   await t.type("#item", "tea");
   await t.click("#add");
   await new Promise((r) => setTimeout(r, 200));
@@ -118,47 +120,58 @@ test("no mock", async (t) => {
   expect(r.results[0].error).toContain('No element matches "#nope" (on the page: input#item');
   expect(r.results[1].appErrors.join("\n")).toContain("no reply is mocked");
 
-  // app_preview reports load errors with their location too.
+  // block_preview reports load errors with their location too.
   await write(canvas, "app.js", "script", "const a = 1;\nundefinedThing();");
   const message = canvas.getByLabel("Message", { exact: true });
-  await message.fill('/tool app_preview {"scope":"global"}');
+  await message.fill("/tool block_preview {}");
   await message.press("Enter");
-  // app_preview shows the App tab, with the located error.
-  await expect(canvas.locator(".wf-app-frame")).toBeVisible();
-  await expect(canvas.getByRole("status").filter({ hasText: "App error" })).toContainText("at app.js line 2:1: undefinedThing();");
+  // block_preview shows the App tab, with the located error.
+  await expect(canvas.locator(".wf-frame-box:not(.wf-frame-hidden)")).toBeVisible();
+  await expect(canvas.locator(".wf-app .wf-run-error")).toContainText("at app.js line 2:1: undefinedThing();");
   await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
   await expect(canvas.getByRole("button", { name: "Send" })).toBeVisible();
   expect(await lastResult(canvas)).toContain("at app.js line 2:1: undefinedThing();");
 });
 
-test("run_tests runs step scripts with mocked replies, and real calls ask first", async ({ context, sw }) => {
+test("run_tests runs block scripts with mocked replies, and real calls ask first", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const canvas = await newWorkflow(context, extId);
-  await canvas.getByRole("button", { name: "+ Step" }).click();
+  await canvas.getByRole("button", { name: "+ Block" }).click();
   await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
   await write(canvas, "main.js", "script", `const reply = await api.llm("Summarize: " + api.input);\nawait api.vars.set("last", reply);\nreturn { summary: reply.trim() };`);
-  await write(canvas, "step.test.js", "script", `test("summarizes", async (t) => {
+  await write(canvas, "block.test.js", "script", `test("summarizes", async (t) => {
   t.mock.llm(["  short  "]);
-  expect(await t.step({ input: "long text" })).toEqual({ summary: "short" });
+  await t.block({ input: "long text" });
+  expect(await t.done()).toEqual({ summary: "short" });
   expect(await t.writes.vars("last")).toBe("  short  ");
 });
 test("needs a mock", async (t) => {
-  await t.step({ input: "x" });
+  await t.block({ input: "x" });
+  await t.done();
 });`);
   let r = await runTests(canvas);
   expect(r.results.map((x: { status: string }) => x.status)).toEqual(["pass", "error"]);
   expect(r.results[1].error).toContain("no reply is mocked");
   expect(r.results[1].error).toContain("at main.js line 1:");
-  expect(r.results[1].error).toContain("at step.test.js line 7:");
-  // The test file never became the step's entry.
+  expect(r.results[1].error).toContain("at block.test.js line 9:");
+  // The test file is never what the block runs.
   await say(canvas, "/tool workflow_get {}");
-  expect((await lastResult(canvas)).steps[0].entry).toBe("main.js");
+  expect((await lastResult(canvas)).blocks[0].runs).toBe("main.js");
+
+  // A live block: set its input, its watcher writes the output.
+  await say(canvas, '/tool block_create {"title":"Upper","mode":"live"}');
+  await say(canvas, `/tool component_write ${JSON.stringify({ scope: "Upper", name: "main.js", kind: "script", content: 'api.vars.watch("text", (t) => api.out("upper", String(t ?? "").toUpperCase()));' })}`);
+  await say(canvas, `/tool component_write ${JSON.stringify({ scope: "Upper", name: "upper.test.js", kind: "script", content: 'test("upper-cases", async (t) => {\n  await t.block();\n  await t.setInput("text", "abc");\n  await t.wait(50);\n  expect(await t.output("upper")).toBe("ABC");\n});' })}`);
+  r = await runTests(canvas, { scope: "Upper" });
+  expect(r).toMatchObject({ passed: 1, total: 1 });
+  await canvas.locator(".wf-block").first().click();
+  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
 
   // Real calls ask in the Run tab.
-  await write(canvas, "step.test.js", "script", `test("live", async (t) => {
+  await write(canvas, "block.test.js", "script", `test("live", async (t) => {
   await t.real("llm");
-  const out = await t.step({ input: "hello" });
-  expect(out.summary).toContain("Echo");
+  await t.block({ input: "hello" });
+  expect((await t.done()).summary).toContain("Echo");
 });`);
   const message = canvas.getByLabel("Message", { exact: true });
   await message.fill("/tool run_tests {}");

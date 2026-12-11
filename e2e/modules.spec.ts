@@ -129,22 +129,22 @@ test("a workflow activates a module: steps load it, apps get it, the chat calls 
   await say('/tool fixture_shout {"text":"chat"}');
   await expect(canvas.locator(".pg-toolcall").last()).toContainText("CHAT");
 
-  // A step script loads the library and calls the tool through api.tool.
-  await say('/tool step_create {"title":"Use fixture"}');
-  await say('/tool component_write {"scope":"1","name":"main","kind":"script","content":"const F = await api.module(\\"fixture\\"); const t = await api.tool(\\"fixture_shout\\", { text: \\"step\\" }); return [F.ok, t.loud];"}');
-  await say('/tool step_update {"step":"1","entry":"main"}');
-  await canvas.locator(".wf-step").first().click();
+  // A block's code loads the library and calls the tool through api.tool.
+  await say('/tool block_create {"title":"Use fixture"}');
+  await say('/tool component_write {"scope":"1","name":"main.js","kind":"script","content":"const F = await api.module(\\"fixture\\"); const t = await api.tool(\\"fixture_shout\\", { text: \\"step\\" }); return [F.ok, t.loud];"}');
+  await canvas.locator(".wf-block").first().click();
   await canvas.locator(".wf-tabs").getByRole("tab", { name: "Run" }).click();
-  await canvas.getByRole("button", { name: "Run step" }).click();
+  await canvas.getByRole("button", { name: "Run block" }).click();
   await expect(canvas.locator(".wf-run").first()).toContainText('"STEP"');
 
-  // An app gets the library as a global before its own scripts.
+  // A UI gets the library as a global before its own scripts.
   await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
-  await say('/tool component_write {"scope":"global","name":"index.html","kind":"html","content":"<h1 id=t></h1><script src=\\"app.js\\"></script>"}');
+  await say('/tool block_create {"title":"App"}');
+  await say('/tool component_write {"scope":"App","name":"index.html","kind":"html","content":"<h1 id=t></h1><script src=\\"app.js\\"></script>"}');
   await say('/tool component_write {"scope":"global","name":"app.js","kind":"script","content":"document.getElementById(\\"t\\").textContent = Fixture.shout(\\"app\\");"}');
-  // app_preview switches the panel to the App tab.
-  await say('/tool app_preview {"scope":"global"}', false);
-  await expect(canvas.frameLocator(".wf-app-frame").frameLocator("#app").locator("h1")).toHaveText("APP");
+  // block_preview switches the panel to the App tab.
+  await say('/tool block_preview {"block":"App"}', false);
+  await expect(canvas.locator(".wf-frame-box:not(.wf-frame-hidden)").frameLocator(".wf-block-frame").frameLocator("#app").locator("h1")).toHaveText("APP");
 
   // A workflow test (inline code) loads the module, calls its tool and checks the app that uses it.
   await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
@@ -153,7 +153,7 @@ test("a workflow activates a module: steps load it, apps get it, the chat calls 
   const F = await t.module("fixture");
   expect(F.ok).toBe(true);
   expect((await t.tool("fixture_shout", { text: "x" })).loud).toBe("X");
-  await t.app("global");
+  await t.block("App");
   expect(await t.text("h1")).toBe("APP");
 });`;
   await say(`/tool run_tests ${JSON.stringify({ scope: "global", code: testCode })}`);

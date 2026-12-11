@@ -1,9 +1,15 @@
-// Workflow data model: a workflow is one canvas of steps; components (scripts, HTML, CSS,
-// datasets, text) live either in the workflow's global scope or privately in one step.
+// Workflow data model: a workflow is one canvas of blocks; components (scripts, HTML, CSS,
+// datasets, text) live either in the workflow's global scope or privately in one block.
 // Pure helpers only (no DOM, no storage), so they are unit-tested directly.
 //
-// Steps are stored flat. `parentId` is reserved for sub-steps (not built yet): lookups already walk
-// a scope chain, so a parent only makes the chain longer.
+// A block is code with an optional UI: its private index.html (a UI block) or its private main.js
+// (a headless block), run in its own sandboxed frame with one `api`. A "once" block runs and ends
+// (api.done / the script's return value); a "live" block keeps running until it is stopped. A
+// block's interface is its variables: inputs the user (or another block) sets and outputs it
+// writes, shown as its I/O card where it runs (canvas, side panel or its own tab).
+//
+// Blocks are stored flat. `parentId` is reserved for sub-blocks (not built yet): lookups already walk
+// a scope chain, so a parent only makes the chain longer. Schema 1 (steps) converts with migrate().
 
 export const COMPONENT_KINDS = ["script", "html", "css", "dataset", "text"] as const;
 export type ComponentKind = (typeof COMPONENT_KINDS)[number];
@@ -31,7 +37,7 @@ export interface FileMeta {
 
 /**
  * A named value the workflow uses and the user watches (a URL, an id, a counter, a status).
- * Persistent ones keep their value across runs; dynamic ones go back to `initial` when their step
+ * Persistent ones keep their value across runs; dynamic ones go back to `initial` when their block
  * starts (private) or when the whole workflow starts (global). Values are JSON.
  */
 export interface Variable {
@@ -42,38 +48,67 @@ export interface Variable {
   initial: unknown;
   description: string;
   updatedAt: number;
+  /** A port of its block (or, global, of the workflow): an input the user sets, or an output the block writes. */
+  io?: VarIo;
+  /** How its I/O card shows and edits it (default: json). */
+  type?: VarType;
+  /** The choices of a "select" variable. */
+  options?: string[];
 }
 
 export const VARIABLE_KINDS = ["persistent", "dynamic"] as const;
 export type VariableKind = (typeof VARIABLE_KINDS)[number];
+export const VAR_IOS = ["input", "output"] as const;
+export type VarIo = (typeof VAR_IOS)[number];
+export const VAR_TYPES = ["text", "longtext", "number", "boolean", "select", "json", "image"] as const;
+export type VarType = (typeof VAR_TYPES)[number];
+
+/** How a block runs: once (to an output) or live (until stopped). */
+export const BLOCK_MODES = ["once", "live"] as const;
+export type BlockMode = (typeof BLOCK_MODES)[number];
+/** What a block shows where it runs: the generated I/O card, or the block's own index.html. */
+export const BLOCK_UIS = ["card", "custom"] as const;
+export type BlockUi = (typeof BLOCK_UIS)[number];
+/**
+ * Where a block runs and shows its UI: under its node on the canvas, in the side panel's App tab,
+ * or in a browser tab of its own. A running block is in one location only.
+ */
+export const BLOCK_LOCATIONS = ["canvas", "panel", "tab"] as const;
+export type BlockLocation = (typeof BLOCK_LOCATIONS)[number];
+export const isBlockLocation = (v: unknown): v is BlockLocation => (BLOCK_LOCATIONS as readonly unknown[]).includes(v);
+export const LOCATION_LABEL: Record<BlockLocation, string> = { canvas: "Canvas", panel: "Side panel", tab: "Its own tab" };
 
 export interface RunRecord {
   status: "ok" | "error" | "stopped";
   startedAt: number;
   ms: number;
-  /** What the step received (api.input). */
+  /** What the block received (api.input). */
   input?: unknown;
   output?: unknown;
   error?: string;
   logs: string[];
 }
 
-export interface Step {
+export interface Block {
   id: string;
   title: string;
   instruction: string;
   position: { x: number; y: number };
-  /** Backend id for api.llm() and this step's chat; unset inherits the workflow default. */
+  /** Backend id for api.llm() and this block's chat; unset inherits the workflow default. */
   backend?: string;
-  /** Name of the script component Run executes. */
-  entry?: string;
-  /** Opened in a new tab (and made the current tab) before the entry script runs. */
+  /** "once" (default): runs to an output; "live": keeps running until stopped. */
+  mode?: BlockMode;
+  /** What it shows: the I/O card or its own UI (default: custom when it has index.html). */
+  ui?: BlockUi;
+  /** Where it runs; unset: the workflow's blockLocation. */
+  location?: BlockLocation;
+  /** Size of its UI under its node on the canvas, in px. */
+  uiSize?: UiSize;
+  /** Opened in a new tab (and made the current tab) before the block's code starts. */
   startUrl?: string;
-  /** Close the tabs this step opened when it finishes. */
+  /** Close the tabs this block opened when it finishes. */
   closeTabsAfter?: boolean;
-  /** Where an app step's app opens when it runs (default "panel"). */
-  appSize?: AppSize;
-  /** Reserved for sub-steps. */
+  /** Reserved for sub-blocks. */
   parentId?: string;
   components: Component[];
   /** Private files. */
@@ -95,6 +130,24 @@ export interface ModuleRef {
   urls?: string[];
 }
 
+export interface UiSize {
+  width: number;
+  height: number;
+}
+
+export const UI_SIZE_LIMITS = { minWidth: 200, maxWidth: 1600, minHeight: 80, maxHeight: 2000 };
+export const DEFAULT_UI_SIZE: UiSize = { width: 360, height: 280 };
+
+/** A UI size within limits; missing parts from `base`. */
+export function clampUiSize(size: { width?: unknown; height?: unknown }, base: UiSize = DEFAULT_UI_SIZE): UiSize {
+  const fit = (v: unknown, min: number, max: number, dflt: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(max, Math.max(min, Math.round(n))) : dflt;
+  };
+  const L = UI_SIZE_LIMITS;
+  return { width: fit(size.width, L.minWidth, L.maxWidth, base.width), height: fit(size.height, L.minHeight, L.maxHeight, base.height) };
+}
+
 export interface Edge {
   from: string;
   to: string;
@@ -104,7 +157,7 @@ export interface Workflow {
   id: string;
   name: string;
   description: string;
-  schema: 1;
+  schema: 2;
   createdAt: number;
   updatedAt: number;
   view: { x: number; y: number; zoom: number };
@@ -114,13 +167,15 @@ export interface Workflow {
   files?: FileMeta[];
   /** Global variables. */
   vars?: Variable[];
-  steps: Step[];
+  blocks: Block[];
   edges: Edge[];
+  /** Where blocks run unless they say otherwise (default: the side panel). */
+  blockLocation?: BlockLocation;
   /** Active module-bank modules. */
   modules?: ModuleRef[];
   /** Imported and not yet confirmed by the user: scripts don't run until they are. */
   untrusted?: boolean;
-  /** Auto-run mode: tools its step scripts call, and the chat's step_run and non-workflow tools, run without asking. Never exported or imported. */
+  /** Auto-run mode: tools its blocks call, and every tool its chat calls, run without asking. Never exported or imported. */
   autoRun?: boolean;
 }
 
@@ -137,14 +192,14 @@ export function setModuleActive(wf: Workflow, ref: ModuleRef, on: boolean): void
   if (!wf.modules.length) delete wf.modules;
 }
 
-/** "global", or a step id. */
+/** "global", or a block id. */
 export type Scope = string;
 export const GLOBAL = "global";
 
 export const LIMITS = {
   componentBytes: 1_000_000,
   componentsPerScope: 200,
-  steps: 100,
+  blocks: 100,
   workflowBytes: 20_000_000,
   nameLength: 64,
   titleLength: 200,
@@ -164,7 +219,7 @@ export const newId = (prefix = "") => prefix + crypto.randomUUID().replace(/-/g,
 
 export function emptyWorkflow(name = "Untitled workflow"): Workflow {
   const now = Date.now();
-  return { id: newId("wf_"), name, description: "", schema: 1, createdAt: now, updatedAt: now, view: { x: 0, y: 0, zoom: 1 }, globals: [], steps: [], edges: [] };
+  return { id: newId("wf_"), name, description: "", schema: 2, createdAt: now, updatedAt: now, view: { x: 0, y: 0, zoom: 1 }, globals: [], blocks: [], edges: [] };
 }
 
 export function validateName(name: unknown): string | null {
@@ -185,33 +240,33 @@ export function validateContent(kind: ComponentKind, content: string): string | 
   return null;
 }
 
-export function findStep(wf: Workflow, ref: string | undefined): Step | undefined {
+export function findBlock(wf: Workflow, ref: string | undefined): Block | undefined {
   if (!ref) return undefined;
   const r = ref.trim();
-  return wf.steps.find((s) => s.id === r) ?? wf.steps.find((s) => s.title.toLowerCase() === r.toLowerCase()) ?? (/^\d+$/.test(r) ? wf.steps[Number(r) - 1] : undefined);
+  return wf.blocks.find((s) => s.id === r) ?? wf.blocks.find((s) => s.title.toLowerCase() === r.toLowerCase()) ?? (/^\d+$/.test(r) ? wf.blocks[Number(r) - 1] : undefined);
 }
 
-export function requireStep(wf: Workflow, ref: string | undefined): Step {
-  const s = findStep(wf, ref);
-  if (!s) throw new Error(`No step "${ref}"`);
+export function requireBlock(wf: Workflow, ref: string | undefined): Block {
+  const s = findBlock(wf, ref);
+  if (!s) throw new Error(`No block "${ref}"`);
   return s;
 }
 
 /** The components stored in one scope. */
 export function scopeComponents(wf: Workflow, scope: Scope): Component[] {
   if (scope === GLOBAL) return wf.globals;
-  return requireStep(wf, scope).components;
+  return requireBlock(wf, scope).components;
 }
 
-/** Scopes searched from `scope`, nearest first: the step, its ancestors, then global. */
+/** Scopes searched from `scope`, nearest first: the block, its ancestors, then global. */
 export function scopeChain(wf: Workflow, scope: Scope): Scope[] {
   const chain: Scope[] = [];
-  let step = scope === GLOBAL ? undefined : findStep(wf, scope);
+  let block = scope === GLOBAL ? undefined : findBlock(wf, scope);
   const seen = new Set<string>();
-  while (step && !seen.has(step.id)) {
-    seen.add(step.id);
-    chain.push(step.id);
-    step = step.parentId ? wf.steps.find((s) => s.id === step!.parentId) : undefined;
+  while (block && !seen.has(block.id)) {
+    seen.add(block.id);
+    chain.push(block.id);
+    block = block.parentId ? wf.blocks.find((s) => s.id === block!.parentId) : undefined;
   }
   chain.push(GLOBAL);
   return chain;
@@ -226,42 +281,29 @@ export function resolveComponent(wf: Workflow, scope: Scope, name: string): { co
   return undefined;
 }
 
-/** Where a running app step's app is shown: the side panel, the whole workflow page, or its own tab. */
-export const APP_SIZES = ["panel", "full", "tab"] as const;
-export type AppSize = (typeof APP_SIZES)[number];
-export const isAppSize = (v: unknown): v is AppSize => (APP_SIZES as readonly unknown[]).includes(v);
-
-/**
- * An app step has its own (private) html component named index.html: running it shows that app,
- * which does the step's work with the user and ends the step with workflowApi.step.done().
- */
-export function isAppStep(wf: Workflow, step: Step): boolean {
-  const found = resolveComponent(wf, step.id, "index.html");
-  return !!found && found.scope === step.id && found.component.kind === "html";
-}
-
-/** Script names the step's own html components load with <script src="…">: app code, not step scripts. */
-function appScriptNames(step: Step): Set<string> {
-  const names = new Set<string>();
-  for (const c of step.components) {
-    if (c.kind !== "html") continue;
-    for (const m of c.content.matchAll(/<script\b[^>]*\bsrc\s*=\s*(["'])(.*?)\1/gi)) names.add(m[2].replace(/^\.\//, ""));
-  }
-  return names;
-}
-
-/** Workflow test files (testing.ts): script components named *.test.js. Never an entry or app code. */
+/** Workflow test files (testing.ts): script components named *.test.js. Never a block's code. */
 export const isTestName = (name: string) => /\.test\.js$/i.test(name);
 
+/** The file names a block's code starts from. */
+export const UI_ENTRY = "index.html";
+export const SCRIPT_ENTRY = "main.js";
+
 /**
- * After `written` was saved in `step`: a step's first script becomes its entry, unless its own html
- * loads it as app code or it is a test file; and html that loads the entry script as app code takes
- * it back out.
+ * What a block runs: its private index.html (a UI block), else its private main.js (headless),
+ * else nothing. Only the block's own components count, so a global index.html is not every block's UI.
  */
-export function syncEntry(step: Step, written: Component): void {
-  if (written.kind === "script" && !step.entry && !isTestName(written.name) && !appScriptNames(step).has(written.name)) step.entry = written.name;
-  else if (written.kind === "html" && step.entry && appScriptNames(step).has(step.entry)) delete step.entry;
+export function blockEntry(block: Block): { kind: "html" | "script"; name: string } | null {
+  if (block.components.some((c) => c.name === UI_ENTRY && c.kind === "html")) return { kind: "html", name: UI_ENTRY };
+  if (block.components.some((c) => c.name === SCRIPT_ENTRY && c.kind === "script")) return { kind: "script", name: SCRIPT_ENTRY };
+  return null;
 }
+
+export const hasUi = (block: Block) => blockEntry(block)?.kind === "html";
+export const blockMode = (block: Block): BlockMode => block.mode ?? "once";
+/** What the block shows: its own UI only when it has one and doesn't ask for the card. */
+export const blockUi = (block: Block): BlockUi => (hasUi(block) && block.ui !== "card" ? "custom" : "card");
+/** Where the block runs: its own location, else the workflow's, else the side panel. */
+export const blockLocation = (wf: Workflow, block: Block): BlockLocation => block.location ?? wf.blockLocation ?? "panel";
 
 /** Every component visible from `scope`, nearer scopes shadowing farther ones. */
 export function visibleComponents(wf: Workflow, scope: Scope): Array<{ component: Component; scope: Scope }> {
@@ -270,11 +312,11 @@ export function visibleComponents(wf: Workflow, scope: Scope): Array<{ component
   return [...out.values()];
 }
 
-/** The backend a step uses: its own, an ancestor's, the workflow default, then `fallback`. */
+/** The backend a block uses: its own, an ancestor's, the workflow default, then `fallback`. */
 export function resolveBackend(wf: Workflow, scope: Scope, fallback: string): string {
   for (const s of scopeChain(wf, scope)) {
     if (s === GLOBAL) break;
-    const b = findStep(wf, s)?.backend;
+    const b = findBlock(wf, s)?.backend;
     if (b) return b;
   }
   return wf.defaultBackend || fallback;
@@ -306,10 +348,6 @@ export function deleteComponent(wf: Workflow, scope: Scope, name: string): void 
   const i = list.findIndex((c) => c.name === name);
   if (i < 0) throw new Error(`No component "${name}" in ${scopeLabel(wf, scope)}`);
   list.splice(i, 1);
-  if (scope !== GLOBAL) {
-    const step = requireStep(wf, scope);
-    if (step.entry === name) delete step.entry;
-  }
 }
 
 export function renameComponent(wf: Workflow, scope: Scope, from: string, to: string): void {
@@ -322,10 +360,6 @@ export function renameComponent(wf: Workflow, scope: Scope, from: string, to: st
   if (list.some((x) => x.name === to)) throw new Error(`"${to}" already exists here`);
   c.name = to;
   c.updatedAt = Date.now();
-  if (scope !== GLOBAL) {
-    const step = requireStep(wf, scope);
-    if (step.entry === from) step.entry = to;
-  }
 }
 
 /** Move a component between scopes (make global / make private). */
@@ -340,37 +374,41 @@ export function moveComponent(wf: Workflow, from: Scope, to: Scope, name: string
   dst.push(src.splice(i, 1)[0]);
 }
 
-export function addStep(wf: Workflow, init: { title?: string; instruction?: string; after?: string; position?: { x: number; y: number } } = {}): Step {
-  if (wf.steps.length >= LIMITS.steps) throw new Error(`A workflow holds at most ${LIMITS.steps} steps`);
-  const after = init.after ? requireStep(wf, init.after) : wf.steps.at(-1);
+export function addBlock(wf: Workflow, init: { title?: string; instruction?: string; after?: string; position?: { x: number; y: number }; mode?: BlockMode } = {}): Block {
+  if (wf.blocks.length >= LIMITS.blocks) throw new Error(`A workflow holds at most ${LIMITS.blocks} blocks`);
+  const after = init.after ? requireBlock(wf, init.after) : wf.blocks.at(-1);
   const position = init.position ?? (after ? { x: after.position.x + 320, y: after.position.y } : { x: 360, y: 80 });
-  const step: Step = {
+  const block: Block = {
     id: newId("s_"),
-    title: (init.title ?? `Step ${wf.steps.length + 1}`).slice(0, LIMITS.titleLength),
+    title: (init.title ?? `Block ${wf.blocks.length + 1}`).slice(0, LIMITS.titleLength),
     instruction: (init.instruction ?? "").slice(0, LIMITS.instructionLength),
     position,
+    ...(init.mode === "live" ? { mode: "live" as const } : {}),
     components: [],
   };
-  const at = after ? wf.steps.indexOf(after) + 1 : wf.steps.length;
-  wf.steps.splice(at, 0, step);
+  const at = after ? wf.blocks.indexOf(after) + 1 : wf.blocks.length;
+  wf.blocks.splice(at, 0, block);
   // Chain it after `after` when that was the end of a chain.
-  if (after && !wf.edges.some((e) => e.from === after.id)) wf.edges.push({ from: after.id, to: step.id });
-  return step;
+  if (after && !wf.edges.some((e) => e.from === after.id)) wf.edges.push({ from: after.id, to: block.id });
+  return block;
 }
 
 /**
- * Adds a step from a step file: after the last step (not linked to it), plus the globals and
- * global variables it carried whose names are free; existing ones are kept. The imported scripts
- * haven't been reviewed, so the whole workflow is untrusted again until the user allows scripts.
+ * Adds the blocks of a block file: after the last block (not linked to it), plus the globals and
+ * global variables it carried whose names are free; existing ones are kept. The imported code
+ * hasn't been reviewed, so the whole workflow is untrusted again until the user allows scripts.
  */
-export function insertImportedStep(
+export function insertImportedBlocks(
   wf: Workflow,
-  imported: { step: Step; globals: Component[]; vars: Variable[] },
+  imported: { blocks: Block[]; edges: Edge[]; globals: Component[]; vars: Variable[] },
   position?: { x: number; y: number },
-): { step: Step; addedGlobals: string[]; skippedGlobals: string[]; addedVars: string[]; skippedVars: string[] } {
-  if (wf.steps.length >= LIMITS.steps) throw new Error(`A workflow holds at most ${LIMITS.steps} steps`);
-  const last = wf.steps.at(-1);
-  const step: Step = { ...imported.step, position: position ?? (last ? { x: last.position.x + 320, y: last.position.y } : { x: 360, y: 80 }) };
+): { blocks: Block[]; addedGlobals: string[]; skippedGlobals: string[]; addedVars: string[]; skippedVars: string[] } {
+  if (wf.blocks.length + imported.blocks.length > LIMITS.blocks) throw new Error(`A workflow holds at most ${LIMITS.blocks} blocks`);
+  const last = wf.blocks.at(-1);
+  const origin = position ?? (last ? { x: last.position.x + 320, y: last.position.y } : { x: 360, y: 80 });
+  // Keep the imported blocks' layout relative to the first one.
+  const first = imported.blocks[0]?.position ?? { x: 0, y: 0 };
+  const blocks = imported.blocks.map((b) => ({ ...b, position: { x: origin.x + b.position.x - first.x, y: origin.y + b.position.y - first.y } }));
   const addedGlobals: string[] = [];
   const skippedGlobals: string[] = [];
   for (const c of imported.globals) {
@@ -391,20 +429,21 @@ export function insertImportedStep(
     }
   }
   if (wf.vars && !wf.vars.length) delete wf.vars;
-  wf.steps.push(step);
+  wf.blocks.push(...blocks);
+  wf.edges.push(...imported.edges);
   wf.untrusted = true;
-  return { step, addedGlobals, skippedGlobals, addedVars, skippedVars };
+  return { blocks, addedGlobals, skippedGlobals, addedVars, skippedVars };
 }
 
-export function removeStep(wf: Workflow, id: string): void {
-  const step = requireStep(wf, id);
-  // Keep the chain connected through the removed step.
-  const ins = wf.edges.filter((e) => e.to === step.id).map((e) => e.from);
-  const outs = wf.edges.filter((e) => e.from === step.id).map((e) => e.to);
-  wf.edges = wf.edges.filter((e) => e.from !== step.id && e.to !== step.id);
+export function removeBlock(wf: Workflow, id: string): void {
+  const block = requireBlock(wf, id);
+  // Keep the chain connected through the removed block.
+  const ins = wf.edges.filter((e) => e.to === block.id).map((e) => e.from);
+  const outs = wf.edges.filter((e) => e.from === block.id).map((e) => e.to);
+  wf.edges = wf.edges.filter((e) => e.from !== block.id && e.to !== block.id);
   for (const a of ins) for (const b of outs) addEdge(wf, a, b, true);
-  wf.steps = wf.steps.filter((s) => s.id !== step.id);
-  for (const s of wf.steps) if (s.parentId === step.id) delete s.parentId;
+  wf.blocks = wf.blocks.filter((s) => s.id !== block.id);
+  for (const s of wf.blocks) if (s.parentId === block.id) delete s.parentId;
 }
 
 /** Add `from → to`. Refuses self-loops, duplicates and cycles (unless `quiet`, which just skips them). */
@@ -413,8 +452,8 @@ export function addEdge(wf: Workflow, from: string, to: string, quiet = false): 
     if (quiet) return false;
     throw new Error(msg);
   };
-  if (from === to) return fail("A step can't run after itself");
-  if (wf.edges.some((e) => e.from === from && e.to === to)) return fail("Those steps are already connected");
+  if (from === to) return fail("A block can't run after itself");
+  if (wf.edges.some((e) => e.from === from && e.to === to)) return fail("Those blocks are already connected");
   if (reaches(wf, to, from)) return fail("That would make a loop");
   wf.edges.push({ from, to });
   return true;
@@ -437,13 +476,13 @@ function reaches(wf: Workflow, start: string, target: string): boolean {
   return false;
 }
 
-/** Steps in run order: a topological order over the edges, ties broken by list order. Throws on a cycle. */
-export function runOrder(wf: Workflow): Step[] {
-  const indeg = new Map(wf.steps.map((s) => [s.id, 0]));
+/** Blocks in run order: a topological order over the edges, ties broken by list order. Throws on a cycle. */
+export function runOrder(wf: Workflow): Block[] {
+  const indeg = new Map(wf.blocks.map((s) => [s.id, 0]));
   const edges = wf.edges.filter((e) => indeg.has(e.from) && indeg.has(e.to));
   for (const e of edges) indeg.set(e.to, indeg.get(e.to)! + 1);
-  const order: Step[] = [];
-  const ready = wf.steps.filter((s) => indeg.get(s.id) === 0);
+  const order: Block[] = [];
+  const ready = wf.blocks.filter((s) => indeg.get(s.id) === 0);
   while (ready.length) {
     const s = ready.shift()!;
     order.push(s);
@@ -452,27 +491,27 @@ export function runOrder(wf: Workflow): Step[] {
       const d = indeg.get(e.to)! - 1;
       indeg.set(e.to, d);
       if (d === 0) {
-        // Keep list order among the steps that become ready.
-        const next = wf.steps.find((x) => x.id === e.to)!;
-        const at = ready.findIndex((r) => wf.steps.indexOf(r) > wf.steps.indexOf(next));
+        // Keep list order among the blocks that become ready.
+        const next = wf.blocks.find((x) => x.id === e.to)!;
+        const at = ready.findIndex((r) => wf.blocks.indexOf(r) > wf.blocks.indexOf(next));
         ready.splice(at < 0 ? ready.length : at, 0, next);
       }
     }
   }
-  if (order.length !== wf.steps.length) throw new Error("The steps' connections form a loop");
+  if (order.length !== wf.blocks.length) throw new Error("The blocks' connections form a loop");
   return order;
 }
 
-/** The steps whose output feeds `stepId` (direct predecessors), in list order. */
-export function predecessors(wf: Workflow, stepId: string): Step[] {
-  const ids = new Set(wf.edges.filter((e) => e.to === stepId).map((e) => e.from));
-  return wf.steps.filter((s) => ids.has(s.id));
+/** The blocks whose output feeds `blockId` (direct predecessors), in list order. */
+export function predecessors(wf: Workflow, blockId: string): Block[] {
+  const ids = new Set(wf.edges.filter((e) => e.to === blockId).map((e) => e.from));
+  return wf.blocks.filter((s) => ids.has(s.id));
 }
 
 export function scopeLabel(wf: Workflow, scope: Scope): string {
   if (scope === GLOBAL) return "global";
-  const s = findStep(wf, scope);
-  return s ? `step "${s.title}"` : `step ${scope}`;
+  const s = findBlock(wf, scope);
+  return s ? `block "${s.title}"` : `block ${scope}`;
 }
 
 export function workflowBytes(wf: Workflow): number {
@@ -488,19 +527,19 @@ export function checkSize(wf: Workflow): void {
 /** The files stored in one scope (the list is created on first use). */
 export function scopeFiles(wf: Workflow, scope: Scope): FileMeta[] {
   if (scope === GLOBAL) return (wf.files ??= []);
-  const step = requireStep(wf, scope);
-  return (step.files ??= []);
+  const block = requireBlock(wf, scope);
+  return (block.files ??= []);
 }
 
 /** Every file in the workflow, with its scope. */
 export function allFiles(wf: Workflow): Array<{ file: FileMeta; scope: Scope }> {
-  return [...(wf.files ?? []).map((file) => ({ file, scope: GLOBAL })), ...wf.steps.flatMap((s) => (s.files ?? []).map((file) => ({ file, scope: s.id })))];
+  return [...(wf.files ?? []).map((file) => ({ file, scope: GLOBAL })), ...wf.blocks.flatMap((s) => (s.files ?? []).map((file) => ({ file, scope: s.id })))];
 }
 
 /** A file visible from `scope` (private first), with the scope it was found in. */
 export function resolveFile(wf: Workflow, scope: Scope, name: string): { file: FileMeta; scope: Scope } | undefined {
   for (const s of scopeChain(wf, scope)) {
-    const file = (s === GLOBAL ? wf.files : findStep(wf, s)?.files)?.find((f) => f.name === name);
+    const file = (s === GLOBAL ? wf.files : findBlock(wf, s)?.files)?.find((f) => f.name === name);
     if (file) return { file, scope: s };
   }
   return undefined;
@@ -509,7 +548,7 @@ export function resolveFile(wf: Workflow, scope: Scope, name: string): { file: F
 /** Every file visible from `scope`, nearer scopes shadowing farther ones. */
 export function visibleFiles(wf: Workflow, scope: Scope): Array<{ file: FileMeta; scope: Scope }> {
   const out = new Map<string, { file: FileMeta; scope: Scope }>();
-  for (const s of scopeChain(wf, scope)) for (const f of (s === GLOBAL ? wf.files : findStep(wf, s)?.files) ?? []) if (!out.has(f.name)) out.set(f.name, { file: f, scope: s });
+  for (const s of scopeChain(wf, scope)) for (const f of (s === GLOBAL ? wf.files : findBlock(wf, s)?.files) ?? []) if (!out.has(f.name)) out.set(f.name, { file: f, scope: s });
   return [...out.values()];
 }
 
@@ -574,11 +613,11 @@ export function moveFile(wf: Workflow, from: Scope, to: Scope, name: string): vo
 
 export function scopeVars(wf: Workflow, scope: Scope): Variable[] {
   if (scope === GLOBAL) return (wf.vars ??= []);
-  const step = requireStep(wf, scope);
-  return (step.vars ??= []);
+  const block = requireBlock(wf, scope);
+  return (block.vars ??= []);
 }
 
-const varsIn = (wf: Workflow, scope: Scope) => (scope === GLOBAL ? wf.vars : findStep(wf, scope)?.vars) ?? [];
+const varsIn = (wf: Workflow, scope: Scope) => (scope === GLOBAL ? wf.vars : findBlock(wf, scope)?.vars) ?? [];
 
 /** A variable visible from `scope` (private first), with the scope it was found in. */
 export function resolveVar(wf: Workflow, scope: Scope, name: string): { variable: Variable; scope: Scope } | undefined {
@@ -610,29 +649,100 @@ export function checkVarValue(value: unknown): unknown {
   return JSON.parse(text);
 }
 
+/** Why `value` doesn't fit a variable of this type, or null. null always fits (no value yet). */
+export function typeError(value: unknown, type: VarType | undefined, options?: string[]): string | null {
+  if (value === null || type === undefined || type === "json") return null;
+  switch (type) {
+    case "text":
+    case "longtext":
+      return typeof value === "string" ? null : "is text";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value) ? null : "is a number";
+    case "boolean":
+      return typeof value === "boolean" ? null : "is true or false";
+    case "select":
+      return typeof value === "string" && (!options?.length || options.includes(value)) ? null : `is one of ${(options ?? []).map((o) => JSON.stringify(o)).join(", ") || "its options"}`;
+    case "image":
+      return typeof value === "string" && (value.startsWith("data:image/") || !validateName(value)) ? null : "is an image: a file name (api.files) or a data:image/… URL";
+  }
+}
+
+/** The options of a select variable: up to 50 distinct short texts. */
+function checkOptions(v: unknown): string[] {
+  if (!Array.isArray(v) || v.some((o) => typeof o !== "string" || !o || o.length > 200)) throw new Error("options is a list of texts");
+  return [...new Set(v as string[])].slice(0, 50);
+}
+
+export interface VarDefinition {
+  kind?: VariableKind;
+  initial?: unknown;
+  description?: string;
+  /** null clears it. */
+  io?: VarIo | null;
+  type?: VarType | null;
+  options?: string[] | null;
+}
+
 /**
  * Create a variable in `scope`, or change an existing one's definition (kind, initial value,
- * description; unset options keep theirs). A new variable starts at its initial value.
+ * description, io, type, options; unset options keep theirs). A new variable starts at its initial value.
  */
-export function defineVar(wf: Workflow, scope: Scope, name: string, opts: { kind?: VariableKind; initial?: unknown; description?: string } = {}): Variable {
+export function defineVar(wf: Workflow, scope: Scope, name: string, opts: VarDefinition = {}): Variable {
   const nameError = validateName(name);
   if (nameError) throw new Error(nameError);
   if (opts.kind !== undefined && !VARIABLE_KINDS.includes(opts.kind)) throw new Error(`Kind must be ${VARIABLE_KINDS.join(" or ")}`);
+  if (opts.io != null && !VAR_IOS.includes(opts.io)) throw new Error(`io must be ${VAR_IOS.join(" or ")}`);
+  if (opts.type != null && !VAR_TYPES.includes(opts.type)) throw new Error(`type must be one of ${VAR_TYPES.join(", ")}`);
   const initial = opts.initial === undefined ? undefined : checkVarValue(opts.initial);
   const description = opts.description === undefined ? undefined : String(opts.description).slice(0, LIMITS.varDescriptionLength);
+  const options = opts.options == null ? opts.options : checkOptions(opts.options);
   const list = scopeVars(wf, scope);
   const existing = list.find((v) => v.name === name);
-  if (existing) {
-    if (opts.kind) existing.kind = opts.kind;
-    if (initial !== undefined) existing.initial = initial;
-    if (description !== undefined) existing.description = description;
-    existing.updatedAt = Date.now();
-    return existing;
+  // An input the user sets keeps its value across runs unless asked otherwise.
+  const v: Variable = existing ?? { id: newId("v_"), name, kind: opts.kind ?? (opts.io === "input" ? "persistent" : "dynamic"), value: null, initial: null, description: "", updatedAt: Date.now() };
+  if (!existing && list.length >= LIMITS.varsPerScope) throw new Error(`A scope holds at most ${LIMITS.varsPerScope} variables`);
+  // The definition as it will be, checked before anything changes.
+  const type = opts.type === undefined ? v.type : (opts.type ?? undefined);
+  const opt = options === undefined ? v.options : (options ?? undefined);
+  const start = initial === undefined ? v.initial : initial;
+  const err = typeError(start, type, opt);
+  if (err) throw new Error(`The initial value of ${name} ${err}`);
+  if (opts.kind) v.kind = opts.kind;
+  if (initial !== undefined) v.initial = initial;
+  if (description !== undefined) v.description = description;
+  if (opts.io !== undefined) {
+    if (opts.io) v.io = opts.io;
+    else delete v.io;
   }
-  if (list.length >= LIMITS.varsPerScope) throw new Error(`A scope holds at most ${LIMITS.varsPerScope} variables`);
-  const v: Variable = { id: newId("v_"), name, kind: opts.kind ?? "dynamic", value: initial ?? null, initial: initial ?? null, description: description ?? "", updatedAt: Date.now() };
-  list.push(v);
+  if (type) v.type = type;
+  else delete v.type;
+  if (opt?.length) v.options = opt;
+  else delete v.options;
+  v.updatedAt = Date.now();
+  if (!existing) {
+    v.value = structuredClone(v.initial);
+    list.push(v);
+  } else if (typeError(v.value, v.type, v.options)) {
+    // A value that no longer fits the new type starts over.
+    v.value = structuredClone(v.initial);
+  }
   return v;
+}
+
+/** api.vars.define's options as a definition (unknown fields are ignored, bad values refused). */
+export function varDefinition(o: unknown): VarDefinition {
+  const d = (o && typeof o === "object" ? o : {}) as Record<string, unknown>;
+  if (d.kind !== undefined && !VARIABLE_KINDS.includes(d.kind as VariableKind)) throw new Error('kind is "persistent" or "dynamic"');
+  if (d.io !== undefined && d.io !== null && !VAR_IOS.includes(d.io as never)) throw new Error('io is "input" or "output"');
+  if (d.type !== undefined && d.type !== null && !VAR_TYPES.includes(d.type as never)) throw new Error(`type is one of ${VAR_TYPES.join(", ")}`);
+  return {
+    ...(d.kind ? { kind: d.kind as VariableKind } : {}),
+    ...(d.initial !== undefined ? { initial: d.initial } : {}),
+    ...(typeof d.description === "string" ? { description: d.description } : {}),
+    ...(d.io !== undefined ? { io: (d.io as VarIo | null) ?? null } : {}),
+    ...(d.type !== undefined ? { type: (d.type as VarType | null) ?? null } : {}),
+    ...(d.options !== undefined ? { options: (d.options as string[] | null) ?? null } : {}),
+  };
 }
 
 /**
@@ -643,6 +753,8 @@ export function setVar(wf: Workflow, scope: Scope, name: string, value: unknown)
   const checked = checkVarValue(value);
   const found = resolveVar(wf, scope, name);
   if (found) {
+    const err = typeError(checked, found.variable.type, found.variable.options);
+    if (err) throw new Error(`${name} ${err}`);
     found.variable.value = checked;
     found.variable.updatedAt = Date.now();
     return { ...found, created: false };
@@ -687,4 +799,212 @@ export function resetVars(wf: Workflow, scope: Scope): number {
 export function previewValue(value: unknown, max = 80): string {
   const text = typeof value === "string" ? JSON.stringify(value) : (JSON.stringify(value) ?? "null");
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+// ---- Schema 1 (steps) → 2 (blocks) ----------------------------------------------------
+
+/** What app code of schema 1 called (window.workflowApi), as the block api names it. */
+export function migrateAppCode(code: string): string {
+  return code
+    .replace(/(?:window\.)?workflowApi\.step\.done\(/g, "api.done(")
+    .replace(/(?:window\.)?workflowApi\.step\.fail\(/g, "api.fail(")
+    .replace(/(?:window\.)?workflowApi\.step\.current\(\)/g, "api.current()")
+    .replace(/(?:window\.)?workflowApi\.step\.resize\(/g, "api.ui.resize(")
+    .replace(/(?:window\.)?workflowApi\./g, "api.")
+    .replace(/(?:window\.)?workflowApi\b/g, "api");
+}
+
+/** A free component name in `list` based on `name` (main.js, main-2.js…). */
+function freeName(list: Component[], name: string): string {
+  if (!list.some((c) => c.name === name)) return name;
+  const [base, ext] = /^(.*?)(\.[^.]*)?$/.exec(name)!.slice(1);
+  for (let i = 2; ; i++) if (!list.some((c) => c.name === `${base}-${i}${ext ?? ""}`)) return `${base}-${i}${ext ?? ""}`;
+}
+
+interface StepV1 extends Omit<Block, "mode" | "ui" | "location" | "uiSize"> {
+  entry?: string;
+  appSize?: string;
+}
+
+/**
+ * A stored or imported workflow in the current schema. Schema 1 had steps: a step ran its entry
+ * script (any script name, possibly global) and then, if it had a private index.html, its app with
+ * the script's output as input. Now:
+ * - a step with an entry script and no app → a headless block whose main.js is that script (a global
+ *   entry is loaded with api.lib);
+ * - a step with an app → a UI block; with an entry script too, it is split in two: a headless block
+ *   running the script (and opening the start URL), connected to the UI block;
+ * - app code's workflowApi calls become api calls; appSize is dropped.
+ * Schema 2 workflows lose the Work-mode fields (hideInWork, tile; a tile's height becomes the
+ * canvas UI height); others are returned as they are.
+ */
+export function migrate(raw: Workflow | (Omit<Workflow, "schema" | "blocks"> & { schema: 1; steps: StepV1[] })): Workflow {
+  if (raw.schema !== 1) return dropWorkMode(raw as Workflow);
+  const { steps, ...rest } = raw as Omit<Workflow, "schema" | "blocks"> & { schema: 1; steps: StepV1[] };
+  const blocks: Block[] = [];
+  let edges = [...(rest.edges ?? [])];
+  const fixApp = (c: Component): Component => (c.kind === "html" || c.kind === "script" ? { ...c, content: migrateAppCode(c.content) } : c);
+  for (const old of steps ?? []) {
+    const { entry, appSize: _appSize, ...base } = old;
+    const block: Block = { ...base, components: old.components.map((c) => ({ ...c })) };
+    const isApp = block.components.some((c) => c.name === UI_ENTRY && c.kind === "html");
+    const own = entry ? block.components.find((c) => c.name === entry && c.kind === "script") : undefined;
+    const global = entry && !own ? rest.globals.find((c) => c.name === entry && c.kind === "script") : undefined;
+    if (!entry || (!own && !global)) {
+      block.components = block.components.map(fixApp);
+      blocks.push(block);
+      continue;
+    }
+    if (!isApp) {
+      // The entry script becomes main.js (a global entry is loaded from main.js).
+      if (own) {
+        if (own.name !== SCRIPT_ENTRY) {
+          const clash = block.components.find((c) => c.name === SCRIPT_ENTRY);
+          if (clash) clash.name = freeName(block.components, "main-old.js");
+          own.name = SCRIPT_ENTRY;
+        }
+      } else block.components.push({ id: newId("c_"), name: freeName(block.components, SCRIPT_ENTRY), kind: "script", content: `return await api.lib(${JSON.stringify(entry)});`, updatedAt: Date.now() });
+      blocks.push(block);
+      continue;
+    }
+    // App and entry script: the script runs in its own block first.
+    const script: Block = {
+      id: newId("s_"),
+      title: `${block.title} (script)`.slice(0, LIMITS.titleLength),
+      instruction: "",
+      position: { x: block.position.x, y: block.position.y + 300 },
+      ...(block.backend ? { backend: block.backend } : {}),
+      ...(block.startUrl ? { startUrl: block.startUrl } : {}),
+      components: [],
+    };
+    delete block.startUrl;
+    if (own) {
+      block.components = block.components.filter((c) => c !== own);
+      script.components.push({ ...own, name: SCRIPT_ENTRY });
+    } else script.components.push({ id: newId("c_"), name: SCRIPT_ENTRY, kind: "script", content: `return await api.lib(${JSON.stringify(entry)});`, updatedAt: Date.now() });
+    block.components = block.components.map(fixApp);
+    edges = [...edges.map((e) => (e.to === block.id ? { ...e, to: script.id } : e)), { from: script.id, to: block.id }];
+    blocks.push(script, block);
+  }
+  return { ...rest, globals: rest.globals.map(fixApp), schema: 2, blocks, edges };
+}
+
+/** Work mode is gone: a block's hideInWork and tile go (a tile's height becomes its uiSize). */
+function dropWorkMode(wf: Workflow): Workflow {
+  type Old = Block & { hideInWork?: unknown; tile?: { height?: unknown } };
+  if (!wf.blocks?.some((b) => "hideInWork" in b || "tile" in b)) return wf;
+  return {
+    ...wf,
+    blocks: wf.blocks.map((b) => {
+      const { hideInWork: _hide, tile, ...rest } = b as Old;
+      const height = Number(tile?.height);
+      return !rest.uiSize && Number.isFinite(height) && height > 0 ? { ...rest, uiSize: clampUiSize({ height }) } : rest;
+    }),
+  };
+}
+
+// ---- Merging saves from several pages ------------------------------------------------
+
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** Per id: what `stored` changed since `base` (added, changed, removed) applied onto `local`'s list. */
+function mergeList<T>(base: T[] | undefined, local: T[] | undefined, stored: T[] | undefined, key: (x: T) => string, merge: (b: T | undefined, l: T, s: T) => T): T[] | undefined {
+  const B = new Map((base ?? []).map((x) => [key(x), x]));
+  const S = new Map((stored ?? []).map((x) => [key(x), x]));
+  const out: T[] = [];
+  for (const l of local ?? []) {
+    const k = key(l);
+    const s = S.get(k);
+    const b = B.get(k);
+    // Removed elsewhere and unchanged here: gone.
+    if (!s) {
+      if (b && same(b, l)) continue;
+      out.push(l);
+      continue;
+    }
+    out.push(merge(b, l, s));
+  }
+  const L = new Set((local ?? []).map(key));
+  // Added elsewhere (not known here before): added.
+  for (const [k, s] of S) if (!L.has(k) && !B.has(k)) out.push(s);
+  return out.length || local ? out : undefined;
+}
+
+/** A field: this page's value when it changed it since `base`, else the stored one. */
+const pick = <T>(b: T | undefined, l: T, s: T): T => (same(l, b) ? s : l);
+
+const mergeVar = (b: Variable | undefined, l: Variable, s: Variable): Variable => (b && same(l, b) ? s : b && !same(l.value, b.value) ? l : { ...l, value: pick(b?.value, l.value, s.value) });
+const mergeComponent = (b: Component | undefined, l: Component, s: Component): Component => pick(b, l, s);
+const mergeFile = (b: FileMeta | undefined, l: FileMeta, s: FileMeta): FileMeta => pick(b, l, s);
+
+/**
+ * Three-way merge of a workflow edited in several pages (the workflow tab, a block running in its
+ * own tab, the workflow open twice): `base` is what this page last read or wrote, `local` what it
+ * has now, `stored` what is saved now. Whatever this page changed since `base` wins; whatever it
+ * didn't change takes the stored value, so a block writing its outputs in another tab and edits on
+ * the canvas don't overwrite each other. Merged per block, variable, component, file and run
+ * record; blocks added elsewhere are added, blocks removed elsewhere that this page didn't touch go.
+ */
+export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow): Workflow {
+  const out: Workflow = { ...local };
+  for (const k of ["name", "description", "defaultBackend", "blockLocation", "modules", "untrusted", "autoRun", "edges"] as const) {
+    const v = pick(base[k], local[k], stored[k]);
+    if (v === undefined) delete out[k];
+    else (out as unknown as Record<string, unknown>)[k] = v;
+  }
+  out.vars = mergeList(base.vars, local.vars, stored.vars, (v) => v.id, mergeVar);
+  out.globals = mergeList(base.globals, local.globals, stored.globals, (c) => c.id, mergeComponent) ?? [];
+  out.files = mergeList(base.files, local.files, stored.files, (f) => f.id, mergeFile);
+  if (!out.vars) delete out.vars;
+  if (!out.files) delete out.files;
+  out.blocks =
+    mergeList(base.blocks, local.blocks, stored.blocks, (b) => b.id, (b, l, s) => {
+      const m: Block = { ...l };
+      for (const k of ["title", "instruction", "position", "backend", "mode", "ui", "location", "uiSize", "startUrl", "closeTabsAfter", "lastRun"] as const) {
+        const v = pick(b?.[k], l[k], s[k]);
+        if (v === undefined) delete m[k];
+        else (m as unknown as Record<string, unknown>)[k] = v;
+      }
+      m.components = mergeList(b?.components, l.components, s.components, (c) => c.id, mergeComponent) ?? [];
+      m.vars = mergeList(b?.vars, l.vars, s.vars, (v) => v.id, mergeVar);
+      m.files = mergeList(b?.files, l.files, s.files, (f) => f.id, mergeFile);
+      if (!m.vars) delete m.vars;
+      if (!m.files) delete m.files;
+      return m;
+    }) ?? [];
+  const ids = new Set(out.blocks.map((b) => b.id));
+  out.edges = out.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+  out.updatedAt = Math.max(local.updatedAt, stored.updatedAt);
+  return out;
+}
+
+/**
+ * Copy `src` into `target` in place, keeping the objects that didn't change (a block being dragged
+ * or edited keeps its identity): top-level fields, then each block's fields by id.
+ */
+export function adoptWorkflow(target: Workflow, src: Workflow): boolean {
+  let changed = false;
+  const assign = (t: Record<string, unknown>, s: Record<string, unknown>, skip: string[] = []) => {
+    for (const k of new Set([...Object.keys(t), ...Object.keys(s)])) {
+      if (skip.includes(k) || same(t[k], s[k])) continue;
+      changed = true;
+      if (s[k] === undefined) delete t[k];
+      else t[k] = s[k];
+    }
+  };
+  assign(target as unknown as Record<string, unknown>, src as unknown as Record<string, unknown>, ["blocks", "updatedAt"]);
+  target.updatedAt = src.updatedAt;
+  const have = new Map(target.blocks.map((b) => [b.id, b]));
+  const blocks = src.blocks.map((b) => {
+    const t = have.get(b.id);
+    if (!t) {
+      changed = true;
+      return b;
+    }
+    assign(t as unknown as Record<string, unknown>, b as unknown as Record<string, unknown>);
+    return t;
+  });
+  if (blocks.length !== target.blocks.length || blocks.some((b, i) => b !== target.blocks[i])) changed = true;
+  target.blocks = blocks;
+  return changed;
 }

@@ -1,19 +1,22 @@
-// The portable, shareable workflow file (`<name>.workflow.json`): the workflow's steps,
+// The portable, shareable workflow file (`<name>.workflow.json`): the workflow's blocks,
 // components and layout, a generated Markdown summary, and what it needs (backends, tools).
 // Never keys or settings: backends are named by id only. Files (binary data) are left out; the
 // summary lists them so the recipient knows what to add again. Variables travel as definitions
-// (name, kind, initial value, description), never their current values. Import is strict and always yields an
-// untrusted copy with fresh ids. A step file (`<title>.step.json`) carries one step plus the
-// workflow's globals; importing it into a workflow locks that workflow again (see insertImportedStep).
+// (name, kind, I/O, type, initial value, description), never their current values. Import is
+// strict and always yields an untrusted copy with fresh ids. A block file (`<title>.block.json`)
+// carries one block plus the workflow's globals; importing it into a workflow locks that workflow
+// again (see insertImportedBlocks). Version 1 files (steps) are read and converted (model.migrate).
 
-import { checkVarValue, COMPONENT_KINDS, isAppSize, LIMITS, newId, runOrder, validateContent, validateName, VARIABLE_KINDS, type Component, type ComponentKind, type FileMeta, type Step, type ModuleRef, type Variable, type VariableKind, type Workflow } from "./model";
+import { BLOCK_MODES, BLOCK_UIS, blockEntry, clampUiSize, isBlockLocation, blockMode, checkVarValue, COMPONENT_KINDS, LIMITS, migrate, newId, runOrder, typeError, validateContent, validateName, VAR_IOS, VAR_TYPES, VARIABLE_KINDS, type Block, type BlockMode, type BlockUi, type Component, type ComponentKind, type Edge, type FileMeta, type ModuleRef, type Variable, type VariableKind, type VarIo, type VarType, type Workflow } from "./model";
 import { MODULE_NAME } from "../../shared/modules";
 
 export const FORMAT = "agent-browser-toolkit/workflow";
-export const VERSION = 1;
-/** One step on its own (`<title>.step.json`), with the source workflow's globals it may rely on. */
-export const STEP_FORMAT = "agent-browser-toolkit/workflow-step";
-export const STEP_VERSION = 1;
+export const VERSION = 2;
+/** One block on its own (`<title>.block.json`), with the source workflow's globals it may rely on. */
+export const BLOCK_FORMAT = "agent-browser-toolkit/workflow-block";
+export const BLOCK_VERSION = 2;
+/** Version 1 single-step files, still imported. */
+export const STEP_FORMAT_V1 = "agent-browser-toolkit/workflow-step";
 
 export interface WorkflowFile {
   format: typeof FORMAT;
@@ -24,75 +27,83 @@ export interface WorkflowFile {
   workflow: PortableWorkflow;
 }
 
-export interface StepFile {
-  format: typeof STEP_FORMAT;
-  version: typeof STEP_VERSION;
+export interface BlockFile {
+  format: typeof BLOCK_FORMAT;
+  version: typeof BLOCK_VERSION;
   exportedAt: string;
   summary: string;
   requires: { backends: string[]; tools: string[] };
-  step: PortableStep;
+  block: PortableBlock;
   globals: PortableComponent[];
   vars?: PortableVar[];
 }
 
-/** A parsed step file: a step with a fresh id (the caller places it) and the globals it carried. */
-export interface ImportedStep {
-  step: Step;
+/**
+ * A parsed block file: blocks with fresh ids (the caller places them) and the globals it carried.
+ * One block, or two from a version 1 step with both a script and an app (connected by `edges`).
+ */
+export interface ImportedBlock {
+  blocks: Block[];
+  edges: Edge[];
   globals: Component[];
   vars: Variable[];
 }
 
 type PortableComponent = Omit<Component, "id" | "updatedAt">;
-type PortableVar = Pick<Variable, "name" | "kind" | "initial" | "description">;
-type PortableStep = Omit<Step, "components" | "lastRun" | "parentId" | "files" | "vars"> & { components: PortableComponent[]; vars?: PortableVar[] };
-type PortableWorkflow = Omit<Workflow, "id" | "untrusted" | "createdAt" | "updatedAt" | "steps" | "globals" | "files" | "vars"> & { globals: PortableComponent[]; vars?: PortableVar[]; steps: PortableStep[] };
+type PortableVar = Pick<Variable, "name" | "kind" | "initial" | "description" | "io" | "type" | "options">;
+type PortableBlock = Omit<Block, "components" | "lastRun" | "parentId" | "files" | "vars"> & { components: PortableComponent[]; vars?: PortableVar[] };
+type PortableWorkflow = Omit<Workflow, "id" | "untrusted" | "createdAt" | "updatedAt" | "blocks" | "globals" | "files" | "vars"> & { globals: PortableComponent[]; vars?: PortableVar[]; blocks: PortableBlock[] };
 
 const portableComponent = ({ name, kind, content }: Component): PortableComponent => ({ name, kind, content });
-const portableVars = (vs: Variable[] | undefined) => (vs?.length ? { vars: vs.map(({ name, kind, initial, description }): PortableVar => ({ name, kind, initial, description })) } : {});
+const portableVars = (vs: Variable[] | undefined) =>
+  vs?.length
+    ? { vars: vs.map(({ name, kind, initial, description, io, type, options }): PortableVar => ({ name, kind, initial, description, ...(io ? { io } : {}), ...(type ? { type } : {}), ...(options?.length ? { options } : {}) })) }
+    : {};
 
-/** Tool names a script calls through api.tool("name", …) or api.callTool("name", …). */
+/** Tool names a block calls through api.tool("name", …) or api.callTool("name", …). */
 export function toolsUsed(wf: Workflow): string[] {
   const names = new Set<string>();
-  const scripts = [...wf.globals, ...wf.steps.flatMap((s) => s.components)].filter((c) => c.kind === "script" || c.kind === "html");
+  const scripts = [...wf.globals, ...wf.blocks.flatMap((s) => s.components)].filter((c) => c.kind === "script" || c.kind === "html");
   for (const c of scripts) for (const m of c.content.matchAll(/api\.(?:tool|callTool)\(\s*["'`]([A-Za-z_][\w-]*)["'`]/g)) names.add(m[1]);
-  if (wf.steps.some((s) => s.startUrl)) names.add("open_tab");
+  if (wf.blocks.some((s) => s.startUrl)) names.add("open_tab");
   return [...names].sort();
 }
 
-/** Backend ids the workflow names, plus "default" when some step calls the LLM without one. */
+/** Backend ids the workflow names, plus "default" when some block calls the LLM without one. */
 export function backendsUsed(wf: Workflow): string[] {
   const ids = new Set<string>();
   if (wf.defaultBackend) ids.add(wf.defaultBackend);
-  for (const s of wf.steps) if (s.backend) ids.add(s.backend);
+  for (const s of wf.blocks) if (s.backend) ids.add(s.backend);
   return [...ids].sort();
 }
 
 function usesLlm(components: Component[]) {
-  return components.some((c) => /api\.llm\(|workflowApi\.llm\(/.test(c.content));
+  return components.some((c) => /api\.llm\(/.test(c.content));
 }
 
 export function summarize(wf: Workflow): string {
   const lines: string[] = [`# ${wf.name}`, ""];
   if (wf.description) lines.push(wf.description, "");
-  let order: Step[];
+  let order: Block[];
   try {
     order = runOrder(wf);
   } catch {
-    order = wf.steps;
+    order = wf.blocks;
   }
   const list = (cs: Component[]) => (cs.length ? cs.map((c) => `\`${c.name}\` (${c.kind}, ${c.content.length} chars)`).join(", ") : "none");
   const files = (fs: FileMeta[] | undefined) => (fs ?? []).map((f) => `\`${f.name}\` (${f.mime}, ${f.size} bytes)`).join(", ");
   lines.push(`**Global components:** ${list(wf.globals)}`, "");
   if (wf.files?.length) lines.push(`**Global files (not included in this file):** ${files(wf.files)}`, "");
-  const vars = (vs: Variable[] | undefined) => (vs ?? []).map((v) => `\`${v.name}\` (${v.kind}${v.description ? `: ${v.description}` : ""})`).join(", ");
+  const vars = (vs: Variable[] | undefined) => (vs ?? []).map((v) => `\`${v.name}\` (${[v.io, v.type, v.kind].filter(Boolean).join(", ")}${v.description ? `: ${v.description}` : ""})`).join(", ");
   if (wf.vars?.length) lines.push(`**Global variables:** ${vars(wf.vars)}`, "");
-  lines.push(`## Steps (run order)`, "");
+  lines.push(`## Blocks (run order)`, "");
   order.forEach((s, i) => {
     lines.push(`### ${i + 1}. ${s.title}`);
     if (s.instruction) lines.push("", s.instruction);
     lines.push("");
     if (s.startUrl) lines.push(`- Opens ${s.startUrl} in a new tab`);
-    if (s.entry) lines.push(`- Runs \`${s.entry}\``);
+    const entry = blockEntry(s);
+    lines.push(`- ${blockMode(s) === "live" ? "Live (keeps running until stopped)" : "Runs once"}${entry ? `: ${entry.kind === "html" ? "shows" : "runs"} \`${entry.name}\`` : ""}`);
     if (s.backend || usesLlm(s.components)) lines.push(`- LLM backend: ${s.backend ?? wf.defaultBackend ?? "the user's default"}`);
     lines.push(`- Components: ${list(s.components)}`);
     if (s.files?.length) lines.push(`- Files (not included in this file): ${files(s.files)}`);
@@ -106,17 +117,19 @@ export function summarize(wf: Workflow): string {
   return lines.join("\n");
 }
 
-function portableStep({ id, title, instruction, position, backend, entry, startUrl, closeTabsAfter, appSize, components, vars }: Step): PortableStep {
+function portableBlock({ id, title, instruction, position, backend, mode, ui, location, uiSize, startUrl, closeTabsAfter, components, vars }: Block): PortableBlock {
   return {
     id,
     title,
     instruction,
     position,
     ...(backend ? { backend } : {}),
-    ...(entry ? { entry } : {}),
+    ...(mode === "live" ? { mode } : {}),
+    ...(ui ? { ui } : {}),
+    ...(location ? { location } : {}),
+    ...(uiSize ? { uiSize } : {}),
     ...(startUrl ? { startUrl } : {}),
     ...(closeTabsAfter ? { closeTabsAfter } : {}),
-    ...(appSize && appSize !== "panel" ? { appSize } : {}),
     components: components.map(portableComponent),
     ...portableVars(vars),
   };
@@ -129,32 +142,33 @@ export function exportWorkflow(wf: Workflow): WorkflowFile {
     schema: wf.schema,
     view: wf.view,
     ...(wf.defaultBackend ? { defaultBackend: wf.defaultBackend } : {}),
+    ...(wf.blockLocation ? { blockLocation: wf.blockLocation } : {}),
     globals: wf.globals.map(portableComponent),
     ...portableVars(wf.vars),
-    steps: wf.steps.map(portableStep),
+    blocks: wf.blocks.map(portableBlock),
     edges: wf.edges,
     ...(wf.modules?.length ? { modules: wf.modules } : {}),
   };
   return { format: FORMAT, version: VERSION, exportedAt: new Date().toISOString(), summary: summarize(wf), requires: { backends: backendsUsed(wf), tools: toolsUsed(wf) }, workflow };
 }
 
-/** One step, plus the workflow's global components and variables (the step's scripts may use them). */
-export function exportStep(wf: Workflow, stepId: string): StepFile {
-  const step = wf.steps.find((s) => s.id === stepId);
-  if (!step) throw new Error("No such step");
-  // Summarize as a one-step workflow so tools, backends and globals are listed the same way.
-  const alone: Workflow = { ...wf, name: step.title, description: "", steps: [step], edges: [] };
+/** One block, plus the workflow's global components and variables (the block's scripts may use them). */
+export function exportBlock(wf: Workflow, blockId: string): BlockFile {
+  const block = wf.blocks.find((s) => s.id === blockId);
+  if (!block) throw new Error("No such block");
+  // Summarize as a one-block workflow so tools, backends and globals are listed the same way.
+  const alone: Workflow = { ...wf, name: block.title, description: "", blocks: [block], edges: [] };
   const summary = summarize(alone).replace(
     "Import this file in Agent Browser ToolKit → Workflows → Import.",
-    `A single step exported from the workflow "${wf.name}". Import it on a workflow canvas with Import step; globals are added only where the name is free.`,
+    `A single block exported from the workflow "${wf.name}". Import it on a workflow canvas with Import block; globals are added only where the name is free.`,
   );
   return {
-    format: STEP_FORMAT,
-    version: STEP_VERSION,
+    format: BLOCK_FORMAT,
+    version: BLOCK_VERSION,
     exportedAt: new Date().toISOString(),
     summary,
     requires: { backends: backendsUsed(alone), tools: toolsUsed(alone) },
-    step: portableStep(step),
+    block: portableBlock(block),
     globals: wf.globals.map(portableComponent),
     ...portableVars(wf.vars),
   };
@@ -166,8 +180,8 @@ export function fileName(wf: Workflow): string {
   return `${slug(wf.name, "workflow")}.workflow.json`;
 }
 
-export function stepFileName(step: Step): string {
-  return `${slug(step.title, "step")}.step.json`;
+export function blockFileName(block: Block): string {
+  return `${slug(block.title, "block")}.block.json`;
 }
 
 // ---- Import ---------------------------------------------------------------------
@@ -220,7 +234,7 @@ function variables(v: unknown, where: string): Variable[] {
   return v.map((x, i) => {
     const at = `${where}[${i}]`;
     if (!isObj(x)) throw new Error(`${at} must be an object`);
-    only(x, ["name", "kind", "initial", "description"], at);
+    only(x, ["name", "kind", "initial", "description", "io", "type", "options"], at);
     const nameError = validateName(x.name);
     if (nameError) throw new Error(`${at}: ${nameError}`);
     const name = x.name as string;
@@ -234,7 +248,27 @@ function variables(v: unknown, where: string): Variable[] {
       throw new Error(`${at}: ${(e as Error).message}`);
     }
     const description = str(x.description ?? "", `${at}.description`, LIMITS.varDescriptionLength)!;
-    return { id: newId("v_"), name, kind: x.kind as VariableKind, value: structuredClone(initial), initial, description, updatedAt: Date.now() };
+    if (x.io !== undefined && !VAR_IOS.includes(x.io as VarIo)) throw new Error(`${at}.io must be input or output`);
+    if (x.type !== undefined && !VAR_TYPES.includes(x.type as VarType)) throw new Error(`${at}.type is not a variable type`);
+    let options: string[] | undefined;
+    if (x.options !== undefined) {
+      if (!Array.isArray(x.options) || x.options.length > 50 || x.options.some((o) => typeof o !== "string" || o.length > 200)) throw new Error(`${at}.options must be a list of texts`);
+      options = x.options as string[];
+    }
+    const bad = typeError(initial, x.type as VarType | undefined, options);
+    if (bad) throw new Error(`${at}: the initial value ${bad}`);
+    return {
+      id: newId("v_"),
+      name,
+      kind: x.kind as VariableKind,
+      value: structuredClone(initial),
+      initial,
+      description,
+      updatedAt: Date.now(),
+      ...(x.io ? { io: x.io as VarIo } : {}),
+      ...(x.type ? { type: x.type as VarType } : {}),
+      ...(options?.length ? { options } : {}),
+    };
   });
 }
 
@@ -282,36 +316,59 @@ function moduleRefs(v: unknown): ModuleRef[] {
   });
 }
 
-/** One step from a file, with a fresh id. Strict: unknown fields are refused. */
-function parseStep(s: unknown, at: string, index: number): { oldId: string; step: Step } {
+/** Fields of a block in a file, by format version (version 1 steps had entry and appSize). */
+const BLOCK_FIELDS: Record<1 | 2, string[]> = {
+  1: ["id", "title", "instruction", "position", "backend", "entry", "startUrl", "closeTabsAfter", "appSize", "components", "vars"],
+  // hideInWork and tile (Work mode, now gone) are read and dropped.
+  2: ["id", "title", "instruction", "position", "backend", "mode", "ui", "location", "uiSize", "hideInWork", "tile", "startUrl", "closeTabsAfter", "components", "vars"],
+};
+
+/**
+ * One block from a file, with a fresh id. Strict: unknown fields are refused. A version 1 step
+ * keeps `entry` (checked against its components) for migrate() to convert.
+ */
+function parseBlock(s: unknown, at: string, index: number, version: 1 | 2): { oldId: string; block: Block & { entry?: string } } {
   if (!isObj(s)) throw new Error(`${at} must be an object`);
-  only(s, ["id", "title", "instruction", "position", "backend", "entry", "startUrl", "closeTabsAfter", "appSize", "components", "vars"], at);
+  only(s, BLOCK_FIELDS[version], at);
   const oldId = str(s.id, `${at}.id`, 64)!;
   const position = isObj(s.position) ? { x: num(s.position.x, `${at}.position.x`), y: num(s.position.y, `${at}.position.y`) } : { x: 360 + index * 320, y: 80 };
   const comps = components(s.components ?? [], `${at}.components`);
-  const stepVars = variables(s.vars, `${at}.vars`);
-  const entry = str(s.entry, `${at}.entry`, LIMITS.nameLength, true);
-  if (entry !== undefined && !comps.some((c) => c.name === entry)) throw new Error(`${at}: entry "${entry}" is not one of its components`);
+  const blockVars = variables(s.vars, `${at}.vars`);
   if (s.closeTabsAfter !== undefined && typeof s.closeTabsAfter !== "boolean") throw new Error(`${at}.closeTabsAfter must be true or false`);
-  if (s.appSize !== undefined && !isAppSize(s.appSize)) throw new Error(`${at}.appSize must be panel, full or tab`);
   const backend = backendId(s.backend, `${at}.backend`);
   const startUrl = httpUrl(str(s.startUrl, `${at}.startUrl`, 2048, true), `${at}.startUrl`);
-  return {
-    oldId,
-    step: {
-      id: newId("s_"),
-      title: str(s.title, `${at}.title`, LIMITS.titleLength)!,
-      instruction: str(s.instruction ?? "", `${at}.instruction`, LIMITS.instructionLength)!,
-      position,
-      ...(backend ? { backend } : {}),
-      ...(entry ? { entry } : {}),
-      ...(startUrl ? { startUrl } : {}),
-      ...(s.closeTabsAfter ? { closeTabsAfter: true } : {}),
-      ...(isAppSize(s.appSize) && s.appSize !== "panel" ? { appSize: s.appSize } : {}),
-      components: comps,
-      ...(stepVars.length ? { vars: stepVars } : {}),
-    },
+  const block: Block & { entry?: string } = {
+    id: newId("s_"),
+    title: str(s.title, `${at}.title`, LIMITS.titleLength)!,
+    instruction: str(s.instruction ?? "", `${at}.instruction`, LIMITS.instructionLength)!,
+    position,
+    ...(backend ? { backend } : {}),
+    ...(startUrl ? { startUrl } : {}),
+    ...(s.closeTabsAfter ? { closeTabsAfter: true } : {}),
+    components: comps,
+    ...(blockVars.length ? { vars: blockVars } : {}),
   };
+  if (version === 1) {
+    const entry = str(s.entry, `${at}.entry`, LIMITS.nameLength, true);
+    if (entry !== undefined && !comps.some((c) => c.name === entry)) throw new Error(`${at}: entry "${entry}" is not one of its components`);
+    if (entry) block.entry = entry;
+    return { oldId, block };
+  }
+  if (s.mode !== undefined && !BLOCK_MODES.includes(s.mode as BlockMode)) throw new Error(`${at}.mode must be once or live`);
+  if (s.ui !== undefined && !BLOCK_UIS.includes(s.ui as BlockUi)) throw new Error(`${at}.ui must be card or custom`);
+  if (s.location !== undefined && !isBlockLocation(s.location)) throw new Error(`${at}.location must be canvas, panel or tab`);
+  if (s.mode === "live") block.mode = "live";
+  if (s.ui) block.ui = s.ui as BlockUi;
+  if (s.location) block.location = s.location as Block["location"];
+  if (s.uiSize !== undefined) {
+    if (!isObj(s.uiSize)) throw new Error(`${at}.uiSize must be an object`);
+    only(s.uiSize, ["width", "height"], `${at}.uiSize`);
+    block.uiSize = clampUiSize({ width: num(s.uiSize.width, `${at}.uiSize.width`), height: num(s.uiSize.height, `${at}.uiSize.height`) });
+  } else if (isObj(s.tile) && s.tile.height !== undefined) {
+    // A Work-mode tile's height becomes the canvas UI height.
+    block.uiSize = clampUiSize({ height: num(s.tile.height, `${at}.tile.height`) });
+  }
+  return { oldId, block };
 }
 
 function parseJson(text: string): unknown {
@@ -323,40 +380,51 @@ function parseJson(text: string): unknown {
   }
 }
 
-/** Parse a step file. Throws with a readable reason; the step has a new id and its scripts are untrusted. */
-export function importStep(text: string): ImportedStep {
+/** Parse a block file (or a version 1 step file). Throws with a readable reason; the blocks have new ids and their code is untrusted. */
+export function importBlock(text: string): ImportedBlock {
   const raw = parseJson(text);
   if (isObj(raw) && raw.format === FORMAT) throw new Error("This is a whole workflow file: import it from the Workflows list");
-  if (!isObj(raw) || raw.format !== STEP_FORMAT) throw new Error("This is not a step file");
-  if (raw.version !== STEP_VERSION) throw new Error(`Step file version ${String(raw.version)} is not supported (expected ${STEP_VERSION})`);
-  only(raw, ["format", "version", "exportedAt", "summary", "requires", "step", "globals", "vars"], "the file");
-  const { step } = parseStep(raw.step, "step", 0);
-  return { step, globals: components(raw.globals ?? [], "globals"), vars: variables(raw.vars, "vars") };
+  const v1 = isObj(raw) && raw.format === STEP_FORMAT_V1;
+  if (!isObj(raw) || (!v1 && raw.format !== BLOCK_FORMAT)) throw new Error("This is not a block file");
+  if (v1 ? raw.version !== 1 : raw.version !== BLOCK_VERSION) throw new Error(`Block file version ${String(raw.version)} is not supported (expected ${BLOCK_VERSION})`);
+  only(raw, ["format", "version", "exportedAt", "summary", "requires", v1 ? "step" : "block", "globals", "vars"], "the file");
+  const { block } = parseBlock(v1 ? raw.step : raw.block, v1 ? "step" : "block", 0, v1 ? 1 : 2);
+  const globals = components(raw.globals ?? [], "globals");
+  const vars = variables(raw.vars, "vars");
+  if (!v1) return { blocks: [block], edges: [], globals, vars };
+  // Convert the step as a one-step workflow: it may become a script block and a UI block.
+  const { entry, ...rest } = block;
+  const wf = migrate({ id: "", name: "", description: "", schema: 1, createdAt: 0, updatedAt: 0, view: { x: 0, y: 0, zoom: 1 }, globals, steps: [{ ...rest, ...(entry ? { entry } : {}) }], edges: [] });
+  return { blocks: wf.blocks, edges: wf.edges, globals: wf.globals, vars };
 }
 
 /** Parse a workflow file. Throws with a readable reason; the result is untrusted with new ids. */
 export function importWorkflow(text: string): Workflow {
   const raw = parseJson(text);
-  if (isObj(raw) && raw.format === STEP_FORMAT) throw new Error("This is a step file: open a workflow and use Import step");
+  if (isObj(raw) && (raw.format === BLOCK_FORMAT || raw.format === STEP_FORMAT_V1)) throw new Error("This is a block file: open a workflow and use Import block");
   if (!isObj(raw) || raw.format !== FORMAT) throw new Error("This is not a workflow file");
-  if (raw.version !== VERSION) throw new Error(`Workflow file version ${String(raw.version)} is not supported (expected ${VERSION})`);
+  if (raw.version !== 1 && raw.version !== VERSION) throw new Error(`Workflow file version ${String(raw.version)} is not supported (expected ${VERSION})`);
+  const version = raw.version as 1 | 2;
   only(raw, ["format", "version", "exportedAt", "summary", "requires", "workflow"], "the file");
   const w = raw.workflow;
   if (!isObj(w)) throw new Error("The file has no workflow");
-  only(w, ["name", "description", "schema", "view", "defaultBackend", "globals", "vars", "steps", "edges", "modules"], "workflow");
-  if (w.schema !== 1) throw new Error("Unsupported workflow schema");
+  const list = version === 1 ? "steps" : "blocks";
+  only(w, ["name", "description", "schema", "view", "defaultBackend", "blockLocation", "globals", "vars", list, "edges", "modules"], "workflow");
+  if (w.blockLocation !== undefined && !isBlockLocation(w.blockLocation)) throw new Error("workflow.blockLocation must be canvas, panel or tab");
+  if (w.schema !== version) throw new Error("Unsupported workflow schema");
 
   const view = isObj(w.view) ? { x: num(w.view.x, "view.x"), y: num(w.view.y, "view.y"), zoom: Math.min(4, Math.max(0.1, num(w.view.zoom, "view.zoom"))) } : { x: 0, y: 0, zoom: 1 };
-  if (!Array.isArray(w.steps)) throw new Error("workflow.steps must be a list");
-  if (w.steps.length > LIMITS.steps) throw new Error("Too many steps");
+  const items = w[list];
+  if (!Array.isArray(items)) throw new Error(`workflow.${list} must be a list`);
+  if (items.length > LIMITS.blocks) throw new Error(`Too many ${list}`);
 
   const ids = new Map<string, string>();
-  const steps: Step[] = w.steps.map((s, i) => {
-    const at = `steps[${i}]`;
-    const { oldId, step } = parseStep(s, at, i);
+  const blocks = items.map((s, i) => {
+    const at = `${list}[${i}]`;
+    const { oldId, block } = parseBlock(s, at, i, version);
     if (ids.has(oldId)) throw new Error(`${at}: duplicate id`);
-    ids.set(oldId, step.id);
-    return step;
+    ids.set(oldId, block.id);
+    return block;
   });
 
   if (!Array.isArray(w.edges)) throw new Error("workflow.edges must be a list");
@@ -365,34 +433,30 @@ export function importWorkflow(text: string): Workflow {
     only(e, ["from", "to"], `edges[${i}]`);
     const from = ids.get(String(e.from));
     const to = ids.get(String(e.to));
-    if (!from || !to) throw new Error(`edges[${i}] names a step that isn't in the file`);
+    if (!from || !to) throw new Error(`edges[${i}] names a block that isn't in the file`);
     return { from, to };
   });
 
   const now = Date.now();
   const defaultBackend = backendId(w.defaultBackend, "workflow.defaultBackend");
-  const wf: Workflow = {
+  const vs = variables(w.vars, "vars");
+  const mods = moduleRefs(w.modules);
+  const base = {
     id: newId("wf_"),
     name: str(w.name, "workflow.name", LIMITS.titleLength)! || "Imported workflow",
     description: str(w.description ?? "", "workflow.description", LIMITS.instructionLength)!,
-    schema: 1,
     createdAt: now,
     updatedAt: now,
     view,
     ...(defaultBackend ? { defaultBackend } : {}),
+    ...(isBlockLocation(w.blockLocation) && w.blockLocation !== "panel" ? { blockLocation: w.blockLocation } : {}),
     globals: components(w.globals ?? [], "globals"),
-    ...(() => {
-      const vs = variables(w.vars, "vars");
-      return vs.length ? { vars: vs } : {};
-    })(),
-    steps,
+    ...(vs.length ? { vars: vs } : {}),
     edges,
-    ...(() => {
-      const mods = moduleRefs(w.modules);
-      return mods.length ? { modules: mods } : {};
-    })(),
+    ...(mods.length ? { modules: mods } : {}),
     untrusted: true,
   };
+  const wf: Workflow = version === 1 ? migrate({ ...base, schema: 1, steps: blocks }) : { ...base, schema: 2, blocks };
   runOrder(wf); // refuses loops
   return wf;
 }

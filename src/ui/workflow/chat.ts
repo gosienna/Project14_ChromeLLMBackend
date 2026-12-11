@@ -1,4 +1,4 @@
-// The canvas side panel's chat: one conversation per scope (the whole workflow, or one step),
+// The canvas side panel's chat: one conversation per scope (the whole workflow, or one block),
 // on that scope's backend, with the enabled tools including the workflow tools. Not saved.
 
 import { MAX_TOOLS, type ChatMessage, type SessionInfo, type ToolDecl } from "../../shared/protocol";
@@ -137,8 +137,8 @@ export class WorkflowChat {
     let s = this.chats.get(scope);
     if (!s) {
       const log = new ChatLog(scope === GLOBAL
-        ? "Chat about the whole workflow: plan steps, write global styles, datasets and helper scripts."
-        : "Chat about this step: write its script, datasets and app. It can open tabs and use the browser tools.", "wf-log");
+        ? "Chat about the whole workflow: plan blocks, write global styles, datasets and helper scripts."
+        : "Chat about this block: write its script, datasets and app. It can open tabs and use the browser tools.", "wf-log");
       s = { log, session: null, backend: "", transcript: [], sent: null, lastTrace: null, urls: [], ask: null };
       this.chats.set(scope, s);
       this.askAutoRun(s);
@@ -155,11 +155,11 @@ export class WorkflowChat {
       s.ask?.remove();
       s.ask = null;
       s.log.notice(yes
-        ? "Auto-run is on: steps, scripts and tools go ahead without asking."
-        : "Auto-run is off: you'll be asked before steps run and before “Ask first” tools.");
+        ? "Auto-run is on: blocks, scripts and every tool, deletes and module adds included, go ahead without asking."
+        : "Auto-run is off: you'll be asked before blocks run and before “Ask first” tools.");
     };
     s.ask = h("div", { class: "pg-ask small" },
-      h("p", {}, "Run scripts without asking in this workflow? Steps, scripts and browser tools the chat or a step calls would go ahead without a prompt. Deleting parts of the workflow and adding modules still ask."),
+      h("p", {}, "Run scripts without asking in this workflow? Blocks, scripts and every tool the chat or a block calls would go ahead without a prompt, including deleting parts of the workflow and adding modules."),
       h("div", { class: "row" },
         h("button", { type: "button", class: on ? "primary" : "", onclick: () => answer(true) }, "Run without asking"),
         h("button", { type: "button", class: on ? "" : "primary", onclick: () => answer(false) }, "Ask each time"),

@@ -99,7 +99,7 @@ describe("tool registry", () => {
   it("offers workflow tools only on the canvas, ahead of the others", async () => {
     expect(declarations(await listTools()).some((d) => d.name === "workflow_get")).toBe(false);
     const decls = declarations(await listTools(), { workflow: true });
-    expect(decls[0].name).toMatch(/^(workflow|step|component|dataset|app)_/);
+    expect(decls[0].name).toMatch(/^(workflow|block|component|dataset)_/);
     expect(decls.map((d) => d.name)).toContain("browser_snapshot");
   });
 

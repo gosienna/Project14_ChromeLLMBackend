@@ -1,13 +1,13 @@
-// Sandbox page for workflow apps (manifest "sandbox"): the canvas posts { type: "render", html },
+// Sandbox page for workflow blocks (manifest "sandbox"): the canvas posts { type: "render", html },
 // and the composed document is shown in an inner srcdoc frame (same opaque origin, same sandbox
-// CSP). The app's workflowApi messages (and an app step's done / fail / resize) go up to the canvas,
-// and replies (and the end of a step run) come back down. Workflow tests drive the app through the
-// same relay: test commands go down, their results and the app's console warnings come up.
+// CSP). The block's api messages (and its done / fail / tile size) go up to the canvas, and replies,
+// variable and dataset changes it watches, and Stop come back down. Workflow tests drive the block
+// through the same relay: test commands go down, their results and the block's console warnings come up.
 
 const inner = document.getElementById("app") as HTMLIFrameElement;
-/** What the app may send up: workflowApi calls, load/error reports, and app-step results. */
-const UP = new Set(["app-api", "app-error", "app-console", "app-loaded", "step-done", "step-fail", "step-resize", "test-result"]);
-const DOWN = new Set(["app-api-result", "step-run", "test-cmd"]);
+/** What the block may send up: api calls, load/error reports, its end, its tile size, test results. */
+const UP = new Set(["app-api", "app-error", "app-console", "app-loaded", "block-done", "block-fail", "api-ui", "test-result"]);
+const DOWN = new Set(["app-api-result", "api-event", "block-stop", "test-cmd"]);
 
 window.addEventListener("message", (ev: MessageEvent) => {
   const m = ev.data as { type?: string; html?: string } | null;

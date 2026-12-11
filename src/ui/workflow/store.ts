@@ -2,7 +2,7 @@
 // file, keyed `${workflow id}:${file id}`). Writes are announced on a BroadcastChannel so the
 // workflows list and open canvas tabs stay in sync.
 
-import { allFiles, checkSize, newId, type Workflow } from "./model";
+import { allFiles, checkSize, mergeWorkflow, migrate, newId, type Workflow } from "./model";
 
 const DB_NAME = "local-llm-workflows";
 const STORE = "workflows";
@@ -64,12 +64,14 @@ function request<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBReq
 }
 
 export async function listWorkflows(): Promise<Workflow[]> {
-  const all = (await request<Workflow[]>("readonly", (s) => s.getAll())) ?? [];
+  // Older records (schema 1) are converted as they are read; the next save stores the new form.
+  const all = ((await request<Workflow[]>("readonly", (s) => s.getAll())) ?? []).map(migrate);
   return all.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export function getWorkflow(id: string): Promise<Workflow | undefined> {
-  return request<Workflow | undefined>("readonly", (s) => s.get(id));
+export async function getWorkflow(id: string): Promise<Workflow | undefined> {
+  const wf = await request<Workflow | undefined>("readonly", (s) => s.get(id));
+  return wf && migrate(wf);
 }
 
 export async function saveWorkflow(wf: Workflow): Promise<Workflow> {
@@ -80,6 +82,40 @@ export async function saveWorkflow(wf: Workflow): Promise<Workflow> {
   await request("readwrite", (s) => s.put(copy));
   announce({ id: wf.id });
   return wf;
+}
+
+/**
+ * Save a workflow that other pages may be saving too (the workflow tab, a block running in its own
+ * tab): in one transaction, read what is stored and write mergeWorkflow(base, local, stored), so
+ * what this page changed since `base` wins and the rest keeps what the others wrote. Resolves with
+ * what was written (the page's next base).
+ */
+export async function saveMerged(base: Workflow, local: Workflow): Promise<Workflow> {
+  const db = await open();
+  const plain = structuredClone(local);
+  const written = await new Promise<Workflow>((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    let out: Workflow = plain;
+    const get = store.get(local.id);
+    get.onsuccess = () => {
+      const stored = get.result as Workflow | undefined;
+      out = stored ? mergeWorkflow(base, plain, migrate(stored)) : plain;
+      try {
+        checkSize(out);
+      } catch (e) {
+        tx.abort();
+        reject(e);
+        return;
+      }
+      out.updatedAt = Date.now();
+      store.put(out);
+    };
+    tx.oncomplete = () => resolve(out);
+    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("Not saved"));
+  });
+  announce({ id: local.id });
+  return written;
 }
 
 export async function deleteWorkflow(id: string): Promise<void> {

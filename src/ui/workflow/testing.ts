@@ -1,41 +1,42 @@
 // Workflow tests: script components named *.test.js, run by the workflow LLM's run_tests tool and
 // the Run tab's Run tests button. A test file runs in the tool sandbox with the harness library
 // (test-harness.ts: test / describe / expect / t); its t.* calls come here as api.test.* methods.
-// t.app() renders an app in an off-screen app-sandbox frame with the test agent (test-agent.ts)
-// that clicks, types and reads it; t.step() runs a step script in a second sandbox; both get the
-// fake api of test-api.ts. Every error comes back with the component, line and source line.
+// t.block() runs a block in an off-screen app-sandbox frame, as it runs for real but with the
+// fake api of test-api.ts, plus the test agent (test-agent.ts) that clicks, types and reads its UI;
+// t.setInput / t.output work its I/O variables (watchers fire), t.done waits for a once block's
+// output. Every error comes back with the component, line and source line.
 
 import { Sandbox } from "../../shared/sandbox";
 import type { BankModule, SandboxLib } from "../../shared/modules";
-import { composeApp, locateAppError, type AppErrorReport, type AppStepInfo } from "./app";
+import { BLOCK_METHODS, composeBlock, locateAppError, type AppErrorReport } from "./block-doc";
 import { blobToDataUrl, toBlob } from "./data-files";
-import { findStep, GLOBAL, isAppStep, isTestName, requireStep, resolveComponent, scopeComponents, scopeLabel, type Scope, type Workflow } from "./model";
-import { STEP_METHODS, type Runtime } from "./runtime";
+import { activeModuleLib } from "./modules";
+import { blockEntry, blockMode, GLOBAL, isTestName, requireBlock, resolveComponent, scopeComponents, scopeLabel, type BlockMode, type Scope, type Workflow } from "./model";
+import type { Runtime } from "./runtime";
 import { TestSession, type RealKind, type TestSessionHost } from "./test-api";
 import { TEST_HARNESS_SCRIPT } from "./test-harness";
 import type { SourceInfo } from "../../shared/stack";
 
 const FILE_TIMEOUT_MS = 5 * 60_000;
 const RUN_TIMEOUT_MS = 5 * 60_000;
-const STEP_SCRIPT_TIMEOUT_MS = 60_000;
 const APP_LOAD_TIMEOUT_MS = 10_000;
 const DOM_TIMEOUT_MS = 15_000;
 
 const HARNESS_LIB: SandboxLib = { key: `wf-test-harness:${TEST_HARNESS_SCRIPT.length}`, name: "test-harness", files: [TEST_HARNESS_SCRIPT], global: "__wfTest" };
 
-const TEST_METHODS = ["test.begin", "test.end", "test.mock", "test.real", "test.calls", "test.writes", "test.appErrors", "test.app", "test.dom", "test.done", "test.step", "test.tool"];
+const TEST_METHODS = ["test.begin", "test.end", "test.mock", "test.real", "test.calls", "test.writes", "test.appErrors", "test.block", "test.dom", "test.done", "test.setInput", "test.output", "test.tool"];
 
 export interface TestHost {
   get(): Workflow;
   runtime: Runtime;
-  /** The workflow's active modules with their code (preloaded in apps). */
+  /** The workflow's active modules with their code (preloaded in blocks). */
   modules(): Promise<BankModule[]>;
   /** Ask the user before tests make real calls (auto-run answers yes). */
   confirmReal(kinds: RealKind[]): Promise<boolean>;
 }
 
 export interface TestOptions {
-  /** "global" runs the global tests and every step's; a step runs its own. */
+  /** "global" runs the global tests and every block's; a block runs its own. */
   scope: Scope;
   /** One test file (name). */
   file?: string;
@@ -75,7 +76,7 @@ export function testFiles(wf: Workflow, opts: TestOptions): TestFile[] {
     const file = opts.file && isTestName(opts.file) ? opts.file : "inline.test.js";
     return [{ file, scope: opts.scope, code: opts.code }];
   }
-  const scopes = opts.scope === GLOBAL ? [GLOBAL, ...wf.steps.map((s) => s.id)] : [opts.scope];
+  const scopes = opts.scope === GLOBAL ? [GLOBAL, ...wf.blocks.map((s) => s.id)] : [opts.scope];
   if (opts.file) {
     for (const s of scopes) {
       const found = resolveComponent(wf, s, opts.file);
@@ -111,10 +112,10 @@ export function shapeReport(results: TestResult[]): TestReport {
 interface AppUnderTest {
   frame: HTMLIFrameElement;
   scope: Scope;
+  mode: BlockMode;
   sources: ReadonlyMap<string, SourceInfo>;
   /** The composed document, sent when the sandbox page is ready. */
   html: string;
-  step: AppStepInfo | null;
   loaded: Promise<void>;
   markLoaded: () => void;
   cmds: Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>;
@@ -125,7 +126,6 @@ interface AppUnderTest {
 /** One run of tests on the canvas page. */
 export class TestRunner {
   private sandbox = new Sandbox();
-  private stepSandbox = new Sandbox();
   /** Kinds of real calls the user allowed for this run. */
   private real = new Set<RealKind>();
   private session: TestSession | null = null;
@@ -156,7 +156,7 @@ export class TestRunner {
         try {
           const list = (await this.sandbox.run(wrapTestFile(f.code), {}, {
             values: { testFilter: opts.name ?? "" },
-            methods: [...STEP_METHODS, ...TEST_METHODS],
+            methods: [...BLOCK_METHODS, "modules.code", ...TEST_METHODS],
             handle: (method, args) => this.handle(f.scope, method, args),
             timeoutMs: FILE_TIMEOUT_MS,
             name: f.file,
@@ -184,7 +184,6 @@ export class TestRunner {
     this.closeApp();
     window.removeEventListener("message", this.listener);
     this.sandbox.reset("Tests ended");
-    this.stepSandbox.reset("Tests ended");
   }
 
   // ---- api calls from the test file ----------------------------------------------------
@@ -197,7 +196,7 @@ export class TestRunner {
   private newSession(): TestSession {
     const runtime = this.host.runtime;
     const sessionHost: TestSessionHost = {
-      real: (scope, method, args) => runtime.handler(scope, (line) => this.session?.log(line), scope === GLOBAL ? {} : { stepId: scope })(method, args),
+      real: (scope, method, args) => runtime.handler(scope, (line) => this.session?.log(line), { running: true, ...(scope === GLOBAL ? {} : { blockId: scope }) })(method, args),
       moduleTool: (name, args) => runtime.moduleTools.run(this.host.get(), name, args),
       confirmReal: (kinds) => this.host.confirmReal(kinds),
       toBlob,
@@ -208,6 +207,8 @@ export class TestRunner {
 
   private handle(fileScope: Scope, method: string, a: unknown[]): Promise<unknown> {
     if (method.startsWith("test.")) return this.testCall(fileScope, method.slice(5), a);
+    // t.module(name) in the test file loads the module into the tool sandbox.
+    if (method === "modules.code") return activeModuleLib(this.host.get(), String(a[0] ?? ""));
     return this.current().handler(fileScope)(method, a);
   }
 
@@ -235,80 +236,69 @@ export class TestRunner {
         return this.current().written(String(a[0]), a[1]);
       case "appErrors":
         return [...this.current().appErrors];
-      case "app":
-        return this.openApp(fileScope, (a[0] ?? {}) as { scope?: unknown; input?: unknown });
+      case "block":
+        return this.openBlock(fileScope, a[0], (a[1] ?? {}) as { input?: unknown });
       case "dom":
         return this.dom(String(a[0]), Array.isArray(a[1]) ? a[1] : []);
       case "done":
         return this.waitDone(typeof a[0] === "number" ? a[0] : 5000);
-      case "step":
-        return this.runStepScript(fileScope, a[0], (a[1] ?? {}) as { input?: unknown; script?: unknown });
+      case "setInput":
+        return this.setInput(String(a[0] ?? ""), a[1] === undefined ? null : a[1]);
+      case "output": {
+        const app = this.app;
+        if (!app) throw new Error("Run the block first: await t.block() before t.output()");
+        return this.current().handler(app.scope)("vars.get", [String(a[0] ?? "")]);
+      }
       case "tool":
         return this.current().handler(fileScope)("tool", [a[0], a[1] ?? {}]);
     }
     throw new Error(`t.${m} is not a test method`);
   }
 
-  // ---- Step scripts ---------------------------------------------------------------------
+  // ---- Blocks -------------------------------------------------------------------------
 
-  private async runStepScript(fileScope: Scope, target: unknown, o: { input?: unknown; script?: unknown }): Promise<unknown> {
+  private async openBlock(fileScope: Scope, target: unknown, o: { input?: unknown }): Promise<unknown> {
     const wf = this.host.get();
     const ref = typeof target === "string" && target ? target : fileScope !== GLOBAL ? fileScope : undefined;
-    if (!ref) throw new Error('Name the step to run: t.step("Step 2", { input }) (this test file is global)');
-    const step = requireStep(wf, ref);
-    const script = typeof o.script === "string" && o.script ? o.script : step.entry;
-    if (!script) throw new Error(`Step "${step.title}" has no entry script; name one: t.step("${step.title}", { script: "name.js" })`);
-    const found = resolveComponent(wf, step.id, script);
-    if (!found || found.component.kind !== "script") throw new Error(`No script component "${script}" visible from step "${step.title}"`);
-    try {
-      return await this.stepSandbox.run(found.component.content, {}, {
-        values: { input: o.input === undefined ? null : o.input, step: { id: step.id, title: step.title } },
-        methods: STEP_METHODS,
-        handle: this.current().handler(step.id),
-        timeoutMs: STEP_SCRIPT_TIMEOUT_MS,
-        name: found.component.name,
-      });
-    } catch (e) {
-      if (/did not finish/.test((e as Error).message)) this.stepSandbox.reset("Timed out");
-      throw e;
-    }
-  }
-
-  // ---- Apps -------------------------------------------------------------------------------
-
-  private async openApp(fileScope: Scope, o: { scope?: unknown; input?: unknown }): Promise<unknown> {
-    const wf = this.host.get();
-    const ref = typeof o.scope === "string" && o.scope ? o.scope : undefined;
-    const scope: Scope = !ref ? fileScope : ref.toLowerCase() === GLOBAL ? GLOBAL : requireStep(wf, ref).id;
-    const step = scope === GLOBAL ? undefined : findStep(wf, scope);
-    // An app step's app runs as its step, so workflowApi.step.current() / done() / fail() work.
-    const info: AppStepInfo | null = step && isAppStep(wf, step) ? { id: step.id, title: step.title, input: o.input === undefined ? null : o.input } : null;
-    const composed = composeApp(wf, scope, await this.host.modules(), info, { test: true });
-    if (!composed) throw new Error(`No app in ${scopeLabel(wf, scope)}: add an html component named index.html`);
+    if (!ref) throw new Error('Name the block to run: t.block("Clock", { input }) (this test file is global)');
+    const block = requireBlock(wf, ref);
+    const entry = blockEntry(block);
+    if (!entry) throw new Error(`Block "${block.title}" has nothing to run: give it a private index.html (a UI) or main.js (code)`);
+    const composed = composeBlock(wf, block, await this.host.modules(), { input: o.input === undefined ? null : o.input, running: true }, { test: true });
+    if (!composed) throw new Error(`Block "${block.title}" has nothing to run`);
     this.closeApp();
     const session = this.current();
     if (composed.missing.length) session.log(`[warn] not found as components: ${composed.missing.join(", ")}`);
     const frame = document.createElement("iframe");
     frame.src = chrome.runtime.getURL("ui/app-sandbox.html");
-    frame.title = "Workflow test app";
+    frame.title = "Workflow test block";
     // Off-screen but laid out, so sizes and visibility mean what they do for the user.
     frame.style.cssText = "position:fixed;left:-12000px;top:0;width:1024px;height:768px;border:0;visibility:visible";
     frame.setAttribute("aria-hidden", "true");
     let markLoaded!: () => void;
     const loaded = new Promise<void>((r) => (markLoaded = r));
-    const app: AppUnderTest = { frame, scope, sources: composed.sources, html: composed.html, step: info, loaded, markLoaded, cmds: new Map(), result: null, onResult: [] };
+    const app: AppUnderTest = { frame, scope: block.id, mode: blockMode(block), sources: composed.sources, html: composed.html, loaded, markLoaded, cmds: new Map(), result: null, onResult: [] };
     this.app = app;
     document.body.append(frame);
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       app.loaded,
       new Promise<void>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`The app did not finish loading within ${APP_LOAD_TIMEOUT_MS / 1000} s${session.appErrors.length ? `:\n${session.appErrors.join("\n")}` : ""}`)), APP_LOAD_TIMEOUT_MS);
+        timer = setTimeout(() => reject(new Error(`The block did not finish loading within ${APP_LOAD_TIMEOUT_MS / 1000} s${session.appErrors.length ? `:\n${session.appErrors.join("\n")}` : ""}`)), APP_LOAD_TIMEOUT_MS);
       }),
     ]).finally(() => clearTimeout(timer));
     // Scripts that start on load get a moment to run.
     await new Promise((r) => setTimeout(r, 50));
-    return { entry: composed.entry, scope: scopeLabel(wf, scope), appStep: !!info, missing: composed.missing };
+    return { block: block.title, runs: composed.entry, mode: app.mode, missing: composed.missing };
+  }
+
+  /** t.setInput: write the variable (faked unless writes are real) and tell the block, as a Work card does. */
+  private async setInput(name: string, value: unknown): Promise<unknown> {
+    const app = this.app;
+    if (!app) throw new Error("Run the block first: await t.block() before t.setInput()");
+    const v = await this.current().handler(app.scope)("vars.set", [name, value]);
+    app.frame.contentWindow?.postMessage({ type: "api-event", kind: "vars", name, value: v }, "*");
+    return v;
   }
 
   private closeApp() {
@@ -321,7 +311,7 @@ export class TestRunner {
 
   private dom(cmd: string, args: unknown[]): Promise<unknown> {
     const app = this.app;
-    if (!app) return Promise.reject(new Error(`Render the app first: await t.app() before t.${cmd}()`));
+    if (!app) return Promise.reject(new Error(`Run the block first: await t.block() before t.${cmd}()`));
     const id = `c${++this.counter}`;
     const wait = cmd === "waitFor" ? Number((args[1] as { timeout?: unknown } | undefined)?.timeout ?? 5000) + 5000 : DOM_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
@@ -339,23 +329,23 @@ export class TestRunner {
 
   private async waitDone(ms: number): Promise<unknown> {
     const app = this.app;
-    if (!app) throw new Error("Render the app first: await t.app() before t.done()");
-    if (!app.step) throw new Error("t.done() is for app steps (a step with its own index.html); this app isn't one");
+    if (!app) throw new Error("Run the block first: await t.block() before t.done()");
+    if (app.mode === "live") throw new Error("t.done() is for once blocks: a live block runs until it is stopped; check its outputs with t.output(name)");
     if (!app.result) {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`The app did not call workflowApi.step.done() or fail() within ${ms} ms`)), ms);
+        const timer = setTimeout(() => reject(new Error(`The block did not end (api.done / fail, or main.js returning) within ${ms} ms`)), ms);
         app.onResult.push(() => (clearTimeout(timer), resolve()));
       });
     }
     const r = app.result!;
-    if (r.fail !== undefined) throw new Error(`The app failed the step: ${r.fail}`);
+    if (r.fail !== undefined) throw new Error(`The block failed: ${r.fail}`);
     return r.output ?? null;
   }
 
   private onAppMessage(ev: MessageEvent) {
     const app = this.app;
     if (!app || ev.source !== app.frame.contentWindow) return;
-    const m = ev.data as { type?: string; id?: string; callId?: string; method?: string; args?: unknown[]; result?: unknown; error?: string; level?: string; text?: string; output?: unknown; message?: string; stepId?: string };
+    const m = ev.data as { type?: string; id?: string; callId?: string; method?: string; args?: unknown[]; result?: unknown; error?: string; level?: string; text?: string; output?: unknown; message?: string; stack?: string; blockId?: string };
     const session = this.current();
     switch (m?.type) {
       case "app-sandbox-ready":
@@ -380,17 +370,23 @@ export class TestRunner {
         else c.resolve(m.result);
         return;
       }
-      case "step-done":
-      case "step-fail":
-        if (!app.step || m.stepId !== app.step.id || app.result) return;
-        app.result = m.type === "step-done" ? { output: m.output ?? null } : { fail: String(m.message ?? "") };
+      case "block-done":
+      case "block-fail":
+        if (m.blockId !== app.scope || app.result) return;
+        app.result = m.type === "block-done" ? { output: m.output ?? null } : { fail: m.stack ? locateAppError({ message: String(m.message ?? ""), stack: m.stack }, app.sources) : String(m.message ?? "") };
         app.onResult.splice(0).forEach((f) => f());
         return;
       case "app-api": {
         if (!m.callId) return;
         const reply = (msg: object) => app.frame.contentWindow?.postMessage({ type: "app-api-result", callId: m.callId, ...msg }, "*");
-        session.handler(app.scope)(String(m.method), Array.isArray(m.args) ? m.args : []).then(
-          (result) => reply({ result: result ?? null }),
+        const method = String(m.method);
+        session.handler(app.scope)(method, Array.isArray(m.args) ? m.args : []).then(
+          (result) => {
+            reply({ result: result ?? null });
+            // The block's own writes reach its watchers, as they would for real.
+            if (method === "vars.set") app.frame.contentWindow?.postMessage({ type: "api-event", kind: "vars", name: String(m.args?.[0] ?? ""), value: result ?? null }, "*");
+            if (method === "data.set") app.frame.contentWindow?.postMessage({ type: "api-event", kind: "data", name: String(m.args?.[0] ?? "") }, "*");
+          },
           (e: Error) => reply({ error: e.message }),
         );
         return;

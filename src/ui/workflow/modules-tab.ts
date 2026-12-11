@@ -1,5 +1,5 @@
 // The canvas side panel's Modules tab: which module-bank libraries this workflow uses. Active
-// modules are preloaded in the workflow's apps, step scripts get api.module(name), and their tools
+// modules are preloaded in the workflow's apps, block scripts get api.module(name), and their tools
 // go to the chat and api.tool(). Presets can be downloaded from here; the full bank (uploads, tool
 // editing, site access) is in Settings → Tools → Modules.
 
@@ -46,7 +46,7 @@ export class ModulesTab {
 
     this.element.replaceChildren(
       h("p", { class: "small muted" },
-        "Libraries from the extension's module bank. A module you tick here is preloaded in this workflow's apps as a global, step scripts load it with api.module(name), and its tools are offered to the chat and to api.tool(). The code stays in the bank; exports carry only the name and download URL."),
+        "Libraries from the extension's module bank. A module you tick here is preloaded in this workflow's apps as a global, block scripts load it with api.module(name), and its tools are offered to the chat and to api.tool(). The code stays in the bank; exports carry only the name and download URL."),
       h("div", { class: "row" }, h("a", { href: "options.html#modules", target: "_blank", class: "small" }, "Manage modules in Settings → Tools ↗")),
       missing.length
         ? h("div", { class: "card stack" },

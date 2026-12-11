@@ -312,3 +312,114 @@ Plan: `docs/2026-12-10-0022-workflow-tests.md`. Before this, the canvas LLM coul
   - The shim reports errors with their stack, file and line; failed `workflowApi` calls carry the app's call site; `console.error/warn` reach the test log.
   - `locateAppError` maps all of these. `app_preview`, the App tab and the app's own tab now show every load error as `TypeError: … at app.js line 7:11: <source line>`.
 - Unit: `test/workflow-tests.test.ts` (stack mapping, app sources, test file collection, the fake api, the harness run against a fake api). E2E: `e2e/workflow-tests.spec.ts` (an app test with fake writes, an assertion line, an app error line, a selector miss, a missing mock, `app_preview` locations, step tests, `t.real` asking first, the Run tab report) and an inline module test in `e2e/modules.spec.ts`.
+
+## Workflow blocks: steps and apps unified, live blocks, Development and Work mode — done (unit + e2e tested)
+
+Plan: `docs/2026-12-10-1156-workflow-blocks.md`. A step was either a step script (one-shot, tool sandbox, `api.*`) or an app (`index.html`, `workflowApi.*`, ended by `step.done`), and nothing could keep running. Now every step is a **block**: code with an optional UI, one `api`, and two lifecycles.
+
+- **Blocks** (`model.ts`, schema 2):
+  - A block runs its private `index.html` (a UI), else its private `main.js` (headless; the body of an async function). `blockEntry` decides this; the `entry` field and `appSize` are gone.
+  - Each block has a `mode`:
+    - `once` (default) runs in run order and ends with an output: `api.done(output)` or `main.js`'s return value.
+    - `live` runs until stopped (listeners, clocks). Run workflow starts every live block first, then runs the once blocks.
+  - Work-mode fields: `ui` (`card` | `custom`), `hideInWork` and `tile` (`cols` 1–3, `height`).
+- **I/O variables.** Variables gain `io` (input/output), `type` (text, longtext, number, boolean, select with `options`, json, image) and type checks (`typeError`) in `defineVar`/`setVar`. Inputs are persistent by default. `var_define`, the Data tab form and exports carry them.
+- **One `api`** (`block-doc.ts`): `composeBlock` builds the block's document with the shim, its inlined components, the active modules and source maps.
+  - New since steps and apps: `api.in`/`api.out`, `api.vars.watch`/`api.data.watch` (call back now and on every change, return an unsubscribe), `api.done`/`api.fail`, `api.onStop`, `api.ui.resize`, `api.block`, `api.running`.
+  - A `main.js` with a syntax error fails its block with the error.
+- **Block runner** (`blocks.ts`):
+  - Every running or previewed block gets its own `ui/app-sandbox.html` frame. Api calls are routed by `ev.source`, so a block acts only in its own scope.
+  - `changed()` diffs variable values and dataset contents after every commit (and other tabs' changes) and posts `api-event`s to the blocks that see them.
+  - `FrameLayer` keeps frames in one fixed layer and lays each over the App tab or a Work tile, so switching modes never reloads a running UI. A stopped frame leaves the screen at once.
+  - `LlmGate`: in a live block, `api.llm` calls run one at a time, at most 30 a minute.
+- **Runtime** (`runtime.ts`):
+  - The step-script sandbox path, `step-channel.ts`, `app-tab.ts` and `ui/app.html` are gone; the router's `EXTENSION_UI_URLS` lost `ui/app.html`.
+  - `runBlock`, `startLive`, `stopBlock`, `runAll` (live first) and `stop` (Stop all).
+  - A once UI block waits for the user and reveals itself in the App tab.
+- **Development / Work mode** (`page.ts`, `work-view.ts`, `work-card.ts`):
+  - A header switch selects the mode, which is remembered per workflow (`?mode=work`). The list page has **Open in Work mode**.
+  - Work mode hides the canvas and panel. It shows a grid of tiles: a generated I/O card (input fields typed by `type`, live outputs), or the block's own UI. The Workflow tile shows global I/O.
+  - Run workflow and Stop all appear in the header. Untrusted workflows show an Allow scripts banner and start nothing. Tool prompts show as a modal.
+  - The Data tab shows the same I/O card.
+  - Canvas nodes show once/live and UI/code badges, Run / Start / Stop and View.
+- **Tools and prompt.**
+  - Renamed: `step_*` → `block_*` (`block_create`/`block_update` take `mode`, `ui`, `hideInWork`, `tileCols`, `tileHeight`), and `app_preview` → `block_preview`.
+  - New: `block_stop`.
+  - Removed: `app_open_tab`.
+  - `var_define` takes `io`/`type`/`options`.
+  - The system prompt documents the block api, with a live clock and a grammar checker as examples.
+- **Tests infrastructure.** `t.app()`/`t.step()` → `t.block(name?, { input })`, plus `t.setInput`, `t.output` and `t.wait`; `t.done()` returns a once block's output.
+- **Files.** Exports are version 2: `.workflow.json` and `.block.json`.
+  - Version 1 workflow and step files are converted by `migrate`, which stored workflows also go through on read:
+    - an entry script becomes `main.js` (a global entry is loaded with `api.lib`);
+    - a step with both a script and an app is split into two connected blocks;
+    - `workflowApi` calls are rewritten to `api`.
+- Unit:
+  - `test/workflow-model.test.ts`: `blockEntry`, mode/ui/tile round-trip, `typeError`, typed `defineVar`, `migrate` cases, and v1 workflow and step imports.
+  - `test/workflow-blocks.test.ts`: `LlmGate` and the change-event diff.
+  - The tool tests cover live blocks and typed `var_define`.
+- E2E:
+  - `e2e/workflow.spec.ts`:
+    - UI blocks in the App tab, and their fail / Stop / done;
+    - Work mode with a live clock card and a debounced grammar card, plus Stop all and Open in Work mode;
+    - a live custom UI that keeps its document across Develop → Work → Develop;
+    - an untrusted import that starts nothing;
+    - a v1 file that imports and runs.
+  - `e2e/workflow-tests.spec.ts`: a live block test with `t.setInput`/`t.output`.
+- Known, not from this change: `e2e/extension.spec.ts` "per-origin concurrent session limit" also fails on the previous commit.
+
+## Auto-run covers every tool — done (e2e tested)
+
+With a workflow's auto-run on, its chat no longer asks before any tool. That includes the workflow tools that delete parts of it (`block_delete`, `component_delete`, `var_delete`, `file_delete`) or bring in code (`module_add`, `module_tool_write`); before, these still asked. With auto-run off, these tools ask as before. Untrusted (imported) workflows still ignore auto-run. The auto-run question, the Run tab's checkbox tooltip and CLAUDE.md say so. E2E: `e2e/workflow.spec.ts` "auto-run lets the chat's script tools run without asking" now also deletes a component without a prompt.
+
+## Block run locations: canvas, side panel or a tab of its own; Work mode removed — done (unit + e2e tested)
+
+Plan: `docs/2026-12-10-2313-block-locations.md`. A block runs in one of three locations, and a running block is in exactly one of them. Work mode is gone: the locations replace it.
+
+- **Locations** (`model.ts`):
+  - `Workflow.blockLocation` sets the default (the side panel when unset); `Block.location` overrides it. `blockLocation(wf, block)` resolves them.
+  - `Block.uiSize` is the size of the UI area under the node on the canvas (`api.ui.resize({ width, height })` and a resize grip set it).
+  - `hideInWork` and `tile` are gone. `migrate` drops them from stored workflows, and a tile's height becomes `uiSize.height`. Imports read and drop them.
+- **Canvas** (`canvas.ts`, `FrameLayer`):
+  - A block running on the canvas gets a UI area under its node. Its frame is laid over the area, scaled with the zoom and clipped to the canvas.
+  - A card block whose location is the canvas shows its I/O card there before it runs, so inputs can be set first.
+  - Nodes show where the block runs. **Run ▾** runs or moves it to another location; **Focus tab** brings a block's tab to the front.
+- **Side panel** (`panel.ts`):
+  - The App tab shows the block's frame, or its I/O card for card blocks.
+  - For a block running elsewhere, it says where, with **Show here**, **Focus tab** and **Stop**. A running block has **To canvas** and **To its tab**.
+  - Settings: "Runs in" per block, and "Run blocks in" for the workflow.
+- **A block's own tab** (`block-view.ts`, `ui/workflow.html?id=…&block=…`):
+  - `entry.ts` picks this view or the canvas page from the address.
+  - The tab has its own Runtime, so the block keeps running when the workflow tab closes; closing its tab stops it.
+  - It has Run/Stop, its frame or I/O card, logs, tool prompts as a modal, and **To canvas** / **To side panel** (it stops here and the workflow tab runs it; the workflow tab opens if it isn't open).
+  - An untrusted workflow starts nothing there.
+- **One location per running block** (`presence.ts`):
+  - Running a block for real takes the Web Lock `wf-block:<workflow>:<block>` until its frame is gone.
+  - On the `workflow-blocks` BroadcastChannel, pages say what they run (with a heartbeat; a closed or silent page drops out). They ask each other to run or stop a block, and a block's tab says when it is ready for the run it was opened for.
+  - `Runtime.run` routes:
+    - a block running elsewhere runs there again, unless a location is given: then it moves (stop, wait for the lock, start);
+    - a block whose location is its own tab opens one;
+    - otherwise it runs here.
+  - Between canvas and panel a block only moves, with no reload. Run workflow waits for once blocks in tabs, and Stop all stops them too.
+- **Merged saves** (`sync.ts`, `store.saveMerged`, `mergeWorkflow`, `adoptWorkflow`):
+  - Pages saving the same workflow do a three-way merge per block, variable, component, file and run record. What a page changed since its last read wins; the rest keeps what others wrote. A block writing its outputs in its tab doesn't undo edits on the canvas.
+  - Changes from other pages are merged in place, so unsaved edits stay.
+- **Tools and prompt:**
+  - `block_create` and `block_update` take `location`.
+  - New `workflow_update` (name, description, `blockLocation`).
+  - `block_run` takes `in` (a location for this run; it moves a running block).
+  - `workflow_get` reports `location` and where each block runs now.
+  - The system prompt explains the locations.
+- **Removed:**
+  - `work-view.ts`, the Develop/Work switch, `?mode=work` and "Open in Work mode".
+  - `work-card.ts` was renamed `io-card.ts`.
+- **Unit tests:**
+  - `test/workflow-locations.test.ts`: `mergeWorkflow` cases, `adoptWorkflow`, the presence message parser and the owner registry.
+  - `test/workflow-model.test.ts`: `blockLocation`, `clampUiSize`, the Work-field migration and the location round-trip.
+  - `test/workflow-tools.test.ts`: `workflow_update`, `location` and `block_run in`.
+- **E2E tests** (`e2e/workflow.spec.ts`):
+  - canvas cards for a live clock and grammar block, with focus kept while typing and Stop all;
+  - a live custom UI moving canvas → panel → canvas without reloading;
+  - a once UI block in its own tab feeding a block during Run workflow;
+  - a live block moved tab → canvas → tab, with exactly one copy running, and closing its tab ending it;
+  - an untrusted import starting nothing at the block-tab address.

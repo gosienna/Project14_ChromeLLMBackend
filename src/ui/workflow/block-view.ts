@@ -1,0 +1,237 @@
+// A block in a browser tab of its own (ui/workflow.html?id=<workflow>&block=<block>[&req=<run>]):
+// the block's UI (its frame, or its I/O card) full size, with Run / Stop, its logs, and moves back
+// to the workflow tab's canvas or side panel. The tab runs the block itself (its own Runtime and
+// BlockRunner), so it keeps running when the workflow tab closes; closing this tab stops it.
+// Opened by the workflow tab for a run (`req`), it says it is ready and runs what it is asked
+// (presence.ts). Its saves merge with the workflow tab's (sync.ts).
+
+import { h } from "../dom";
+import { backendOptions, LlmClient } from "../llm-client";
+import { seedBuiltins } from "../tools/registry";
+import { FrameLayer } from "./blocks";
+import { IoCard } from "./io-card";
+import { autoRuns, blockEntry, blockMode, blockUi, LOCATION_LABEL, type Block, type BlockLocation, type Workflow } from "./model";
+import { activeModulesWithCode } from "./modules";
+import { cardHost, confirmModal, fallbackBackend } from "./page-common";
+import { claimBlock, Presence, workflowTabUrl } from "./presence";
+import { Runtime, type BlockState } from "./runtime";
+import { getWorkflow, onWorkflowChange, TAB_ID } from "./store";
+import { WorkflowSync } from "./sync";
+
+const app = document.getElementById("app")!;
+const params = new URLSearchParams(location.search);
+const wfId = params.get("id") ?? "";
+const blockId = params.get("block") ?? "";
+const req = params.get("req");
+
+let wf: Workflow;
+let backends: Array<[string, string]> = [];
+let state: BlockState = "idle";
+let logs: string[] = [];
+const client = new LlmClient();
+const layer = new FrameLayer();
+
+const saveState = h("span", { class: "small muted", role: "status" });
+const note = h("p", { class: "small wf-block-note", role: "status" });
+const titleEl = h("strong", { class: "wf-block-view-title" });
+const stateEl = h("span", { class: "wf-badge" });
+const actions = h("div", { class: "row" });
+const banner = h("div", { class: "warn", hidden: true });
+const slot = h("div", { class: "wf-block-view-slot" });
+const cardBox = h("div", { class: "wf-block-view-card" });
+const statusEl = h("p", { class: "small muted" });
+const errorsEl = h("pre", { class: "small warn-text wf-run-error", hidden: true });
+const logsList = h("pre", { class: "small wf-block-logs" });
+const logsBox = h("details", { class: "wf-block-logs-box" }, h("summary", { class: "small muted" }, "Logs"), logsList);
+let card: IoCard | null = null;
+let sync: WorkflowSync;
+let presence: Presence;
+let runtime: Runtime;
+
+const block = (): Block | undefined => wf?.blocks.find((b) => b.id === blockId);
+
+function flash(text: string, error = false) {
+  note.textContent = text;
+  note.classList.toggle("warn-text", error);
+  if (text) setTimeout(() => note.textContent === text && (note.textContent = ""), 6000);
+}
+
+function commit() {
+  sync.schedule();
+  runtime.runner.changed();
+  render();
+}
+
+function render() {
+  const b = block();
+  if (!b) {
+    runtime?.stop();
+    app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, "This block is no longer in the workflow."), h("a", { href: workflowTabUrl(wfId) }, "Open the workflow")));
+    return;
+  }
+  document.title = `${b.title} · ${wf.name}`;
+  titleEl.textContent = b.title;
+  const live = blockMode(b) === "live";
+  const frame = runtime.runner.get(b.id);
+  const running = state !== "idle";
+  stateEl.textContent = state === "waiting" ? "waiting for you" : state === "live" ? "live" : running ? "running" : b.lastRun ? `last run: ${b.lastRun.status}` : "not run";
+  stateEl.className = `wf-badge wf-status-${running ? state : (b.lastRun?.status ?? "none")}`;
+  const moveBtn = (loc: BlockLocation) => h("button", { type: "button", title: `Stop it here and run it in the workflow tab's ${loc === "canvas" ? "canvas" : "side panel"} (it restarts)`, onclick: () => void moveTo(loc) }, `To ${LOCATION_LABEL[loc].toLowerCase()}`);
+  actions.replaceChildren(
+    running
+      ? h("button", { type: "button", class: "danger", onclick: () => runtime.stopBlock(b.id) }, "Stop")
+      : h("button", { type: "button", class: "primary", disabled: !blockEntry(b) || !!wf.untrusted, onclick: () => void run() }, live ? "Start" : "Run"),
+    moveBtn("canvas"),
+    moveBtn("panel"));
+  banner.hidden = !wf.untrusted;
+  banner.textContent = wf.untrusted ? "This workflow was imported: nothing runs until its scripts are allowed in the workflow tab (Run tab → Allow scripts)." : "";
+  const showFrame = !!frame && frame.kind === "html" && blockUi(b) === "custom";
+  slot.hidden = !showFrame;
+  if (!card) card = new IoCard(cardHost(() => wf, commit), b.id);
+  // Typing in the card: update values only (rebuilding would drop the focus).
+  card.update();
+  const showCard = !showFrame && !card.empty;
+  if (showCard && card.element.parentElement !== cardBox) cardBox.replaceChildren(card.element);
+  cardBox.hidden = !showCard;
+  statusEl.textContent = showFrame || showCard ? "" : !blockEntry(b) ? "Nothing to run yet: give the block a main.js or an index.html in the workflow tab." : running ? "Running (it has no UI and no inputs or outputs)." : hasOwnUi(b) ? "Run it to show its UI." : "No inputs or outputs: give it variables with io input / output in the workflow tab.";
+  const errs = frame?.errors ?? [];
+  errorsEl.hidden = !errs.length;
+  errorsEl.textContent = errs.slice(-3).join("\n");
+  logsList.textContent = logs.slice(-200).join("\n");
+  layer.place(b.id, showFrame ? slot : null);
+}
+
+const hasOwnUi = (b: Block) => blockEntry(b)?.kind === "html" && blockUi(b) === "custom";
+
+async function run(input?: { value: unknown }) {
+  try {
+    const r = await runtime.run(blockId, undefined, input ? { input } : {});
+    const b = block();
+    if (b && blockMode(b) === "live") flash(r.record.status === "ok" ? "Started: it runs until you stop it or close this tab." : `It didn't start: ${r.record.error ?? ""}`, r.record.status !== "ok");
+    else flash(r.record.status === "ok" ? "Finished." : `${r.record.status}: ${r.record.error ?? ""}`, r.record.status === "error");
+    return r;
+  } catch (e) {
+    flash((e as Error).message, true);
+    throw e;
+  } finally {
+    render();
+  }
+}
+
+/** Stop it here and run it in the workflow tab (which opens if it isn't open). */
+async function moveTo(loc: BlockLocation) {
+  const b = block();
+  if (!b) return;
+  const target = await presence.findWorkflowPage();
+  const input = runtime.inputFor(b);
+  runtime.stop();
+  // Its frame ends and its lock goes with it.
+  await new Promise((r) => setTimeout(r, 100));
+  if (target) {
+    presence.request(target, b.id, input, loc).catch(() => {});
+  } else {
+    await chrome.tabs.create({ url: workflowTabUrl(wfId, { block: b.id, location: loc }) });
+  }
+  await sync.flush();
+  // Give the message a moment to leave, then close this tab.
+  setTimeout(() => {
+    void chrome.tabs.getCurrent().then((t) => {
+      if (t?.id !== undefined) void chrome.tabs.remove(t.id);
+    });
+  }, 200);
+}
+
+async function start() {
+  if (!wfId || !blockId) throw new Error("No workflow or block in the address");
+  const loaded = await getWorkflow(wfId);
+  if (!loaded) throw new Error("This workflow doesn't exist (it may have been deleted)");
+  wf = loaded;
+  if (!block()) throw new Error("This block is no longer in the workflow");
+  sync = new WorkflowSync(wf, {
+    status: (text, error) => {
+      saveState.textContent = text;
+      saveState.classList.toggle("warn-text", error);
+    },
+    adopted: () => {
+      runtime.runner.changed();
+      render();
+    },
+  });
+  await seedBuiltins();
+  backends = await backendOptions(client);
+  runtime = new Runtime(
+    {
+      get: () => wf,
+      commit,
+      client,
+      fallbackBackend: () => fallbackBackend(backends),
+      modules: () => activeModulesWithCode(wf).catch(() => []),
+      confirmTool: (rec, args) => (autoRuns(wf) ? Promise.resolve(true) : confirmModal(rec.name, args, block()?.title ?? "a block")),
+      onLog: (_id, line) => {
+        logs.push(line);
+        logs = logs.slice(-500);
+        logsList.textContent = logs.slice(-200).join("\n");
+      },
+      onState: (id, s) => {
+        state = s;
+        if (s === "running" || s === "live") logs = [];
+        presence.announce({ block: id, state: s, location: "tab" });
+        render();
+      },
+      framesChanged: () => render(),
+      claim: (id, waitMs) => claimBlock(wf.id, id, waitMs),
+    },
+    layer.element,
+  );
+  presence = new Presence(wf.id, {
+    view: "block",
+    local: () => runtime.claimed.map((id) => ({ block: id, location: "tab" as const, state: state === "idle" ? "running" : state })),
+    run: async (id, input) => {
+      if (id !== blockId) throw new Error("This tab runs another block");
+      return run({ value: input });
+    },
+    stop: (id) => {
+      if (!id || id === blockId) runtime.stop();
+    },
+    changed: () => {},
+  });
+  onWorkflowChange((c) => {
+    if (c.id !== wf.id || c.source === TAB_ID) return;
+    if (c.deleted) {
+      runtime.stop();
+      app.replaceChildren(h("p", { class: "warn" }, "This workflow was deleted."));
+      return;
+    }
+    void sync.pull();
+  });
+  addEventListener("pagehide", () => {
+    runtime.stop();
+    void sync.flush();
+    presence.dispose();
+  });
+  app.classList.add("wf-block-view");
+  app.append(
+    h("header", { class: "wf-head row" },
+      h("a", { href: workflowTabUrl(wfId), class: "small", title: "Open the workflow" }, `← ${wf.name}`),
+      titleEl,
+      stateEl,
+      saveState,
+      h("span", { class: "pg-spacer" }),
+      actions),
+    banner,
+    note,
+    h("div", { class: "wf-block-view-body" }, statusEl, errorsEl, cardBox, slot, logsBox),
+    layer.element,
+  );
+  render();
+  // Opened for a run: say so; the workflow tab sends what to run.
+  if (req) {
+    presence.ready(blockId, req);
+    // A reload shouldn't answer the same request again.
+    const url = new URL(location.href);
+    url.searchParams.delete("req");
+    history.replaceState(null, "", url);
+  }
+}
+
+start().catch((e) => app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, String((e as Error).message ?? e)), h("a", { href: workflowTabUrl(wfId) }, "← The workflow"))));
