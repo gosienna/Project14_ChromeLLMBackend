@@ -1,4 +1,4 @@
-# Agent Browser ToolKit — Chrome extension
+# Chrome LLM platform — Chrome extension
 
 An MV3 Chrome extension that serves a language model — running locally in the browser, or through the user's own cloud API keys — to websites the user approves, via a Prompt API–compatible `window.LanguageModel`. Web apps code against the standard API once; the extension supplies the model, loaded a single time and shared across every tab and site.
 
@@ -350,7 +350,7 @@ The extension adds a small non-standard namespace, which is absent with Chrome's
 ```js
 if (window.localLLM) {
   const info = await window.localLLM.info();
-  // { name: "Qwen2.5 0.5B Instruct (default)", backend: "webllm", images: false, tools: "prompted", version: "0.1.0" }
+  // { name: "Qwen2.5 0.5B Instruct (default)", backend: "webllm", images: false, tools: "prompted", version: "1.0.0" }
   // backend is the local engine ("transformers" | "webllm" | "wllama" | "nano"), or the provider name for cloud
 }
 ```
@@ -498,7 +498,7 @@ A chat box with streaming, a stop button, download progress and fallback, in pla
 
   async function getSession() {
     if (session) return session;
-    if (!("LanguageModel" in window)) throw new Error("Enable the Agent Browser ToolKit extension on this site.");
+    if (!("LanguageModel" in window)) throw new Error("Enable the Chrome LLM platform extension on this site.");
     if ((await LanguageModel.availability()) === "unavailable") throw new Error("No model available.");
     session = await LanguageModel.create({
       initialPrompts: [{ role: "system", content: "You are a helpful, concise assistant." }],

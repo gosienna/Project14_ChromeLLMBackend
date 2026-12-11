@@ -33,7 +33,7 @@ From a clean checkout:
 ```bash
 npm install
 npm run fetch:webllm-libs   # bundles the WebLLM .wasm libraries; required
-npm run pack                # writes release/local-llm-0.1.0.zip
+npm run pack                # writes release/local-llm-1.0.0.zip
 ```
 
 `release/` is gitignored. The zip's root is the extension (`manifest.json` at the top, not inside a folder). Do not upload `dist-test/` or a zip of the source tree. Do not minify the build.
@@ -152,7 +152,7 @@ The transfers above are the feature the user turned on (their cloud provider, or
 
 ## 6. Submit
 
-1. **Add new item** → upload `release/local-llm-0.1.0.zip`.
+1. **Add new item** → upload `release/local-llm-1.0.0.zip`.
 2. Fill Store listing, Privacy, and Distribution.
 3. If the dashboard asks whether you are a trader in the European Economic Area, answer for yourself. A person publishing a free extension they do not sell is often a non-trader. Only you know which applies.
 4. Submit for review.

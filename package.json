@@ -1,6 +1,6 @@
 {
   "name": "local-llm-extension",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "MV3 Chrome extension exposing a local or user-keyed cloud LLM to approved sites via a Prompt API-compatible window.LanguageModel",
   "type": "module",

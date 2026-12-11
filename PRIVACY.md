@@ -1,8 +1,8 @@
-# Agent Browser ToolKit — Privacy Policy
+# Chrome LLM platform — Privacy Policy
 
 _Last updated: 27 October 2026_
 
-Agent Browser ToolKit ("the extension") is a Chrome extension that gives websites you approve access to a language model through the `window.LanguageModel` API. This policy explains what data the extension handles and where it goes.
+Chrome LLM platform ("the extension") is a Chrome extension that gives websites you approve access to a language model through the `window.LanguageModel` API. This policy explains what data the extension handles and where it goes.
 
 ## Summary
 

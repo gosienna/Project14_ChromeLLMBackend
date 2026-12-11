@@ -113,7 +113,7 @@ export function summarize(wf: Workflow): string {
   const tools = toolsUsed(wf);
   lines.push(`## Requirements`, "", `- Tools: ${tools.length ? tools.join(", ") : "none"}`, `- Backends: ${backendsUsed(wf).join(", ") || "the user's default"}`);
   if (wf.modules?.length) lines.push(`- Modules (add them to your module bank; code is not included): ${wf.modules.map((m) => `${m.name}${m.version ? ` ${m.version}` : ""}${m.urls?.length ? ` from ${m.urls.join(", ")}` : " (uploaded)"}`).join("; ")}`);
-  lines.push("", "Import this file in Agent Browser ToolKit → Workflows → Import. Scripts run only after you review and allow them.");
+  lines.push("", "Import this file in Chrome LLM platform → Workflows → Import. Scripts run only after you review and allow them.");
   return lines.join("\n");
 }
 
@@ -159,7 +159,7 @@ export function exportBlock(wf: Workflow, blockId: string): BlockFile {
   // Summarize as a one-block workflow so tools, backends and globals are listed the same way.
   const alone: Workflow = { ...wf, name: block.title, description: "", blocks: [block], edges: [] };
   const summary = summarize(alone).replace(
-    "Import this file in Agent Browser ToolKit → Workflows → Import.",
+    "Import this file in Chrome LLM platform → Workflows → Import.",
     `A single block exported from the workflow "${wf.name}". Import it on a workflow canvas with Import block; globals are added only where the name is free.`,
   );
   return {
