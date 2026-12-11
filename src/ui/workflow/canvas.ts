@@ -8,7 +8,7 @@
 
 import { h } from "../dom";
 import type { BlockState } from "./runtime";
-import { blockEntry, blockLocation, blockMode, BLOCK_LOCATIONS, clampUiSize, DEFAULT_UI_SIZE, GLOBAL, hasUi, LOCATION_LABEL, previewValue, type BlockLocation, type Component, type Scope, type Block, type UiSize, type Variable, type Workflow } from "./model";
+import { blockEntry, blockLocation, blockMode, BLOCK_LOCATIONS, clampUiSize, DEFAULT_UI_SIZE, GLOBAL, hasUi, LOCATION_LABEL, previewValue, sequenceNumbers, type BlockLocation, type Component, type Scope, type Block, type UiSize, type Variable, type Workflow } from "./model";
 
 export interface CanvasEvents {
   select(scope: Scope): void;
@@ -87,7 +87,8 @@ export class Canvas {
     if (info) this.info = info;
     this.nodes.clear();
     this.uiSlots.clear();
-    const nodes = [this.globalNode(), ...wf.blocks.map((s, i) => this.blockNode(s, i))];
+    const steps = sequenceNumbers(wf);
+    const nodes = [this.globalNode(), ...wf.blocks.map((s) => this.blockNode(s, steps.get(s.id)))];
     this.world.replaceChildren(this.edges, ...nodes);
     this.applyView();
     this.drawEdges();
@@ -123,7 +124,7 @@ export class Canvas {
     return el;
   }
 
-  private blockNode(block: Block, index: number) {
+  private blockNode(block: Block, step: number | undefined) {
     const state = this.states.get(block.id) ?? "idle";
     const active = state !== "idle";
     const live = blockMode(block) === "live";
@@ -151,7 +152,7 @@ export class Canvas {
           h("button", { type: "button", class: "small", disabled: !entry || (active && loc === where), title: active && loc !== where && (loc === "tab" || info.elsewhere) ? "Restarts it there" : "", onclick: (e: Event) => runIn(e, loc) },
             `${active ? "Move to" : live ? "Start in" : "Run in"} ${LOCATION_LABEL[loc].toLowerCase()}${loc === home ? " (default)" : ""}`))));
     const head = h("header", { class: "wf-node-head", title: "Drag to move" },
-      h("span", { class: "wf-block-num" }, String(index + 1)),
+      step !== undefined ? h("span", { class: "wf-block-num", title: `Step ${step} of its sequence: runs after the blocks connected before it` }, String(step)) : "",
       h("strong", { class: "wf-block-title" }, block.title),
       h("span", { class: `wf-badge wf-mode-${live ? "live" : "once"}`, title: live ? "Live: keeps running until stopped" : "Once: runs to an output, in run order" }, live ? "live" : "once"));
     const handle = h("span", { class: "wf-handle", title: "Drag onto another block: it runs after this one" }, "●");

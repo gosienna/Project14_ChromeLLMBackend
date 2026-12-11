@@ -25,6 +25,7 @@ import {
   resolveBackend,
   resolveComponent,
   runOrder,
+  sequenceNumbers,
   scopeChain,
   setVar,
   visibleComponents,
@@ -109,6 +110,18 @@ describe("workflow model", () => {
     removeBlock(wf, b.id);
     expect(wf.edges).toEqual([{ from: a.id, to: c.id }]);
     expect(runOrder(wf).map((s) => s.title)).toEqual(["Log in", "Show"]);
+  });
+
+  it("numbers only blocks that run in sequence, per chain", () => {
+    const wf = emptyWorkflow();
+    const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map((title) => addBlock(wf, { title }));
+    wf.edges = [{ from: b.id, to: a.id }, { from: d.id, to: e.id }];
+    const n = sequenceNumbers(wf);
+    expect([a, b, c, d, e].map((x) => n.get(x.id))).toEqual([2, 1, undefined, 1, 2]);
+    wf.edges = [];
+    expect(sequenceNumbers(wf).size).toBe(0);
+    wf.edges = [{ from: a.id, to: b.id }, { from: b.id, to: a.id }];
+    expect(sequenceNumbers(wf).size).toBe(0);
   });
 
   it("keeps list order for unconnected blocks", () => {
