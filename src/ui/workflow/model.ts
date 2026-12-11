@@ -502,6 +502,43 @@ export function runOrder(wf: Workflow): Block[] {
   return order;
 }
 
+/**
+ * Step numbers for blocks that run in sequence: each group of blocks joined by edges is numbered
+ * 1, 2, 3… in run order. A block with no edges gets no number; neither does any block while the
+ * edges form a loop.
+ */
+export function sequenceNumbers(wf: Workflow): Map<string, number> {
+  const out = new Map<string, number>();
+  let order: Block[];
+  try {
+    order = runOrder(wf);
+  } catch {
+    return out;
+  }
+  const ids = new Set(wf.blocks.map((b) => b.id));
+  const edges = wf.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+  // Union-find over the edges: one group per connected chain.
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    const p = parent.get(x) ?? x;
+    if (p === x) return x;
+    const r = find(p);
+    parent.set(x, r);
+    return r;
+  };
+  for (const e of edges) parent.set(find(e.from), find(e.to));
+  const linked = new Set(edges.flatMap((e) => [e.from, e.to]));
+  const next = new Map<string, number>();
+  for (const b of order) {
+    if (!linked.has(b.id)) continue;
+    const g = find(b.id);
+    const n = (next.get(g) ?? 0) + 1;
+    next.set(g, n);
+    out.set(b.id, n);
+  }
+  return out;
+}
+
 /** The blocks whose output feeds `blockId` (direct predecessors), in list order. */
 export function predecessors(wf: Workflow, blockId: string): Block[] {
   const ids = new Set(wf.edges.filter((e) => e.to === blockId).map((e) => e.from));

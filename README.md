@@ -1,6 +1,8 @@
-# Agent Browser ToolKit — Chrome extension
+# Chrome LLM platform — Chrome extension
 
 An MV3 Chrome extension that serves a language model — running locally in the browser, or through the user's own cloud API keys — to websites the user approves, via a Prompt API–compatible `window.LanguageModel`. Web apps code against the standard API once; the extension supplies the model, loaded a single time and shared across every tab and site.
+
+It is also a toolkit for the user's own work in the browser: a **playground** chat with browser-automation and web-search tools, **Workflow mode** for building small apps and automations out of blocks with an LLM's help, and a **module bank** of JavaScript libraries (PDF, charts, 3D, …) that workflows and approved sites can use.
 
 - **For web developers:** jump to [Using the backend from a web app](#using-the-backend-from-a-web-app).
 - **For extension developers:** see [Development](#development), [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) (the plan) and [`docs/STATUS.md`](docs/STATUS.md) (what is built).
@@ -15,8 +17,9 @@ console.log(await session.prompt("Write a haiku about browsers"));
 ## Contents
 
 1. [How it works in one minute](#how-it-works-in-one-minute)
-2. [Installing the extension](#installing-the-extension)
-3. [Using the backend from a web app](#using-the-backend-from-a-web-app)
+2. [Features at a glance](#features-at-a-glance)
+3. [Installing the extension](#installing-the-extension)
+4. [Using the backend from a web app](#using-the-backend-from-a-web-app)
    - [What the end user has to do first](#1-what-the-end-user-has-to-do-first)
    - [Detecting the API](#2-detecting-the-api)
    - [Checking availability](#3-checking-availability)
@@ -28,6 +31,7 @@ console.log(await session.prompt("Write a haiku about browsers"));
    - [Cloning and destroying sessions](#9-cloning-and-destroying-sessions)
    - [Tool calling](#10-tool-calling)
      - [Web search](#web-search-extension-only)
+     - [Module tools](#module-tools-extension-only)
    - [Model information](#11-model-information)
    - [Errors](#12-errors)
    - [Limits](#13-limits)
@@ -36,8 +40,11 @@ console.log(await session.prompt("Write a haiku about browsers"));
    - [Testing your integration](#16-testing-your-integration)
    - [API reference](#api-reference)
    - [Security and privacy notes for app developers](#security-and-privacy-notes-for-app-developers)
-4. [Architecture](#architecture)
-5. [Development](#development)
+5. [Playground and extension tools](#playground-and-extension-tools)
+6. [Workflow mode](#workflow-mode)
+7. [Module bank](#module-bank)
+8. [Architecture](#architecture)
+9. [Development](#development)
 
 ---
 
@@ -49,6 +56,18 @@ console.log(await session.prompt("Write a haiku about browsers"));
 - Your page receives only the model's text output.
 
 Code written for Chrome's native Prompt API runs unchanged on the extension, and the other way round.
+
+## Features at a glance
+
+| Area | What you get |
+| --- | --- |
+| **Models** | 86 local models from 0.26B to 122B parameters on Transformers.js, WebLLM, wllama (GGUF, WebGPU or CPU) or Chrome's built-in Gemini Nano, including vision and reasoning models; cloud models from Anthropic, OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Ollama or any OpenAI-compatible server, with the user's own keys (optionally locked with a passphrase) |
+| **For websites** | `window.LanguageModel` (Prompt API: sessions, streaming, abort, clone, tool calling), plus `window.localLLM` for model listing and choice, opt-in reasoning, web search with images, and module tools |
+| **Control** | Sites are off until enabled; consent per site (Always / Allow once / Deny); per-site backends, rate limits, session limits and daily token caps; monthly caps per provider; a usage log without prompt text; force stop from the popup |
+| **Playground** | A chat page inside the extension: any backend, image input, Markdown and LaTeX, raw request/response views with an editable next request, and the extension's own tools |
+| **Extension tools** | Browser automation on your tabs (snapshot, click, type, including rich editors, press keys, scroll, read pages, run scripts, console), web search (Tavily or a Google fallback), fetch and download, your own sandboxed JavaScript tools, and tools that let the model create tools |
+| **Workflow mode** | A canvas of blocks (code with an optional UI) that run once or live, with typed inputs and outputs, variables, datasets and files; each block runs on the canvas, in the side panel or in its own tab; an LLM chat that builds, runs and tests the workflow for you; export and import as `.workflow.json` / `.block.json` |
+| **Module bank** | Classic/UMD JavaScript libraries from URLs, uploads or presets (three.js, PDF.js, pdf-lib, Chart.js), used as libraries in workflow blocks or as tools the model, workflows and granted sites can call |
 
 ## Installing the extension
 
@@ -64,6 +83,7 @@ npm run build               # -> dist/
 2. Open the extension's options page (toolbar icon → **Settings, models and usage**) and pick a local model. Optionally click **Download / load** to fetch the weights now. Otherwise they download on first use (Qwen2.5 0.5B, about 480 MB).
 3. Optional: under **Cloud providers**, enable a provider, pick a model and paste your API key. The model picker and the **Models** tables list each provider's current and legacy models with input → output types, context size, reasoning, tool calling and list price (any other model id can be typed in). Defaults: Claude Haiku 5.5, GPT-6 Luna, Gemini 3.8 Flash, Grok 4.3, DeepSeek V4.1 Flash, OpenRouter Auto.
 4. To try it out, click the toolbar icon → **Open playground**. It's a chat page inside the extension. Pick the local model or any enabled provider, and attach, paste or drop images. Images work with cloud providers, Chrome's built-in model and local vision models (shown as `text+image→text` in the options). Replies render Markdown (headings, lists, tables, code, links) and LaTeX math (`$…$`, `\(…\)`, `$$…$$`, `\[…\]`, via bundled KaTeX); Session options can switch to plain text. Each reply has a **Raw** view with the exact request the model received and its raw response for every tool round, and **Show raw** previews the next request; **Edit JSON** lets you change it before sending. The **Tools** panel gives the model the extension's own tools: browser automation on your tabs, web search (Tavily with a key from options → Tools, or a Google results page as fallback), tools you write (sandboxed JavaScript), and registry tools that let the model create and edit tools. They're off until you enable them, risky ones ask before each run, and websites never get them. Playground conversations aren't tied to a website and aren't saved.
+5. For Workflow mode, click the toolbar icon → **Open workflows** (or the **Workflows** tab at the top of the playground). See [Workflow mode](#workflow-mode).
 
 Requires Chrome 116 or later. Local models run fastest with WebGPU; without it the extension falls back to CPU (wllama). Models larger than about 3.5 GB (up to Qwen3.5 122B) run on wllama with WebGPU and need Chrome 137+ (JSPI and Memory64) and enough GPU memory: unified memory on Apple Silicon, VRAM elsewhere.
 
@@ -301,6 +321,28 @@ if (window.localLLM?.capabilities?.search) {
 - **Limits.** 10 searches per minute per site (`QuotaExceededError`). Google searches run one at a time, and Google may ask for verification (`NetworkError`).
 - `webSearchTool({ name?, maxResults? })` returns `{ name: "web_search", description, inputSchema, execute }`; the result the model sees is the `search()` response as JSON. `@local-llm/web` offers the same as `webSearchTool(found)` and `found.search`.
 
+#### Module tools (extension only)
+
+The user can give your site tools from their [module bank](#module-bank), for example `pdf_extract_text`, `pdf_merge` or `chart_render_png`. Grants are per site and per module, and off by default (options → Tools → Modules, or options → Sites).
+
+```js
+if (window.localLLM?.capabilities?.moduleTools) {
+  // Ready-made tools for the model; `only` keeps the named tools or modules.
+  const tools = await localLLM.moduleTools({ only: ["pdfjs"] });
+  const session = await LanguageModel.create({ tools });
+
+  // Or call one directly.
+  const png = await localLLM.callModuleTool("chart_render_png", {
+    config: { type: "bar", data: { labels: ["A", "B"], datasets: [{ data: [3, 5] }] } },
+  }); // a data: URL
+}
+```
+
+- The tools run in the extension's sandbox (no extension APIs, one sandbox per site). Your page never sends code; it names a tool, and only the JSON result comes back. Images come back as `data:` URLs.
+- `moduleTools()` resolves to an empty list when the user granted nothing. A tool your site isn't granted rejects with `NotAllowedError`.
+- A module's code tool (`<module>_run`, model-written code against the library) needs a separate grant.
+- Model consent still applies. 30 calls per minute per site, results up to 1 MB. `@local-llm/web` mirrors both as `found.moduleTools` and `found.callModuleTool`.
+
 ### 11. Model information
 
 The extension adds a small non-standard namespace, which is absent with Chrome's native API:
@@ -308,7 +350,7 @@ The extension adds a small non-standard namespace, which is absent with Chrome's
 ```js
 if (window.localLLM) {
   const info = await window.localLLM.info();
-  // { name: "Qwen2.5 0.5B Instruct (default)", backend: "webllm", images: false, tools: "prompted", version: "0.1.0" }
+  // { name: "Qwen2.5 0.5B Instruct (default)", backend: "webllm", images: false, tools: "prompted", version: "1.0.0" }
   // backend is the local engine ("transformers" | "webllm" | "wllama" | "nano"), or the provider name for cloud
 }
 ```
@@ -369,7 +411,7 @@ All failures reject with a `DOMException`. Check `error.name`:
 
 | `name` | When | Suggested handling |
 | --- | --- | --- |
-| `NotAllowedError` | The user denied consent or revoked the site; a background tab tried to use the model without "Always" consent; a cloud key is missing or locked; `localLLM.search()` without the site's web search switch, or with no search provider set up | Fall back; explain how to enable |
+| `NotAllowedError` | The user denied consent or revoked the site; a background tab tried to use the model without "Always" consent; a cloud key is missing or locked; `localLLM.search()` without the site's web search switch, or with no search provider set up; a module tool the site isn't granted | Fall back; explain how to enable |
 | `QuotaExceededError` | Too many open sessions; a per-minute, daily or monthly token limit reached; a prompt larger than the context window | Destroy unused sessions, retry later, or shorten input |
 | `AbortError` | Your `signal` was aborted, or the session was destroyed | Usually ignore |
 | `InvalidStateError` | The session was destroyed, or the extension restarted and lost it | Create a new session |
@@ -394,6 +436,7 @@ The user can change all of these in the extension's options; the defaults are:
 | Context and output for cloud models | The model's own limits | Not configurable |
 | Monthly tokens per cloud provider | Unlimited (optional cap; kept value defaults to 2,000,000) | `QuotaExceededError` |
 | Web searches per minute per site | 10 (fixed) | `QuotaExceededError` on `localLLM.search()` |
+| Module tool calls per minute per site | 30 (fixed) | `QuotaExceededError` on `localLLM.callModuleTool()` |
 
 Also:
 - Local generation is queued: one request runs at a time across all sites, so expect some waiting under load.
@@ -455,7 +498,7 @@ A chat box with streaming, a stop button, download progress and fallback, in pla
 
   async function getSession() {
     if (session) return session;
-    if (!("LanguageModel" in window)) throw new Error("Enable the Agent Browser ToolKit extension on this site.");
+    if (!("LanguageModel" in window)) throw new Error("Enable the Chrome LLM platform extension on this site.");
     if ((await LanguageModel.availability()) === "unavailable") throw new Error("No model available.");
     session = await LanguageModel.create({
       initialPrompts: [{ role: "system", content: "You are a helpful, concise assistant." }],
@@ -515,7 +558,9 @@ A chat box with streaming, a stop button, download progress and fallback, in pla
 | `window.localLLM.search(query, { maxResults, includeImages, signal })` | Extension only, when the user allowed web search for the site: `{ query, provider, results, images?, note? }`; see [Web search](#web-search-extension-only) |
 | `window.localLLM.fetchImage(url, { signal })` | Extension only: `{ url, type, blob }` for an image this site's search returned |
 | `window.localLLM.webSearchTool({ name, maxResults })` | Extension only: a `web_search` tool for `create({ tools })` |
-| `window.localLLM.capabilities` | Extension only: `{ search: true, imageSearch: true, fetchImage: true }` in versions with web search, image results and image downloads |
+| `window.localLLM.moduleTools({ only })` | Extension only: the module-bank tools the user granted this site, ready for `create({ tools })`; see [Module tools](#module-tools-extension-only) |
+| `window.localLLM.callModuleTool(name, args, { signal })` | Extension only: runs one granted module tool and resolves with its result |
+| `window.localLLM.capabilities` | Extension only: `{ search, imageSearch, fetchImage, moduleTools }`, each `true` in versions that offer it |
 | `window.localLLM.version`, `window.localLLM.overridesNative` | Extension only |
 | `localllm:ready` event on `window` | Fired when the extension's API is injected |
 | `localllm:closed` event on `window` | Extension only: the connection closed. `detail.reason` is `"idle"` (no requests for 25s; the page's sessions are destroyed), `"disconnected"` or `"unresponsive"` (reload the page). The next call reconnects |
@@ -526,8 +571,46 @@ A chat box with streaming, a stop button, download progress and fallback, in pla
 - **Your site never handles keys or model files.** Cloud keys stay inside the extension; your page receives model output only.
 - **The user controls the backend.** A site may be served by a local model or by a cloud provider the user allowed for it. Your site can pick among those models with `create({ model })`, but never outside them. When cloud is used, the consent dialog tells the user that prompts leave their device and are billed to their key. Don't assume prompts stay on the device.
 - **All scripts on an approved site share access.** Once the user approves your origin, any script running on it can call the model, third-party ads and analytics included. Keep untrusted scripts off pages that use it, or use a dedicated subdomain.
-- **No browsing data crosses over.** The API exposes text generation and, where the user allows it, web search results. No page content, tabs, history or other extension features. The Google fallback's window runs in the user's profile, so results may be personalized; the page gets only titles, urls and snippets.
+- **No browsing data crosses over.** The API exposes text generation and, where the user allows it, web search results and module tool results. No page content, tabs, history or other extension features. The Google fallback's window runs in the user's profile, so results may be personalized; the page gets only titles, urls and snippets.
 - **Usage is visible to the user.** The extension logs origin, time and token counts (never prompt text), and the user can revoke your site at any time. Handle `NotAllowedError` gracefully.
+
+---
+
+## Playground and extension tools
+
+The playground (toolbar icon → **Open playground**) is the user's own chat with any backend. It isn't tied to a website, and its conversations aren't saved.
+
+- **Chat:** streaming, Stop, New chat, a system prompt and temperature, image input (attach, paste, drop), Markdown and LaTeX rendering, and the reasoning of thinking models.
+- **Raw I/O:** each reply's exact request and raw response for every tool round; **Show raw** previews the next request and **Edit JSON** changes it before sending.
+- **Tools panel:** all off until enabled, per tool or group. Enabling a group asks for the optional permissions it needs. Tools that act or write, and all custom code, ask before each run (**Ask first**).
+  - **Browser:** accessibility snapshot with element refs, click, type (inputs and rich editors such as Quill), press keys (Enter, arrows, Tab, combos), scroll, read the page, links, HTML, tabs, navigate, modify elements, run a script, wait, console messages, fetch a url, download a file.
+  - **Web search:** Tavily with a key from options → Tools, otherwise a Google results page in a minimized window.
+  - **Custom tools:** JavaScript you write with a JSON Schema (form or raw) runs in a sandbox page with no extension APIs, and can call other tools through `api.callTool`.
+  - **Registry tools:** `list_tools`, `get_tool`, `create_tool`, `update_tool`, `delete_tool`, so the model can write its own tools.
+
+Websites never get these tools; they only get the tools they declare, web search and module tools the user granted them.
+
+## Workflow mode
+
+Workflow mode (toolbar icon → **Open workflows**) is for building small apps and browser automations with an LLM's help. The list page creates, opens, duplicates, imports, exports and deletes workflows; each workflow opens in its own tab. See [`docs/workflow-mode.svg`](docs/workflow-mode.svg) and [`docs/workflow-components.svg`](docs/workflow-components.svg).
+
+- **Blocks.** A workflow is a canvas of blocks connected in run order. A block is code with an optional UI: its private `index.html` (a UI), else its `main.js` (headless). A block runs `once` (to an output, in run order) or `live` (until stopped: listeners, clocks). **Run workflow** starts the live blocks, then runs the once blocks in order.
+- **Inputs and outputs.** A block's interface is its I/O variables, typed (text, long text, number, boolean, select, JSON, image). A block without its own UI shows a generated I/O card with input fields and live outputs.
+- **Where blocks run.** Under its node on the canvas, in the side panel's App tab, or in a browser tab of its own, which keeps running when the workflow tab closes. Set per workflow or per block; **Run ▾** moves a running block. A block runs in one place at a time.
+- **The `api`.** Every block gets one `api`: `api.in` / `api.out`, `api.llm` (with images), `api.tool` (browser tools and others, in a run tab), `api.tabs`, variables (`api.vars`, with `watch`), datasets (`api.data`), files (`api.files`), modules (`api.module`), `api.done` / `api.fail`, `api.onStop`, `api.ui.resize` and `api.log`. Errors point to the component, line and source line.
+- **Components and data.** Scripts, HTML, CSS, datasets and text are global or private to a block. Variables (persistent or reset per run), datasets and binary files (images, audio, PDFs, up to 25 MB each) are stored with the workflow. The side panel has Chat, Components, Data, Run, App, Modules and Tools tabs.
+- **The workflow chat.** A chat per scope, on its own backend, with tools to read and change the workflow: create and edit blocks and components, define variables, run, stop and preview blocks, manage files and modules, and `run_tests`. The **Context** panel shows the system prompt, tools and last request the model got. **Diagnostics** saves request timings and ids (never content).
+- **Tests.** `*.test.js` components run from the Run tab or by the model's `run_tests`. A test can run a block off-screen, set its inputs, drive its UI and read its outputs. Calls are faked (writes discarded, `llm` and tools mocked, tabs blocked) unless a test asks for real ones, which asks the user first.
+- **Safety.** Blocks run only in the extension's sandbox page, each in its own frame, acting only in its own scope; they can't call the workflow tools. Tools called by blocks and the chat ask first, unless the user turns on **Auto-run** for that workflow.
+- **Sharing.** Export a workflow (`.workflow.json`) or one block (`.block.json`). Files never carry keys, settings, file bytes, variable values or the auto-run switch, and carry module references instead of module code. An imported workflow runs nothing until the user clicks **Allow scripts**. Older version 1 files are converted on import.
+
+## Module bank
+
+Options → Tools → **Modules** keeps JavaScript libraries for the model and your workflows.
+
+- **Adding.** From an https URL, an uploaded `.js` file, or a preset (three.js, PDF.js, pdf-lib, Chart.js). Classic/UMD builds only; ES modules are refused. Up to 10 MB a module and 100 MB in all, with sha256 shown per file.
+- **Using.** As a library (preloaded as a global in workflow blocks, or loaded with `api.module(name)`); through task tools (`pdf_extract_text`, `pdf_info`, `pdf_merge`, `pdf_add_text`, `chart_render_png`, editable and testable in the options); or through the optional code tool `<module>_run`, which runs model-written code against the library.
+- **Where.** Workflows activate modules in their Modules tab; their tools then go to the workflow chat and to `api.tool`. Websites get a module's tools only when the user grants them per site; see [Module tools](#module-tools-extension-only). Module code always runs in the sandbox page.
 
 ---
 
@@ -551,9 +634,10 @@ offscreen host (sessions, FIFO queue, one loaded model)
 - The page-side stub only tracks request ids; it holds no model and has no extension privileges.
 - The service worker trusts only the origin Chrome reports for the connection, never anything inside a message, and validates every message against a strict schema.
 - The offscreen host loads the model once for every tab and site and streams text pieces back up the same path.
-- The playground (`ui/playground.html`) opens its own port to the service worker. Only that extension page may use it. Because it's the user's own UI, it may pick the backend and attach images, and it skips the site consent gate. Provider spend caps still apply, and keys still stay in the service worker.
+- The playground (`ui/playground.html`) and the workflow pages (`ui/workflow.html`) open their own port to the service worker. Only those extension pages may use it. Because they're the user's own UI, they may pick the backend and attach images, and they skip the site consent gate. Provider spend caps still apply, and keys still stay in the service worker.
+- Custom tool code, module code and workflow blocks run only in the manifest sandbox pages (`ui/tool-sandbox.html`, `ui/app-sandbox.html`): opaque origin, no extension APIs. Module tools for websites run in a sandbox per origin inside the offscreen host.
 
-See `CLAUDE.md` for the source layout and the rules each layer follows.
+The full picture is in [`docs/architecture.svg`](docs/architecture.svg). See `CLAUDE.md` for the source layout and the rules each layer follows.
 
 ## Development
 
@@ -564,6 +648,7 @@ See `CLAUDE.md` for the source layout and the rules each layer follows.
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | Vitest unit tests (protocol, policy, limits, SSE, adapters, keystore, helper package) |
 | `npm run test:e2e` | Builds `dist-test/` and runs Playwright against the unpacked extension with the echo engine |
+| `npm run test:live` | Opt-in: runs the workflow chat against real backends (Ollama if reachable, Claude if `ANTHROPIC_API_KEY` is set) |
 | `npm run demo` | Serves the conformance page on http://localhost:8787 |
 | `npm run fetch:webllm-libs` | Downloads WebLLM model libraries into `vendor/webllm-libs/` for bundling |
 | `npm run pack` | Builds `dist/` and writes `release/local-llm-<version>.zip` for the Chrome Web Store. See [`docs/STORE.md`](docs/STORE.md) |

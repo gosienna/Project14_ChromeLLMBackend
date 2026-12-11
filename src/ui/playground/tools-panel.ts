@@ -2,7 +2,6 @@
 // and "ask before running" switches, an editor (form or JSON Schema, plus code for custom tools),
 // and Add / Delete / Reset. Enabling a tool requests the optional permissions it needs.
 
-import { MAX_TOOLS } from "../../shared/protocol";
 import { h } from "../dom";
 import { findBuiltin, type ToolGroup } from "../tools/builtin";
 import { deleteTool, listTools, resetTool, saveTool, type ToolRecord } from "../tools/registry";
@@ -65,7 +64,6 @@ export class ToolsPanel {
         h("strong", {}, `Tools · ${enabled} enabled`),
         h("span", { class: "pg-spacer" }),
         h("button", { type: "button", onclick: () => this.addTool() }, "Add tool")),
-      enabled > MAX_TOOLS ? h("p", { class: "small warn-text" }, `Only the first ${MAX_TOOLS} enabled tools are offered to the model.`) : "",
       this.note,
       ...(this.editing === "" ? [this.editor(null)] : []),
       ...this.groups().map((g) => this.group(g, tools.filter((t) => t.group === g.id))),

@@ -47,7 +47,7 @@ export const openAICompatAdapter: Adapter = (cfg, messages, opts, signal, fetchI
   guard(signal, (async function* (): AsyncGenerator<string, GenerateResult> {
     const headers: Record<string, string> = {};
     if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`;
-    if (cfg.provider.id === "openrouter") headers["X-Title"] = "Agent Browser ToolKit Extension";
+    if (cfg.provider.id === "openrouter") headers["X-Title"] = "Chrome LLM platform Extension";
     const res = await post(
       fetchImpl,
       chatCompletionsUrl(cfg.provider.id, cfg.provider.baseUrl),

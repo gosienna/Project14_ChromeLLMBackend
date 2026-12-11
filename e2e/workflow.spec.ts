@@ -683,6 +683,33 @@ test("the chat's Context panel shows the system prompt, tools and last request, 
   await expect(ctx.locator("summary", { hasText: "System prompt" })).not.toContainText("outdated");
 });
 
+test("the workflow chat offers every enabled tool, listed one line each in a resizable Context panel", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  const browserTools = ["read_page", "get_links", "get_page_html", "list_tabs", "open_tab", "navigate", "click", "type_text", "press_key", "scroll"];
+  await enableTools(canvas, browserTools);
+  const ctx = canvas.locator(".wf-ctx");
+  await canvas.locator(".wf-chat").getByRole("button", { name: "More" }).click();
+  await canvas.getByRole("button", { name: "Context" }).click();
+  const summary = ctx.locator("summary", { hasText: /^Tools \(/ });
+  await summary.click();
+  await expect(ctx.locator(".wf-ctx-tools")).toContainText("workflow_get");
+  const count = Number((await summary.innerText()).match(/\((\d+)\)/)![1]);
+  expect(count).toBeGreaterThan(32);
+  await expect(ctx.locator(".wf-ctx-tools > li")).toHaveCount(count);
+  for (const name of browserTools) await expect(ctx.locator(".wf-ctx-tools code", { hasText: new RegExp(`^${name}$`) })).toHaveCount(1);
+  // One line per tool until opened; opening shows the description and schema.
+  const row = ctx.locator(".wf-ctx-tools > li").first();
+  await row.locator("summary").click();
+  await expect(row.locator(".wf-ctx-desc")).toBeVisible();
+  await expect(row.locator(".pg-tree")).not.toBeEmpty();
+  expect(await ctx.evaluate((el) => getComputedStyle(el).resize)).toBe("vertical");
+  // A session is created with all of them (the router accepts more than 32 from the extension's pages).
+  await say(canvas, "hello");
+  await expect(ctx.locator(".wf-ctx-status")).toContainText("session started");
+  await expect(summary).toHaveText(`Tools (${count})`);
+});
+
 test("the side panel resizes by dragging its edge and widens to the full window", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);

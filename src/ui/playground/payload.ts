@@ -2,7 +2,7 @@
 // next Send passes to the backend, before engine- or provider-specific formatting (the Raw view of
 // each reply shows that exact payload). An applied edit replaces the conversation for that Send.
 
-import { MAX_TOOLS, TOOL_NAME, type ChatMessage, type ToolDecl } from "../../shared/protocol";
+import { TOOL_NAME, type ChatMessage, type ToolDecl } from "../../shared/protocol";
 
 export interface Payload {
   messages: ChatMessage[];
@@ -41,7 +41,6 @@ export function parsePayload(text: string, knownTools: Set<string>): { payload: 
   if (out.at(-1)!.role !== "user") return { error: "The last message must be the user turn to send" };
   if (tools === undefined) return { payload: { messages: out } };
   if (!Array.isArray(tools)) return { error: "tools must be an array" };
-  if (tools.length > MAX_TOOLS) return { error: `At most ${MAX_TOOLS} tools` };
   const decls: ToolDecl[] = [];
   for (const [i, t] of tools.entries()) {
     const { name, description, inputSchema } = (t ?? {}) as Record<string, unknown>;

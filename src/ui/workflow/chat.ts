@@ -1,7 +1,7 @@
 // The canvas side panel's chat: one conversation per scope (the whole workflow, or one block),
 // on that scope's backend, with the enabled tools including the workflow tools. Not saved.
 
-import { MAX_TOOLS, type ChatMessage, type SessionInfo, type ToolDecl } from "../../shared/protocol";
+import { type ChatMessage, type SessionInfo, type ToolDecl } from "../../shared/protocol";
 import type { ModuleToolDecl } from "../../shared/modules";
 import { Attachments, imageInputs, imageStrip } from "../chat/attachments";
 import { Composer } from "../chat/composer";
@@ -282,7 +282,7 @@ export class WorkflowChat {
     this.composer.setBusy(false);
   }
 
-  /** The workflow tools first, then active modules' tools, then the other enabled tools (the cap drops from the end). */
+  /** Every enabled tool: the workflow tools first, then active modules' tools, then the others. */
   private async tools(): Promise<ToolDecl[]> {
     const all = await listTools();
     const reg = declarations(all, { workflow: true });
@@ -290,7 +290,7 @@ export class WorkflowChat {
     const modNames = new Set(mods.map((t) => t.name));
     const wfNames = new Set(all.filter((t) => t.group === "workflow").map((t) => t.name));
     const rest = reg.filter((t) => !modNames.has(t.name));
-    return [...rest.filter((t) => wfNames.has(t.name)), ...mods, ...rest.filter((t) => !wfNames.has(t.name))].slice(0, MAX_TOOLS);
+    return [...rest.filter((t) => wfNames.has(t.name)), ...mods, ...rest.filter((t) => !wfNames.has(t.name))];
   }
 
   private async runTool(call: ToolCallEvent, card: ToolCard, backend: string) {

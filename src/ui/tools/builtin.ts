@@ -168,12 +168,33 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     group: "browser",
     confirm: true,
     needs: PAGES,
-    description: "Type text into an input or textarea matching a CSS selector.",
-    inputSchema: obj(
-      { tabId: TAB_ID, selector: { type: "string", description: "CSS selector for the input" }, text: { type: "string", description: "Text to type" } },
-      ["selector", "text"],
-    ),
+    description:
+      'Write text into an input, textarea or rich text editor (contenteditable: Quill, ProseMirror, Lexical…, e.g. the prompt box on gemini.google.com — target ".ql-editor" or its browser_snapshot ref). target can be a wrapper; the editable element inside it is used. Give text, or html for formatted content (the editor keeps what it supports; editors that refuse HTML get it as plain text, reported as htmlAsText). at: "replace" (default), "end" or "start". Returns the field\'s text afterwards. It does not submit: click the send button or press_key Enter.',
+    inputSchema: obj({
+      tabId: TAB_ID,
+      target: { type: "string", description: "Element ref from browser_snapshot (e.g. e5) or a CSS selector for the field or editor" },
+      selector: { type: "string", description: "CSS selector (same as target; kept for older callers)" },
+      text: { type: "string", description: "Plain text to write; newlines become new lines or paragraphs" },
+      html: { type: "string", description: "HTML to write instead of text, into rich editors (plain fields get its text)" },
+      at: { type: "string", enum: ["replace", "end", "start"], description: "Replace the content (default), or add at the end or start" },
+    }),
     run: browser.type_text,
+  },
+  {
+    name: "press_key",
+    group: "browser",
+    confirm: true,
+    needs: PAGES,
+    description:
+      'Press keyboard keys on a web page, e.g. "Enter" to submit a search box, "ArrowUp"/"ArrowDown" in menus and games, "Space", "Escape", "Tab", "Backspace", or combinations like "Control+a" / "Shift+Tab". Keys go to the focused element, or to target (a ref from browser_snapshot or a CSS selector), which is focused first. Pass keys for a sequence and repeat to press it several times. Typing, Enter submitting a form, Space/arrow/Page keys scrolling, Tab moving focus and arrows in selects, radios and sliders are carried out; pages that ignore script-made key events (isTrusted) may not react. Returns what each press did and the element focused after.',
+    inputSchema: obj({
+      tabId: TAB_ID,
+      key: { type: "string", description: 'Key or combination: "Enter", "up", "space", "Escape", "a", "F5", "Control+a", "Shift+Tab"' },
+      keys: { type: "array", items: { type: "string" }, description: 'A sequence of keys pressed in order, instead of key, e.g. ["ArrowDown", "ArrowDown", "Enter"]' },
+      repeat: { type: "integer", description: "Press the key (or the sequence) this many times (default 1; at most 50 presses per call)" },
+      target: { type: "string", description: "Optional element ref from browser_snapshot (e.g. e5) or CSS selector to focus before pressing" },
+    }),
+    run: browser.press_key,
   },
   {
     name: "scroll",

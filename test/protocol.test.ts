@@ -91,19 +91,19 @@ describe("image input", () => {
   });
 
   it("is accepted from the playground on user turns", () => {
-    expect(parsePageRequest(prompt([{ role: "user", content: "", images: [img] }]), { images: true })).toBeTruthy();
-    expect(parsePageRequest(prompt([{ role: "assistant", content: "x", images: [img] }]), { images: true })).toBeNull();
+    expect(parsePageRequest(prompt([{ role: "user", content: "", images: [img] }]), { ui: true })).toBeTruthy();
+    expect(parsePageRequest(prompt([{ role: "assistant", content: "x", images: [img] }]), { ui: true })).toBeNull();
   });
 
   it("validates type, encoding, size and count", () => {
-    const one = (i: unknown) => parsePageRequest(prompt([{ role: "user", content: "x", images: [i] }]), { images: true });
+    const one = (i: unknown) => parsePageRequest(prompt([{ role: "user", content: "x", images: [i] }]), { ui: true });
     expect(one({ mimeType: "image/svg+xml", data: "PHN2Zz4=" })).toBeNull();
     expect(one({ mimeType: "image/png", data: "not base64!" })).toBeNull();
     expect(one({ mimeType: "image/png", data: "" })).toBeNull();
     expect(one({ ...img, url: "https://evil.example/x.png" })).toBeNull();
     expect(one({ mimeType: "image/png", data: "A".repeat(MAX_IMAGE_BASE64 + 4) })).toBeNull();
     const many = Array.from({ length: MAX_IMAGES_PER_MESSAGE + 1 }, () => img);
-    expect(parsePageRequest(prompt([{ role: "user", content: "x", images: many }]), { images: true })).toBeNull();
+    expect(parsePageRequest(prompt([{ role: "user", content: "x", images: many }]), { ui: true })).toBeNull();
   });
 
   it("counts toward the token estimate", () => {

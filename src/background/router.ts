@@ -198,7 +198,7 @@ chrome.runtime.onConnect.addListener((port) => {
       // The page's liveness check: Chrome can stop the worker and leave the page a dead port.
       if ((raw as UiPing)?.type === "ping") return reply(conn, { kind: "pong" });
       const env = raw as PlaygroundEnvelope;
-      const req = parsePageRequest(env?.req, { images: true });
+      const req = parsePageRequest(env?.req, { ui: true });
       if (!req) return diag.add("UI request rejected by schema", conn.key);
       diag.add(`got ${req.kind}`, rid(conn, req.id), `${env.backend}${req.kind === "abort" || req.kind === "tool-result" ? ` · target ${req.target}` : ""}`);
       if (!PLAYGROUND_KINDS.has(req.kind) || typeof env.backend !== "string") {
