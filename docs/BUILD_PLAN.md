@@ -58,13 +58,13 @@ Seven parts, each with one job; the page never touches anything below the conten
 
 | Component | Responsibility | Key details |
 | --- | --- | --- |
-| `manifest.json` | Declares permissions and entry points | `permissions`: `offscreen`, `storage`, `scripting`, `unlimitedStorage`; `optional_host_permissions`: `<all_urls>` for sites plus each provider's API domain; no required host permissions |
+| `manifest.json` | Declares permissions and entry points | `permissions`: `offscreen`, `storage`, `scripting`, `unlimitedStorage`, `sidePanel` (added in 1.0.0, no install warning); `optional_host_permissions`: `<all_urls>` for sites plus each provider's API domain; no required host permissions |
 | Main-world stub (`polyfill.js`) | Defines `window.LanguageModel` | Registered per approved origin via `chrome.scripting.registerContentScripts` with `world: "MAIN"`, `runAt: "document_start"`; holds no model, only request ids and promise/stream bookkeeping |
 | Content script relay (`bridge.js`) | Page ↔ extension bridge | Listens to `window.postMessage` with a per-page nonce, validates message shape, forwards over a long-lived `chrome.runtime.connect` port |
 | Service worker (`router.ts`) | Trust boundary and routing | Reads origin from `port.sender.origin` only; checks consent store; applies rate limits; ensures the offscreen document exists; queues requests |
 | Offscreen host (`host.html` / `engine.ts`) | Owns the model | One WebGPU device, loaded model, session map, generation loop; streams tokens back by session id |
 | Backend adapters | Same interface, different engines | Local: `TransformersEngine`, `WebLLMEngine`, `WllamaEngine` in the offscreen document. Remote: `AnthropicAdapter`, `GeminiAdapter`, `OpenAICompatAdapter` (OpenAI, Grok, DeepSeek, OpenRouter, Ollama, custom URLs). Optional `NanoBackend` (Chrome built-in). One `generate(messages, opts, signal)` contract |
-| UI | Consent and control | Consent popup per origin; options page for models, backend choice, site list, usage log; toolbar badge showing active sessions |
+| UI | Consent and control | Consent popup per origin; the toolbar icon opens Chrome's side panel (Site: enable the current site, sessions, force stop; Playground; Workflows; Settings: models, backend choice, site list, usage log), each view also openable in a tab |
 
 Reuse from the existing extension: the offscreen WebGPU host, backend abstraction and Ollama mDNS endpoint carry over directly. New work is the stub, relay, consent layer and API conformance.
 

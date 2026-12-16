@@ -82,6 +82,9 @@ export const anthropicAdapter: Adapter = (cfg, messages, opts, signal, fetchImpl
         ...(takesTemperature(cfg.model) ? { temperature: Math.min(opts.temperature, 1) } : {}),
         ...(system ? { system } : {}),
         ...(opts.tools?.length ? { tools: opts.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) } : {}),
+        // Anthropic rejects tool_use/tool_result blocks without tool definitions, so a round that
+        // must not call tools still lists them and forbids their use.
+        ...(opts.tools?.length && opts.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
         messages: anthropicMessages(rest),
       },
       signal,

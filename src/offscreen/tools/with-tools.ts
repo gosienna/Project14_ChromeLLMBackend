@@ -62,7 +62,9 @@ class PromptedTools implements Backend {
   }
 
   async *generate(messages: ChatMessage[], opts: GenerateOptions, signal: AbortSignal): AsyncGenerator<string, GenerateResult> {
-    const { tools, ...rest } = opts;
+    // toolChoice "none": describe no tools, so the model has none to call (history keeps its tool turns).
+    const { tools: listed, toolChoice, ...rest } = opts;
+    const tools = toolChoice === "none" ? undefined : listed;
     // History may hold tool turns even when tools are withheld (the host's last round).
     const gen = this.inner.generate(promptedMessages(messages, tools), rest, signal);
     const parser = tools?.length ? new ToolCallParser(tools, opts.onToolInput) : null;

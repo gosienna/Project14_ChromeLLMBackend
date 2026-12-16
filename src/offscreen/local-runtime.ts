@@ -305,7 +305,8 @@ export class LocalBackend implements Backend {
     const model = this.model;
     const pin = this.pin;
     const maxContext = this.maxContext;
-    const withReasoning = { ...opts, reasoning: this.reasoning };
+    const { toolChoice, tools, ...rest } = opts;
+    const withReasoning = { ...rest, ...(toolChoice === "none" ? {} : { tools }), reasoning: this.reasoning };
     return runtime.exclusive(async function* () {
       const engine = await runtime.ensure(model, pin, maxContext);
       // Engines report their request; the wrapper adds the response for the playground's raw view.

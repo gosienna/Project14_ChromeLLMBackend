@@ -22,6 +22,13 @@ export interface Handlers {
   onToolInput?: (input: Extract<PageResponse, { kind: "tool-input" }>) => void;
   /** Tokens the conversation takes right now, while a prompt runs. */
   onUsage?: (inputUsage: number) => void;
+  /** A generation round that offers tools starts: round `round` of `limit`. */
+  onToolRound?: (round: number, limit: number) => void;
+  /**
+   * Set on a prompt to be asked at the tool-round limit: the model used all `limit` rounds and wants
+   * more. Answer with `toolLimitReply`. Without it the model answers without more tools.
+   */
+  onToolLimit?: (limit: number) => void;
 }
 
 interface Pending extends Handlers {
@@ -99,6 +106,10 @@ export class LlmClient {
           return w.onToolInput?.(res);
         case "usage":
           return w.onUsage?.(res.inputUsage);
+        case "tool-round":
+          return w.onToolRound?.(res.round, res.limit);
+        case "tool-limit":
+          return w.onToolLimit?.(res.limit);
         case "progress":
           return w.onProgress?.(res.loaded);
         case "result":
@@ -235,13 +246,14 @@ export class LlmClient {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, posted: false, ...handlers });
     });
     diag.add(`send ${req.kind}`, id, backend);
-    this.post({ backend, req: { ...req, id } as PageRequest }, id);
+    const askAtToolLimit = req.kind === "prompt" && !!handlers.onToolLimit;
+    this.post({ backend, req: { ...req, id } as PageRequest, ...(askAtToolLimit ? { askAtToolLimit } : {}) }, id);
     return { id, promise };
   }
 
-  /** Fire and forget (destroy, abort, tool-result). */
+  /** Fire and forget (destroy, abort, tool-result, tool-limit-reply). */
   send(req: Request, backend = this.backend) {
-    const target = req.kind === "abort" || req.kind === "tool-result" ? req.target : undefined;
+    const target = req.kind === "abort" || req.kind === "tool-result" || req.kind === "tool-limit-reply" ? req.target : undefined;
     diag.add(`send ${req.kind}`, target, req.kind === "tool-result" ? `call ${req.callId}${this.pending.has(req.target) ? "" : " · prompt no longer pending"}` : undefined);
     this.post({ backend, req: { ...req, id: randomId() } as PageRequest });
   }

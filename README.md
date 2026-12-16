@@ -289,7 +289,7 @@ console.log(await session.prompt("Should I take an umbrella in Paris today?"));
 ```
 
 - **It works with every backend.** Cloud providers (Anthropic, OpenAI-compatible, Gemini) and local GGUF models whose chat template supports tools use their **native** tool calling, except OpenAI's GPT-6 models, which can't call tools over Chat Completions and use prompted calling. Every other local model uses **prompted** tool calling: the tools are described in the system prompt and the model's `<tool_call>` replies are parsed. Prompted calling depends on the model following instructions, so small models may skip tools or call them badly. `localLLM.info()` reports `tools: "native" | "prompted"` for the current backend, and the options page shows the mode per model and engine.
-- **Calls run in parallel** when the model asks for several at once. A model may chain up to 8 rounds of tool calls per prompt; after that it must answer without tools.
+- **Calls run in parallel** when the model asks for several at once. A model may chain up to 8 rounds of tool calls per prompt (Settings → Limits → Tool rounds per message, 1–100), and is told how many it has left during the last three. At the limit, the playground and workflow chats ask whether to continue for more rounds or answer now; on websites the model must answer without tools.
 - **If `execute()` throws,** the model receives `Error: <message>` as the result and can recover or explain.
 - **Aborting** the prompt's `signal`, or destroying the session, cancels a prompt that's waiting on a tool. Your `execute()` keeps running; check your own signal if it does long work.
 - **Tool results become model input,** and they count toward the context window and the site's token limits. Return only what the model needs.

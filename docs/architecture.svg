@@ -190,9 +190,10 @@
   <text x="892" y="387" class="b">ui/chat/</text>
   <text x="956" y="387" class="t">shared chat UI · llm-client.ts port client</text>
 
-  <text x="880" y="425" class="lbl">llm-playground port: only from the playground and</text>
-  <text x="880" y="441" class="lbl">workflow pages (tab or side panel); may name the</text>
-  <text x="880" y="457" class="lbl">backend, attach images, gets trace + tool-input</text>
+  <text x="880" y="421" class="lbl">llm-playground port: only from the playground and</text>
+  <text x="880" y="436" class="lbl">workflow pages (tab or side panel); may name the</text>
+  <text x="880" y="451" class="lbl">backend, attach images, gets trace + tool-input;</text>
+  <text x="880" y="466" class="lbl">chats answer tool-limit (continue / answer now)</text>
 
   <!-- extension pages -> router -->
   <path d="M860,331 L760,331" class="flow2"/>

@@ -57,7 +57,8 @@ export const openAICompatAdapter: Adapter = (cfg, messages, opts, signal, fetchI
         stream: true,
         stream_options: { include_usage: true },
         ...openAIParams(cfg.provider.id, cfg.model, opts.temperature, opts.maxTokens),
-        ...(opts.tools?.length ? { tools: openAITools(opts.tools) } : {}),
+        // toolChoice "none": leave the tools out; OpenAI-style APIs accept tool turns without them.
+        ...(opts.tools?.length && opts.toolChoice !== "none" ? { tools: openAITools(opts.tools) } : {}),
         messages: messages.map((m) => ({
           role: m.role,
           content: m.images?.length

@@ -3,6 +3,7 @@
 import type { SiteModuleGrant } from "./modules";
 import type { EngineId } from "./catalog";
 import { BUILTIN_PROVIDERS, ollamaProvider, type ProviderDef } from "./providers";
+import { MAX_TOOL_ROUNDS } from "./protocol";
 
 /** "local" or a provider id. */
 export type BackendId = string;
@@ -26,6 +27,11 @@ export interface Limits {
   maxOutputTokens: number;
   /** When set, `maxOutputTokens` is kept but ignored: a reply may use the context still free. */
   maxOutputUnlimited?: boolean;
+  /**
+   * Rounds of tool calls one prompt may make, for every backend. At the limit the extension's own
+   * chats ask the user whether to go on; websites get the model's answer without more tool calls.
+   */
+  maxToolRounds: number;
 }
 
 export interface Settings {
@@ -96,7 +102,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customProviders: [],
   ollama: { url: "", model: "", models: [] },
   idleUnloadMinutes: 10,
-  limits: { maxSessions: 2, tokensPerMinute: 20_000, maxContext: 8192, maxContextUnlimited: false, maxOutputTokens: 16384, maxOutputUnlimited: false },
+  limits: { maxSessions: 2, tokensPerMinute: 20_000, maxContext: 8192, maxContextUnlimited: false, maxOutputTokens: 16384, maxOutputUnlimited: false, maxToolRounds: 8 },
 };
 
 /** The user's context cap. Unlimited is a finite stand-in: extension messages are JSON, and Infinity becomes null. */
@@ -107,6 +113,12 @@ export function effectiveMaxContext(limits: Pick<Limits, "maxContext" | "maxCont
 /** The user's output cap. Unlimited is a finite stand-in so a reply can use the context still free. */
 export function effectiveMaxOutput(limits: Pick<Limits, "maxOutputTokens" | "maxOutputUnlimited">): number {
   return limits.maxOutputUnlimited ? Number.MAX_SAFE_INTEGER : limits.maxOutputTokens;
+}
+
+/** The tool-round limit as a whole number from 1 to MAX_TOOL_ROUNDS, whatever was stored. */
+export function toolRoundLimit(limits: Pick<Limits, "maxToolRounds">): number {
+  const n = Math.floor(Number(limits.maxToolRounds));
+  return Number.isFinite(n) ? Math.min(MAX_TOOL_ROUNDS, Math.max(1, n)) : 8;
 }
 
 /**

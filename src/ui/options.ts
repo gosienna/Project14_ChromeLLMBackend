@@ -16,10 +16,12 @@ import {
   normalizeOrigin,
   originPattern,
   saveSettings,
+  toolRoundLimit,
   updateSite,
   type Settings,
   type SiteConfig,
 } from "../shared/settings";
+import { MAX_TOOL_ROUNDS } from "../shared/protocol";
 import { fmtMB, fmtTime, h, send } from "./dom";
 import { listModules } from "../shared/module-store";
 import { moduleBankView } from "./module-bank-view";
@@ -943,6 +945,19 @@ function limitsSection(): HTMLElement {
     h("div", { class: "row" },
       num("Concurrent sessions per site", settings.limits.maxSessions, (s, v) => (s.limits.maxSessions = v)),
       num("Tokens per minute per site", settings.limits.tokensPerMinute, (s, v) => (s.limits.tokensPerMinute = v)),
+      h("label", { title: "Rounds of tool calls the model may make while answering one message, on every backend" }, "Tool rounds per message ",
+        h("input", {
+          type: "number",
+          min: 1,
+          max: MAX_TOOL_ROUNDS,
+          value: toolRoundLimit(settings.limits),
+          onchange: (e) => {
+            const input = e.target as HTMLInputElement;
+            const v = toolRoundLimit({ maxToolRounds: Number(input.value) });
+            input.value = String(v);
+            return save((s) => (s.limits.maxToolRounds = v));
+          },
+        })),
       ...capped(
         "Local model max context tokens",
         settings.limits.maxContext,
@@ -960,6 +975,7 @@ function limitsSection(): HTMLElement {
         (s, on) => (s.limits.maxOutputUnlimited = on),
       )),
     h("p", { class: "small muted" }, "The token limits apply to local models only. Cloud API calls use each model's own context window and output limit."),
+    h("p", { class: "small muted" }, `Tool rounds: the model is told how many it has left during the last three. At the limit, the playground and workflow chats ask whether to continue; websites get the model's answer without more tool calls. 1 to ${MAX_TOOL_ROUNDS}.`),
     h("div", { class: "row", style: "margin-top:12px" }, h("label", {}, h("input", {
       type: "checkbox", checked: settings.overrideNative,
       onchange: (e) => save((s) => (s.overrideNative = (e.target as HTMLInputElement).checked)),

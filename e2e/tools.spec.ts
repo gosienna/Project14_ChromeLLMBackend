@@ -51,6 +51,25 @@ test("a failing tool reports its error to the model", async ({ context, sw }) =>
   expect(answer).toBe("Tool flaky said: Error: service down");
 });
 
+test("at the tool-round limit a page gets the model's answer, never a question", async ({ context, sw }) => {
+  await sw.evaluate(async () => {
+    const { settings } = await chrome.storage.local.get("settings");
+    await chrome.storage.local.set({ settings: { ...(settings as object), limits: { maxToolRounds: 3 } } });
+  });
+  await enable(sw, "always");
+  const page = await context.newPage();
+  await page.goto(PAGE);
+  const r = await page.evaluate(async () => {
+    let runs = 0;
+    const s = await (window as any).LanguageModel.create({
+      tools: [{ name: "again", description: "", inputSchema: { type: "object" }, execute: () => `run ${++runs}` }],
+    });
+    return { answer: await s.prompt("/toolloop again {}"), runs };
+  });
+  // The echo model calls the tool while it is offered; then it is told the limit was reached.
+  expect(r).toEqual({ answer: "Tool loop ended after 3 calls. Told to stop. Notes seen: 1.", runs: 3 });
+});
+
 test("aborting while a tool runs cancels the prompt", async ({ context, sw }) => {
   await enable(sw, "always");
   const page = await context.newPage();

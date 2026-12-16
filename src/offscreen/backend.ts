@@ -12,6 +12,12 @@ export interface GenerateOptions {
   onReasoning?: (text: string) => void;
   /** Tools the model may call this turn (native backends; see tools/with-tools.ts for the rest). */
   tools?: ToolDecl[];
+  /**
+   * "none": `tools` are listed only because the conversation already holds tool calls (Anthropic
+   * rejects tool turns without tool definitions); the model must not call any. Backends that don't
+   * need the list drop `tools` instead.
+   */
+  toolChoice?: "none";
   /** Playground only: receives what was sent to the model and what came back, once per generation. */
   onTrace?: (trace: Trace) => void;
   /**

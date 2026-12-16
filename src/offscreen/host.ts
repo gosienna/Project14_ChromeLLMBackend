@@ -4,7 +4,7 @@
 
 import { toWireError, LLMError } from "../shared/errors";
 import type { AdminOp, BackendSpec, FromHost, HostRequest, HostStatus, ToHost } from "../shared/host-protocol";
-import { estimateTokens, randomId, type ChatMessage, type DistributiveOmit, type PageResponse, type SessionInfo, type ToolCall, type ToolDecl, type Usage } from "../shared/protocol";
+import { estimateTokens, MAX_TOOL_ROUNDS, randomId, type ChatMessage, type DistributiveOmit, type PageResponse, type SessionInfo, type ToolCall, type ToolDecl, type Usage } from "../shared/protocol";
 import type { Backend } from "./backend";
 import { CloudBackend } from "./cloud-backend";
 import { nanoSupported } from "./engines/nano";
@@ -14,7 +14,8 @@ import { installLargeFetch } from "./large-fetch";
 import { sanitizeTrace } from "./trace";
 import { fetchProviderModels } from "../shared/provider-models";
 import type { TavilyOutcome } from "../shared/search";
-import { receivedCap } from "../shared/settings";
+import { receivedCap, toolRoundLimit } from "../shared/settings";
+import { roundNote, withNote } from "./tool-rounds";
 import { disposeModuleSandbox, moduleToolsRunning, runModuleTool } from "./module-tools";
 import { DiagLog, errInfo } from "../shared/diag";
 
@@ -55,8 +56,8 @@ const capsReady = runtime.migrateStorage().catch(() => {}).then(() => runtime.pr
 const sessions = new Map<string, Session>();
 /** Tool calls waiting for the page's result, keyed `${prompt rid}:${callId}`. */
 const toolWaiters = new Map<string, { origin: string; resolve: (r: { result: string; isError: boolean }) => void }>();
-/** Rounds of tool calls per prompt; the round after the last gets no tools, so the model answers. */
-const MAX_TOOL_ROUNDS = 8;
+/** Prompts at their tool-round limit waiting for the user's choice (extension chats), by prompt rid. */
+const limitWaiters = new Map<string, { origin: string; resolve: (more: number) => void }>();
 /** At most one live token-count update per this long while a reply streams. */
 const LIVE_USAGE_MS = 250;
 /**
@@ -221,6 +222,31 @@ function stallMessage(backend: Backend, stallMs: number, wire: string, sinceWire
   return `${name} stopped responding (no output for ${secs} s). Send again to retry.`;
 }
 
+/**
+ * Extension chats: the prompt used its last tool round and the model wants more. Ask the user and
+ * wait for how many more rounds to allow (0: answer now), or for the prompt to be aborted.
+ */
+function askToolLimit(rid: string, origin: string, limit: number, signal: AbortSignal): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      if (limitWaiters.delete(rid)) diag.add("tool-limit wait aborted", rid);
+      reject(new LLMError("AbortError", "Aborted"));
+    };
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    limitWaiters.set(rid, {
+      origin,
+      resolve: (more) => {
+        diag.add("tool-limit reply", rid, more ? `${more} more rounds` : "answer now");
+        signal.removeEventListener("abort", onAbort);
+        limitWaiters.delete(rid);
+        resolve(more);
+      },
+    });
+    respond(rid, { kind: "tool-limit", limit });
+  });
+}
+
 /** Ask the page to run a tool and wait for its result, or for the prompt to be aborted. */
 function callTool(rid: string, origin: string, call: ToolCall, signal: AbortSignal): Promise<string> {
   // The page sees a host-made id: provider ids vary in format, and the page never needs them.
@@ -344,6 +370,8 @@ async function handle(req: HostRequest): Promise<void> {
         const reportUsage = (inputUsage: number) => {
           if (req.trace) respond(rid, { kind: "usage", inputUsage });
         };
+        /** Rounds that may offer tools; a chat's Continue raises it. */
+        let limit = toolRoundLimit(req.limits);
         // Generate; while the model calls tools, have the page run them and generate again.
         for (let round = 0; ; round++) {
           const before = working.length;
@@ -361,8 +389,18 @@ async function handle(req: HostRequest): Promise<void> {
               reportUsage(tokens + Math.ceil(writtenChars / 4));
             }
           };
-          const offered = s.tools && round < MAX_TOOL_ROUNDS ? s.tools : undefined;
-          const reserved = offered ? s.toolTokens : 0;
+          // At the limit, an extension chat asks the user; everyone else gets the answer without tools.
+          if (s.tools && round === limit && req.askAtToolLimit) {
+            const more = await askToolLimit(rid, s.origin, limit, controller.signal);
+            limit += Math.min(Math.max(0, Math.floor(more)), MAX_TOOL_ROUNDS);
+          }
+          const offered = s.tools && round < limit ? s.tools : undefined;
+          /** No more tool rounds: the tools are listed (where the provider needs them) but not callable. */
+          const final = !!s.tools && !offered;
+          const note = s.tools ? roundNote(round, limit, final) : null;
+          const sent = withNote(messages, note);
+          const reserved = s.tools ? s.toolTokens : 0;
+          if (offered) respond(rid, { kind: "tool-round", round: round + 1, limit });
           // This round's own signal: the prompt's abort, or the stall watchdog.
           const roundCtl = new AbortController();
           const stopRound = () => roundCtl.abort();
@@ -383,18 +421,18 @@ async function handle(req: HostRequest): Promise<void> {
           /** The provider call's last stage, for the stall message (cloud backends). */
           let wire = "";
           let wireAt = Date.now();
-          diag.add(`round ${round}: generate`, rid, `${s.backend.kind} ${s.backendId} · ${messages.length} msgs · ${tokens} tok${offered ? ` · ${offered.length} tools` : ""}`);
+          diag.add(`round ${round}: generate`, rid, `${s.backend.kind} ${s.backendId} · ${messages.length} msgs · ${tokens} tok${offered ? ` · ${offered.length} tools · round ${round + 1}/${limit}` : final ? " · tool limit reached" : ""}`);
           try {
             alive();
             const gen = s.backend.generate(
-              messages,
+              sent,
               {
                 temperature: s.temperature,
                 topK: s.topK,
                 maxTokens: Math.min(
                   s.backend.kind === "local" ? receivedCap(req.limits.maxOutputTokens) : Number.MAX_SAFE_INTEGER,
                   s.backend.maxOutput?.() ?? Number.MAX_SAFE_INTEGER,
-                  Math.max(16, s.quota - tokens - reserved),
+                  Math.max(16, s.quota - tokens - reserved - (note ? estimateTokens(note) : 0)),
                 ),
                 onReasoning: (text) => {
                   alive();
@@ -407,7 +445,7 @@ async function handle(req: HostRequest): Promise<void> {
                   writing(text.length);
                   respond(rid, { kind: "tool-input", round, index, name, text });
                 },
-                tools: offered,
+                ...(offered ? { tools: offered } : final ? { tools: s.tools, toolChoice: "none" as const } : {}),
                 onActivity: alive,
                 onWire: (stage, info) => {
                   wire = stage;
@@ -495,6 +533,12 @@ async function handle(req: HostRequest): Promise<void> {
       else diag.add("tool-result UNMATCHED (prompt gone or wrong id)", r.target, r.callId);
       return;
     }
+    case "tool-limit-reply": {
+      const w = limitWaiters.get(r.target);
+      if (w?.origin === req.origin) w.resolve(r.more);
+      else diag.add("tool-limit-reply UNMATCHED (prompt gone or not asking)", r.target);
+      return;
+    }
   }
 }
 
@@ -560,6 +604,7 @@ async function handleAdmin(rid: string, op: AdminOp): Promise<unknown> {
         busy,
         running: [...running.keys()],
         toolWaiters: [...toolWaiters.keys()],
+        limitWaiters: [...limitWaiters.keys()],
         sessions: [...sessions.values()].map((s) => ({ id: s.id, origin: s.origin, owner: s.owner, backend: s.backendId, messages: s.history.length, usage: s.usage, running: s.running.size, unusedMs: Date.now() - s.lastUsed })),
         loaded: runtime.loaded,
       });
@@ -612,7 +657,7 @@ chrome.runtime.onConnect.addListener((p) => {
   p.onMessage.addListener((msg: ToHost) => {
     if (msg.type === "req") {
       busy++;
-      diag.add(`got ${msg.req.kind}`, msg.rid, "sessionId" in msg.req ? msg.req.sessionId : msg.req.kind === "abort" || msg.req.kind === "tool-result" ? msg.req.target : undefined);
+      diag.add(`got ${msg.req.kind}`, msg.rid, "sessionId" in msg.req ? msg.req.sessionId : msg.req.kind === "abort" || msg.req.kind === "tool-result" || msg.req.kind === "tool-limit-reply" ? msg.req.target : undefined);
       handle(msg)
         .catch((e) => respond(msg.rid, { kind: "error", ...toWireError(e) }))
         .finally(() => busy--);

@@ -257,6 +257,33 @@ test("the chat keeps answering after tool calls, a tools change and scope switch
   await expect(canvas.locator(".wf-log .pg-assistant").last()).toContainText("four");
 });
 
+test("the chat counts down tool rounds and asks at the limit whether to go on", async ({ context, sw }) => {
+  await sw.evaluate(async () => {
+    const { settings } = await chrome.storage.local.get("settings");
+    await chrome.storage.local.set({ settings: { ...(settings as object), limits: { maxToolRounds: 2 } } });
+  });
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  const chat = canvas.locator(".wf-chat");
+  const message = canvas.getByLabel("Message", { exact: true });
+  // The echo model calls var_list for as long as it is offered.
+  await message.fill("/toolloop var_list {}");
+  await message.press("Enter");
+  const first = chat.locator(".pg-tool-limit").first();
+  await expect(first).toContainText("used all 2 tool rounds");
+  await expect(chat.locator(".pg-status")).toContainText("Waiting for you… · tool round 2 of 2");
+  await expect(chat.locator(".pg-toolcall")).toHaveCount(2);
+  await first.getByLabel("More tool rounds").fill("1");
+  await first.getByRole("button", { name: "Continue for" }).click();
+  await expect(first).toContainText("Continued for 1 more tool round.");
+  const second = chat.locator(".pg-tool-limit").nth(1);
+  await expect(second).toContainText("used all 3 tool rounds");
+  await second.getByRole("button", { name: "Answer now" }).click();
+  await expect(second).toContainText("Asked the model to answer without more tools.");
+  await expect(chat.locator(".pg-assistant").last()).toContainText("Tool loop ended after 3 calls. Told to stop. Notes seen: 1.");
+  await expect(canvas.getByRole("button", { name: "Send" })).toBeVisible();
+});
+
 test("each new chat asks whether to auto-run scripts; secondary buttons fold behind More", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);

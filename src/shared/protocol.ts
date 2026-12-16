@@ -147,7 +147,12 @@ export type PageRequest =
   /** Declarations of the module-bank tools the user enabled for this site (no code). */
   | { kind: "module-tools"; id: string }
   /** Run one of those tools in the extension's sandbox; the router looks the tool up itself. */
-  | { kind: "module-call"; id: string; tool: string; args: Record<string, unknown> };
+  | { kind: "module-call"; id: string; tool: string; args: Record<string, unknown> }
+  /**
+   * Extension chats only: the user's answer to `tool-limit` for prompt `target`. `more` tool rounds
+   * to allow (1..MAX_TOOL_ROUNDS), or 0 to have the model answer now without tools.
+   */
+  | { kind: "tool-limit-reply"; id: string; target: string; more: number };
 
 export type PageRequestKind = PageRequest["kind"];
 
@@ -155,7 +160,12 @@ export type PageRequestKind = PageRequest["kind"];
 export interface PlaygroundEnvelope {
   backend: string;
   req: PageRequest;
+  /** On a prompt: ask (`tool-limit`) at the tool-round limit. Only chats set it; a script's api.llm doesn't. */
+  askAtToolLimit?: boolean;
 }
+
+/** Most tool rounds the user's setting, or one "Continue" in a chat, may allow. */
+export const MAX_TOOL_ROUNDS = 100;
 
 // ---- Extension -> page responses ------------------------------------------
 
@@ -184,7 +194,14 @@ export type PageResponse =
   /** Playground only: tokens the conversation takes right now, sent while a prompt runs (an estimate until each round ends). */
   | { kind: "usage"; id: string; inputUsage: number }
   /** The model wants the page to run a tool; the page answers with a tool-result request. */
-  | { kind: "tool-call"; id: string; callId: string; name: string; arguments: Record<string, unknown> };
+  | { kind: "tool-call"; id: string; callId: string; name: string; arguments: Record<string, unknown> }
+  /** Extension UI only: a generation round that offers tools starts; `round` counts from 1 up to `limit`. */
+  | { kind: "tool-round"; id: string; round: number; limit: number }
+  /**
+   * Extension chats only: the model used all `limit` tool rounds and wants more. The prompt waits
+   * for a `tool-limit-reply`.
+   */
+  | { kind: "tool-limit"; id: string; limit: number };
 
 export type PageResponseKind = PageResponse["kind"];
 
@@ -300,12 +317,14 @@ const FIELDS: Record<PageRequestKind, string[]> = {
   "fetch-image": ["url"],
   "module-tools": [],
   "module-call": ["tool", "args"],
+  "tool-limit-reply": ["target", "more"],
 };
 
 /**
  * Strictly validate a page request. Unknown kinds or extra fields are rejected. `ui` is set only for
  * the extension's own playground and workflow pages: it allows image attachments on
- * prompt/append/measure input and lifts the MAX_TOOLS cap (web pages keep it).
+ * prompt/append/measure input, lifts the MAX_TOOLS cap (web pages keep it) and allows
+ * `tool-limit-reply`.
  */
 export function parsePageRequest(v: unknown, { ui = false }: { ui?: boolean } = {}): PageRequest | null {
   const images = ui;
@@ -350,6 +369,9 @@ export function parsePageRequest(v: unknown, { ui = false }: { ui?: boolean } = 
         : null;
     case "fetch-image":
       return typeof v.url === "string" && v.url.length <= MAX_URL && /^https?:\/\/[^\s]+$/i.test(v.url) ? (v as PageRequest) : null;
+    case "tool-limit-reply":
+      // Web pages are never asked, so they can't answer either.
+      return ui && isId(v.target) && Number.isInteger(v.more) && (v.more as number) >= 0 && (v.more as number) <= MAX_TOOL_ROUNDS ? (v as PageRequest) : null;
   }
 }
 

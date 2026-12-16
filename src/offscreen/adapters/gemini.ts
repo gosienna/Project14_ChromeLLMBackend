@@ -51,7 +51,7 @@ export const geminiAdapter: Adapter = (cfg, messages, opts, signal, fetchImpl = 
         ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
         contents: geminiContents(rest),
         // parametersJsonSchema takes full JSON Schema, unlike the OpenAPI-subset `parameters`.
-        ...(opts.tools?.length
+        ...(opts.tools?.length && opts.toolChoice !== "none"
           ? { tools: [{ functionDeclarations: opts.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.inputSchema })) }] }
           : {}),
         generationConfig: {

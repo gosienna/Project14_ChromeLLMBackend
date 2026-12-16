@@ -31,6 +31,7 @@ import {
   getSite,
   getUsage,
   originPattern,
+  toolRoundLimit,
   updateSite,
   type Settings,
   type SiteConfig,
@@ -168,7 +169,7 @@ const PLAYGROUND_URL = chrome.runtime.getURL("ui/playground.html");
 const PLAYGROUND_ORIGIN = new URL(PLAYGROUND_URL).origin;
 /** Extension pages that may open the `llm-playground` port: the playground and the workflow canvas. */
 const EXTENSION_UI_URLS = [PLAYGROUND_URL, chrome.runtime.getURL("ui/workflow.html")];
-const PLAYGROUND_KINDS = new Set<PageRequestKind>(["availability", "info", "models", "create", "prompt", "destroy", "abort", "tool-result"]);
+const PLAYGROUND_KINDS = new Set<PageRequestKind>(["availability", "info", "models", "create", "prompt", "destroy", "abort", "tool-result", "tool-limit-reply"]);
 
 chrome.runtime.onConnect.addListener((port) => {
   const sender = port.sender;
@@ -202,11 +203,11 @@ chrome.runtime.onConnect.addListener((port) => {
       const env = raw as PlaygroundEnvelope;
       const req = parsePageRequest(env?.req, { ui: true });
       if (!req) return diag.add("UI request rejected by schema", conn.key);
-      diag.add(`got ${req.kind}`, rid(conn, req.id), `${env.backend}${req.kind === "abort" || req.kind === "tool-result" ? ` · target ${req.target}` : ""}`);
+      diag.add(`got ${req.kind}`, rid(conn, req.id), `${env.backend}${req.kind === "abort" || req.kind === "tool-result" || req.kind === "tool-limit-reply" ? ` · target ${req.target}` : ""}`);
       if (!PLAYGROUND_KINDS.has(req.kind) || typeof env.backend !== "string") {
         return replyError(conn, req.id, new LLMError("NotSupportedError", `Unsupported playground request ${req.kind}`));
       }
-      handlePlaygroundRequest(conn, req, env.backend).catch((e) => replyError(conn, req.id, e));
+      handlePlaygroundRequest(conn, req, env.backend, env.askAtToolLimit === true).catch((e) => replyError(conn, req.id, e));
     });
     diag.add("UI port opened", opened.key, new URL(url).pathname);
   }
@@ -292,7 +293,12 @@ const hostBase = (conn: PageConn, settings: Settings) => ({
   type: "req" as const,
   origin: conn.origin,
   owner: conn.key,
-  limits: { maxSessions: settings.limits.maxSessions, maxContext: effectiveMaxContext(settings.limits), maxOutputTokens: effectiveMaxOutput(settings.limits) },
+  limits: {
+    maxSessions: settings.limits.maxSessions,
+    maxContext: effectiveMaxContext(settings.limits),
+    maxOutputTokens: effectiveMaxOutput(settings.limits),
+    maxToolRounds: toolRoundLimit(settings.limits),
+  },
   idleUnloadMinutes: settings.idleUnloadMinutes,
 });
 
@@ -475,7 +481,7 @@ async function siteModuleTools(site: SiteConfig): Promise<ModuleToolDecl[]> {
  */
 const UI_MAX_SESSIONS = 64;
 
-async function handlePlaygroundRequest(conn: PageConn, req: PageRequest, backend: string) {
+async function handlePlaygroundRequest(conn: PageConn, req: PageRequest, backend: string, askAtToolLimit = false) {
   const settings = await getSettings();
   // The playground shows raw requests and responses; web pages never get traces.
   const hb = hostBase(conn, settings);
@@ -496,11 +502,14 @@ async function handlePlaygroundRequest(conn: PageConn, req: PageRequest, backend
     }
     case "prompt":
       checkProviderCap(await getUsage(), sessionBackends.get(req.sessionId) ?? backend, estimateMessageTokens(req.input), settings);
-      return forward(conn, req, base);
+      return forward(conn, req, askAtToolLimit ? { ...base, askAtToolLimit } : base);
     case "abort":
       return abort(conn, req, base);
     case "tool-result":
       return toolResult(conn, req, base);
+    case "tool-limit-reply":
+      // Like a tool result, the target is one of this connection's own prompts.
+      return sendToHost({ ...base, rid: rid(conn, req.id), req: { ...req, target: rid(conn, req.target) } });
     default:
       return forward(conn, req, base);
   }

@@ -1,8 +1,10 @@
 // One assistant turn, streamed into a bubble in the order the model produces it: reasoning (open
 // while it streams), answer text, tool calls while the model writes them (`tool-input` events) and
-// their results. A status row under the reply says what is happening until it finishes.
+// their results. A status row under the reply says what is happening until it finishes, with the
+// tool-round countdown; at the tool-round limit a card asks whether to continue.
 
 import type { ChatMessage, PageResponse, SessionInfo } from "../../shared/protocol";
+import { MAX_TOOL_ROUNDS } from "../../shared/protocol";
 import { h } from "../dom";
 import type { LlmClient } from "../llm-client";
 import { renderMarkdown } from "../markdown";
@@ -61,6 +63,11 @@ const SILENT_PORT_MS = 6 * 60_000;
 /** After this long with no output, the status row shows how long it has waited. */
 const SHOW_WAIT_MS = 10_000;
 
+/** The tool-limit card while it waits; `settle` replaces its buttons with a note. */
+interface LimitAsk {
+  settle(text: string): void;
+}
+
 /** Show reply text: rendered Markdown and math, or plain text. The source stays in data-md. */
 export function showAnswer(el: HTMLElement, text: string, markdown = true) {
   el.dataset.md = text;
@@ -94,11 +101,21 @@ export async function streamReply(o: ReplyOptions): Promise<ReplyResult> {
   let lastEvent = Date.now();
   let silent = false;
   let id: string | null = null;
+  /** "tool round 3 of 8", while rounds offer tools. */
+  let roundInfo = "";
+  /** The limit the prompt started with: the default for Continue. */
+  let firstLimit = 0;
+  /** The tool-limit card while it waits for the user; it settles to a note when the reply ends. */
+  let limitAsk = null as LimitAsk | null;
 
+  const showLabel = (idle = 0) => {
+    const waited = idle >= SHOW_WAIT_MS && toolsRunning === 0 && !limitAsk ? ` ${Math.round(idle / 1000)} s` : "";
+    label.textContent = `${phase}…${waited}${roundInfo ? ` · ${roundInfo}` : ""}`;
+  };
   const setPhase = (p: string) => {
     phase = p;
     lastEvent = Date.now();
-    label.textContent = `${phase}…`;
+    showLabel();
   };
   const add = (el: Element) => status.before(el);
   const paint = () => {
@@ -132,10 +149,49 @@ export async function streamReply(o: ReplyOptions): Promise<ReplyResult> {
     }
   };
 
+  /** The model used every tool round and wants more: ask how many more, or to answer now. */
+  const askLimit = (limit: number, reply: (more: number) => void) => {
+    endThinking();
+    endText();
+    const more = h("input", { type: "number", min: 1, max: MAX_TOOL_ROUNDS, value: firstLimit || limit, "aria-label": "More tool rounds", style: "width:5em" }) as HTMLInputElement;
+    const buttons = h("div", { class: "row" });
+    const note = h("p", { class: "small muted" }, "The default limit is in Settings → Limits.");
+    const card = h("div", { class: "pg-ask pg-tool-limit", role: "group", "aria-label": "Tool round limit" },
+      h("p", {}, `The model has used all ${limit} tool rounds for this message and wants to keep going.`),
+      buttons, note);
+    const settle = (text: string) => {
+      limitAsk = null;
+      buttons.remove();
+      note.textContent = text;
+    };
+    const answer = (n: number) => {
+      settle(n ? `Continued for ${n} more tool round${n === 1 ? "" : "s"}.` : "Asked the model to answer without more tools.");
+      reply(n);
+      setPhase("Waiting for the model");
+    };
+    buttons.append(
+      h("button", { type: "button", class: "primary", onclick: () => {
+        const n = Math.floor(Number(more.value));
+        if (!Number.isFinite(n) || n < 1 || n > MAX_TOOL_ROUNDS) {
+          more.setCustomValidity(`1 to ${MAX_TOOL_ROUNDS}`);
+          more.reportValidity();
+          return;
+        }
+        answer(n);
+      } }, "Continue for"),
+      more,
+      h("span", { class: "small" }, "more rounds"),
+      h("button", { type: "button", onclick: () => answer(0) }, "Answer now"));
+    more.addEventListener("input", () => more.setCustomValidity(""));
+    limitAsk = { settle };
+    add(card);
+    setPhase("Waiting for you");
+  };
+
   const watchdog = setInterval(() => {
     const idle = Date.now() - lastEvent;
-    label.textContent = idle >= SHOW_WAIT_MS && toolsRunning === 0 ? `${phase}… ${Math.round(idle / 1000)} s` : `${phase}…`;
-    if (id && toolsRunning === 0 && idle > SILENT_PORT_MS) {
+    showLabel(idle);
+    if (id && toolsRunning === 0 && !limitAsk && idle > SILENT_PORT_MS) {
       silent = true;
       o.client.reconnect();
     }
@@ -219,6 +275,16 @@ export async function streamReply(o: ReplyOptions): Promise<ReplyResult> {
             o.onTrace?.(t);
           },
           onUsage: (n) => o.onUsage?.(n),
+          onToolRound: (round, limit) => {
+            firstLimit ||= limit;
+            roundInfo = `tool round ${round} of ${limit}`;
+            showLabel();
+          },
+          onToolLimit: (limit) =>
+            askLimit(limit, (more) => {
+              if (o.client.isPending(req.id)) o.client.send({ kind: "tool-limit-reply", target: req.id, more }, o.backend);
+              if (!more) roundInfo = "";
+            }),
         },
         o.backend,
       );
@@ -246,6 +312,8 @@ export async function streamReply(o: ReplyOptions): Promise<ReplyResult> {
     add(err.name === "AbortError" ? h("div", { class: "small muted" }, "Stopped") : h("div", { class: "warn small" }, `${err.name}: ${err.message}`));
     return { answer, error: err };
   } finally {
+    // Set from callbacks, which the compiler can't follow here.
+    (limitAsk as LimitAsk | null)?.settle("Stopped.");
     clearInterval(watchdog);
     endThinking();
     endText();

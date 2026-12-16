@@ -25,10 +25,15 @@ export interface HostRequest {
    * allowed for this site, in order. The host uses the first one that is available.
    */
   backends?: Array<{ id: string; spec: BackendSpec }>;
-  limits: { maxSessions: number; maxContext: number; maxOutputTokens: number };
+  limits: { maxSessions: number; maxContext: number; maxOutputTokens: number; maxToolRounds: number };
   idleUnloadMinutes: number;
   /** Set only for the extension's playground: report raw request/response traces. */
   trace?: boolean;
+  /**
+   * Extension chats only: at the tool-round limit, send `tool-limit` and wait for the user's
+   * `tool-limit-reply` instead of making the model answer.
+   */
+  askAtToolLimit?: boolean;
 }
 
 export interface HostResponse {

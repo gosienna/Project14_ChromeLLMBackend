@@ -35,6 +35,24 @@ export class DummyEngine implements LocalEngine {
       }
       return { ...usage(), toolCalls: [{ id: randomId(), name: ask[1], arguments: JSON.parse(ask[2]) }] };
     }
+    // "/toolloop <name> <json args>" stands in for a model that keeps calling a tool while it is
+    // offered; once it isn't, the reply counts the calls and says whether the model was told to stop.
+    const loop = last?.content.match(/^\/toolloop (\S+) (.*?)(?:\n\n\[Tool|$)/s);
+    if (loop) {
+      const calls = messages.slice(messages.lastIndexOf(last!) + 1).filter((m) => m.role === "tool").length;
+      if (opts.tools?.some((t) => t.name === loop[1])) {
+        return { ...usage(), toolCalls: [{ id: randomId(), name: loop[1], arguments: JSON.parse(loop[2]) }] };
+      }
+      const notes = messages.map((m) => m.content.match(/\[Tool (?:budget|limit)[^\]]*\]/)?.[0]).filter(Boolean);
+      const told = /Tool limit reached/.test(messages.at(-1)?.content ?? "") ? " Told to stop." : "";
+      const reply = `Tool loop ended after ${calls} calls.${told} Notes seen: ${notes.length}.`;
+      for (const w of reply.split(/(?<=\s)/)) {
+        if (signal.aborted) throw abortError();
+        await new Promise((r) => setTimeout(r, 5));
+        yield w;
+      }
+      return { inputTokens: estimateMessageTokens(messages), outputTokens: estimateTokens(reply) };
+    }
     // "/hang" stands in for a wedged engine: no output until aborted.
     if (messages.at(-1) === last && last?.content === "/hang") {
       await new Promise((r) => signal.addEventListener("abort", r, { once: true }));

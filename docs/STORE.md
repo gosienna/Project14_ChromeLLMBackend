@@ -77,9 +77,9 @@ What you control
 • You can set limits and revoke a site at any time. The usage log records the site, the time, and token counts. It never records the prompt.
 
 Using it
-• Click the toolbar icon on a site and choose Enable on this site, then reload the page.
-• Or open the playground to chat without a website, attach images, and optionally turn on tools that act on your own tabs.
-• Download a local model from the options page, or let it download the first time a site uses it.
+• Click the toolbar icon to open the extension in Chrome's side panel. On a site, choose Enable on this site, then reload the page.
+• Or open the Playground view to chat without a website, attach images, and optionally turn on tools that act on your own tabs.
+• Download a local model from the Settings view, or let it download the first time a site uses it.
 
 For the site
 • The site calls LanguageModel.create() and session.prompt(). It receives the model's text. It does not receive your API keys or your other tabs.
@@ -118,6 +118,7 @@ All JavaScript and WebAssembly (Transformers.js, ONNX Runtime Web, WebLLM and it
 | Permission | Justification |
 | --- | --- |
 | `offscreen` | Hosts the model runtime (WebGPU and WebAssembly) in one offscreen document shared by every approved site, so the weights load once. |
+| `sidePanel` | The extension's interface (enabling the current site, the playground, workflows and settings) opens in Chrome's side panel when the user clicks the toolbar icon. |
 | `scripting` | Injects `window.LanguageModel` only on sites the user has enabled, using `chrome.scripting.registerContentScripts`. Also runs the playground's page tools after the user turns those tools on. |
 | `storage` | Stores settings, per-site consent, the usage log (origin, time, backend, token counts; no prompt text), and API keys the user pastes. |
 | `unlimitedStorage` | Caches model weights, from a few hundred MB to several GB, in the extension origin so every site shares one copy. |
@@ -165,13 +166,14 @@ If the name "Local LLM" is rejected as already used, change the manifest `name`,
 
 ## 7. Updates
 
-Do not add a new **required** permission in a later version. Chrome disables the extension for existing users until they accept the new permission. New optional permissions are allowed. Keep `host_permissions` empty.
+Do not add a new **required** permission in a later version. Chrome disables the extension for existing users until they accept the new permission. New optional permissions are allowed. Keep `host_permissions` empty. The one exception is `sidePanel`, added in 1.0.0: it shows no permission warning, so adding it does not disable the extension.
 
 Bump `version` in `src/manifest.json` (and it is copied into the build) before packing the next zip. Upload the new zip to the same store item.
 
 ## What was checked in the package
 
 - Required `host_permissions` is empty. Site and provider access is `optional_host_permissions`.
+- Required `permissions` are `offscreen`, `storage`, `scripting`, `unlimitedStorage` and `sidePanel`; each has a justification above.
 - `debugger` is not declared. Chrome does not allow it as an optional permission, and a required debugger permission is outside the single purpose. Console tools in the playground use `chrome.scripting` instead.
 - Engine runtimes and `.wasm` are bundled. `npm run pack` refuses to run without `vendor/webllm-libs`.
 - Weight-download hosts are listed above.
