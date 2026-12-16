@@ -68,6 +68,10 @@ async function render() {
       );
     }
     app.append(card);
+    if (tab?.id !== undefined) {
+      const blocks = await pageBlocks(tab.id);
+      if (blocks) app.append(blocks);
+    }
   } else {
     app.append(h("p", { class: "muted" }, "Open a website to enable it."));
   }
@@ -81,6 +85,35 @@ async function render() {
     h("a", { href: "#", onclick: go("playground", "playground.html") }, "Playground"), " · ",
     h("a", { href: "#", onclick: go("workflows", "workflows.html") }, "Workflows"), " · ",
     h("a", { href: "#", onclick: go("settings", "options.html") }, "Settings, models and usage")));
+}
+
+interface ListedBlock {
+  wf: string;
+  block: string;
+  title: string;
+  running: boolean;
+}
+
+/** Workflow blocks that run on this page (the page overlay lists them), with Start / Stop; null when none. */
+async function pageBlocks(tabId: number): Promise<HTMLElement | null> {
+  // No overlay on the page (no page block matches it): sendMessage fails.
+  const r = (await chrome.tabs.sendMessage(tabId, { type: "page-overlay:list" }).catch(() => null)) as { blocks?: ListedBlock[] } | null;
+  const list = r?.blocks ?? [];
+  if (!list.length) return null;
+  const act = (type: string, b: ListedBlock) => async () => {
+    await chrome.tabs.sendMessage(tabId, { type, wf: b.wf, block: b.block }).catch(() => {});
+    setTimeout(() => void refresh(), 300);
+  };
+  return h("div", { class: "card stack" },
+    h("p", {}, h("strong", {}, "Workflow blocks on this page")),
+    ...list.map((b) =>
+      h("div", { class: "row" },
+        h("span", {}, b.title),
+        h("span", { class: "small muted" }, b.running ? "running" : "not started"),
+        h("span", { class: "pg-spacer" }),
+        b.running
+          ? h("button", { class: "danger small", onclick: act("page-overlay:stop", b) }, "Stop")
+          : h("button", { class: "primary small", onclick: act("page-overlay:start", b) }, "Start"))));
 }
 
 // Follow the active tab of this window: switching tabs, or the tab going to another address.

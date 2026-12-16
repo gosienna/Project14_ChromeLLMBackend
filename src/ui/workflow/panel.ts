@@ -6,14 +6,19 @@
 // its I/O card, a preview, or where it runs instead) and Tools (the
 // registry, same panel as the playground's). Its scope follows the canvas selection.
 
+import { checkGeometry, effectiveMatches, MAX_PATTERNS, patternError, permissionOrigins } from "../../shared/page-blocks";
 import { h } from "../dom";
+import type { BackendOption } from "../llm-client";
+import { backendSelect, rolePicker, rolesButton, type RolePickerDeps } from "./llm-roles";
 import { ToolsPanel } from "../playground/tools-panel";
 import type { TestReport } from "./testing";
 import { ModulesTab } from "./modules-tab";
+import { SkillsTab } from "./skills-tab";
 import type { WorkflowChat } from "./chat";
 import { deleteFile, fileNameFor, formatBytes, isImage, saveFile } from "./data-files";
 import {
   BLOCK_LOCATIONS,
+  RUN_LOCATIONS,
   BLOCK_UIS,
   isBlockLocation,
   LOCATION_LABEL,
@@ -70,7 +75,7 @@ export interface PanelApi {
   select(scope: Scope): void;
   /** Save and redraw the canvas (and the panel, unless an editor is open). */
   commit(): void;
-  backends(): Array<[string, string]>;
+  backends(): BackendOption[];
   fallbackBackend(): string;
   runtime: Runtime;
   /** Run a block (a live one starts), at `where` if given (it moves there if it runs elsewhere). */
@@ -99,6 +104,8 @@ export interface PanelApi {
   setAutoRun(on: boolean): void;
   /** The workflow's active modules changed. */
   modulesChanged(): void;
+  /** A block's skills changed. */
+  skillsChanged(): void;
   /** Run the scope's *.test.js files (testing.ts); the panel shows the report. */
   runTests(scope: Scope): Promise<TestReport>;
   testing(): boolean;
@@ -127,14 +134,15 @@ function writePref(key: string, value: string | null) {
   }
 }
 
-type Tab = "chat" | "components" | "data" | "modules" | "run" | "app" | "tools";
-const TABS: Array<[Tab, string]> = [["chat", "Chat"], ["components", "Components"], ["data", "Data"], ["modules", "Modules"], ["run", "Run"], ["app", "App"], ["tools", "Tools"]];
+type Tab = "chat" | "components" | "data" | "modules" | "skills" | "run" | "app" | "tools";
+const TABS: Array<[Tab, string]> = [["chat", "Chat"], ["components", "Components"], ["data", "Data"], ["modules", "Modules"], ["skills", "Skills"], ["run", "Run"], ["app", "App"], ["tools", "Tools"]];
 
 
 const LOCATION_DESC: Record<BlockLocation, string> = {
   canvas: "The canvas, under its node",
   panel: "The side panel (App tab)",
   tab: "A browser tab of its own",
+  page: "Web pages it matches (a frame on the page)",
 };
 
 const KIND_HINT: Record<ComponentKind, string> = {
@@ -177,14 +185,17 @@ export class SidePanel {
   /** Variables shown with their full value, by id. */
   private expandedVars = new Set<string>();
   private modulesTab: ModulesTab;
+  private skillsTab: SkillsTab;
 
   constructor(private api: PanelApi, chat: WorkflowChat, tools: ToolsPanel) {
     this.modulesTab = new ModulesTab({ wf: () => api.wf(), commit: () => api.commit(), changed: () => api.modulesChanged(), flash: (t, e) => this.flash(t, e) });
+    this.skillsTab = new SkillsTab({ wf: () => api.wf(), scope: () => api.scope(), select: (s) => api.select(s), commit: () => api.commit(), changed: () => api.skillsChanged() });
     this.sections = {
       chat: chat.element,
       components: h("div", { class: "wf-section stack" }),
       data: h("div", { class: "wf-section stack wf-data" }),
       modules: this.modulesTab.element,
+      skills: this.skillsTab.element,
       run: h("div", { class: "wf-section stack" }),
       app: h("div", { class: "wf-section wf-app" }),
       tools: h("div", { class: "wf-section" }, tools.element),
@@ -269,6 +280,7 @@ export class SidePanel {
     const typing = !!this.ioCard?.element.contains(document.activeElement) && this.ioCard.scope === scope;
     if (this.tab === "data" && this.renamingId === null && this.editingVarId === null && !typing) this.renderData();
     if (this.tab === "modules") void this.modulesTab.render();
+    if (this.tab === "skills") void this.skillsTab.render();
     if (this.tab === "run") this.renderRun();
     const typingApp = !!this.appCard?.element.contains(document.activeElement) && this.appCard.scope === scope;
     if (this.tab === "app" && !typingApp) this.renderApp();
@@ -304,12 +316,16 @@ export class SidePanel {
   // ---- Components ---------------------------------------------------------------
 
   private backendSelect(value: string | undefined, inheritLabel: string, onchange: (v: string | undefined) => void) {
-    const options = this.api.backends();
-    const sel = h("select", { "aria-label": "Backend", onchange: () => onchange(sel.value || undefined) },
-      h("option", { value: "" }, inheritLabel),
-      ...options.map(([id, label]) => h("option", { value: id, selected: id === value }, label)),
-      ...(value && !options.some(([id]) => id === value) ? [h("option", { value, selected: true }, `${value} (not set up)`)] : []));
-    return sel;
+    return backendSelect(this.api.backends(), value, inheritLabel, onchange);
+  }
+
+  /** What the role pickers need: the workflow, the backend choices, and the page's commit. */
+  private get roleDeps(): RolePickerDeps {
+    return { wf: () => this.api.wf(), options: () => this.api.backends(), fallback: () => this.api.fallbackBackend(), commit: () => this.api.commit() };
+  }
+
+  private llmsField(scope: Scope) {
+    return h("div", { class: "wf-field" }, h("span", { class: "small muted" }, scope === GLOBAL ? "LLM roles (blocks inherit them)" : "LLM roles"), rolePicker(this.roleDeps, scope));
   }
 
   private renderComponents() {
@@ -352,6 +368,7 @@ export class SidePanel {
           else delete wf.defaultBackend;
           this.api.commit();
         })),
+      this.llmsField(GLOBAL),
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Run blocks in (unless a block says otherwise)"),
         this.locationSelect(wf.blockLocation ?? "panel", null, (v) => {
           if (v && v !== "panel") wf.blockLocation = v;
@@ -361,10 +378,10 @@ export class SidePanel {
   }
 
   /** Canvas / side panel / its own tab; `inherit` adds a "Default" choice (value ""). */
-  private locationSelect(value: BlockLocation | undefined, inherit: string | null, onchange: (v: BlockLocation | undefined) => void) {
+  private locationSelect(value: BlockLocation | undefined, inherit: string | null, onchange: (v: BlockLocation | undefined) => void, withPage = false) {
     const sel = h("select", { "aria-label": "Runs in", onchange: () => onchange(isBlockLocation(sel.value) ? sel.value : undefined) },
       ...(inherit !== null ? [h("option", { value: "", selected: !value }, inherit)] : []),
-      ...BLOCK_LOCATIONS.map((loc) => h("option", { value: loc, selected: value === loc }, LOCATION_DESC[loc])));
+      ...(withPage ? BLOCK_LOCATIONS : RUN_LOCATIONS).map((loc) => h("option", { value: loc, selected: value === loc }, LOCATION_DESC[loc])));
     return sel;
   }
 
@@ -390,8 +407,9 @@ export class SidePanel {
     const location = this.locationSelect(block.location, `Default (${LOCATION_LABEL[wf.blockLocation ?? "panel"].toLowerCase()})`, (v) => {
       if (v) block.location = v;
       else delete block.location;
+      if (v === "page" && !block.page) block.page = { matches: [] };
       this.api.commit();
-    });
+    }, true);
     const url = h("input", { type: "url", value: block.startUrl ?? "", placeholder: "https://… (optional)", "aria-label": "Start URL", onchange: () => {
       const v = url.value.trim();
       if (!v) delete block.startUrl;
@@ -426,14 +444,88 @@ export class SidePanel {
           else delete block.backend;
           this.api.commit();
         })),
+      this.llmsField(block.id),
       h("div", { class: "row" },
         h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Runs in"), location),
         h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Shows"), ui)),
+      block.location === "page" ? this.pageSettings(block) : "",
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Start URL (opened in a new tab first)"), url),
       h("label", { class: "small" }, close, " Close the tabs this block opens when it finishes"),
       h("div", { class: "row" },
         h("button", { type: "button", class: "small", title: "Download this block, with the workflow's global components and variables, as a .block.json file", onclick: () => this.api.exportBlock(block.id) }, "Export block"),
         del));
+  }
+
+  /**
+   * A page block's settings: the URL patterns it starts on, how it starts, where its frame sits,
+   * and the user's own switch (with the host access the sites need). Only the user switches it on.
+   */
+  private pageSettings(block: Block) {
+    const page = (block.page ??= { matches: [] });
+    const patterns = h("textarea", { rows: 3, placeholder: "Empty: every website\nor patterns such as https://example.com/*", "aria-label": "Page URL patterns", onchange: () => {
+      const list = patterns.value.split("\n").map((s) => s.trim()).filter(Boolean);
+      const bad = list.map(patternError).find((e) => e);
+      if (bad) return this.flash(bad, true);
+      if (list.length > MAX_PATTERNS) return this.flash(`At most ${MAX_PATTERNS} patterns`, true);
+      const next = [...new Set(list)];
+      // Other pages than the ones the user switched it on for: off again until they say so.
+      if (next.join("\n") !== page.matches.join("\n")) delete page.enabled;
+      page.matches = next;
+      this.api.commit();
+    } });
+    patterns.value = page.matches.join("\n");
+    const start = h("select", { "aria-label": "Starts", onchange: () => {
+      if (start.value === "auto") page.start = "auto";
+      else delete page.start;
+      this.api.commit();
+    } }, h("option", { value: "button", selected: page.start !== "auto" }, "A launcher on the page; starts when clicked"), h("option", { value: "auto", selected: page.start === "auto" }, "Starts as the page loads"));
+    const surface = h("textarea", { rows: 2, placeholder: '{ "place": { "right": "16px", "bottom": "16px", "width": "360px", "height": "480px" } }', "aria-label": "Surface geometry", onchange: () => {
+      const text = surface.value.trim();
+      try {
+        if (!text) delete page.surface;
+        else page.surface = checkGeometry(JSON.parse(text));
+      } catch (e) {
+        return this.flash(`Surface: ${(e as Error).message}`, true);
+      }
+      this.api.commit();
+    } });
+    surface.value = page.surface ? JSON.stringify(page.surface) : "";
+    const access = h("p", { class: "small muted", role: "status" });
+    const origins = () => permissionOrigins(effectiveMatches(page.matches));
+    const grant = async () => {
+      const ok = await chrome.permissions.request({ origins: origins() }).catch(() => false);
+      if (!ok) this.flash("Access to those sites was not granted: the block can't start there", true);
+      void showAccess();
+      return ok;
+    };
+    const active = h("input", { type: "checkbox", checked: !!page.enabled, onchange: async () => {
+      if (active.checked) {
+        // Asked from this click; the block starts only where it has access.
+        if (!(await grant())) {
+          active.checked = false;
+          return;
+        }
+        page.enabled = true;
+      } else delete page.enabled;
+      this.api.commit();
+    } });
+    const grantBtn = h("button", { type: "button", class: "small", onclick: () => void grant() }, "Grant access");
+    const showAccess = async () => {
+      const have = await Promise.all(origins().map((o) => chrome.permissions.contains({ origins: [o] }).catch(() => false)));
+      const missing = origins().filter((_, i) => !have[i]);
+      const where = page.matches.length ? "matching pages" : "every website";
+      access.textContent = missing.length ? `No access yet to: ${page.matches.length ? missing.join(", ") : "every website"}` : page.enabled ? `Active: it starts on ${where} (reload a page that is open).` : `Access granted. Switch it on to start it on ${where}.`;
+      grantBtn.hidden = !missing.length;
+    };
+    void showAccess();
+    return h("fieldset", { class: "wf-page-settings stack" },
+      h("legend", { class: "small" }, "On web pages"),
+      h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "URL patterns, one per line (empty: every website)"), patterns),
+      h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Starts"), start),
+      h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Where its frame sits (JSON; empty: bottom-right, 360 × 480)"), surface),
+      h("label", { class: "small" }, active, " Active on pages (only you can switch this on; the chat can't)"),
+      h("div", { class: "row" }, access, grantBtn),
+      h("p", { class: "small muted" }, "It runs in a transparent frame on the page: its index.html draws everything, api.page reads and changes the page. The extension's small badge (drag, minimize, stop) stays on top."));
   }
 
   private edit(name: string | null) {
@@ -1104,6 +1196,7 @@ export class SidePanel {
         h("span", { class: "pg-spacer" }),
         h("button", { type: "button", title: "Show it under its node on the canvas (it keeps running)", onclick: () => this.api.runBlock(block.id, "canvas") }, "To canvas"),
         h("button", { type: "button", title: "Run it in a tab of its own (it restarts there)", onclick: () => this.api.runBlock(block.id, "tab") }, "To its tab"),
+        rolesButton(this.roleDeps, block.id, "app"),
         h("button", { type: "button", class: "danger", title: "Stop this block", onclick: () => this.api.stopBlock(block.id) }, "Stop"));
     } else {
       const runnable = !!blockEntry(block) && !wf.untrusted;
@@ -1111,7 +1204,9 @@ export class SidePanel {
         h("button", { type: "button", class: "primary", disabled: !hasUi(block), title: hasUi(block) ? "Show its index.html without running it" : "This block has no UI (index.html)", onclick: () => void this.api.previewBlock(block.id) }, "Preview"),
         h("button", { type: "button", disabled: !runnable, title: "Run it here, in the side panel", onclick: () => this.api.runBlock(block.id, "panel") }, blockMode(block) === "live" ? "Start here" : "Run here"),
         h("button", { type: "button", disabled: !runnable, title: "Run it in a tab of its own", onclick: () => this.api.runBlock(block.id, "tab") }, "In its tab"),
-        full);
+        full,
+        h("span", { class: "pg-spacer" }),
+        rolesButton(this.roleDeps, block.id, "app"));
     }
     const errors = frame?.errors.length && !away ? h("pre", { class: "small warn-text wf-run-error" }, frame.errors.slice(-3).join("\n")) : "";
     // The block's own UI (a frame laid over the slot), or its I/O card.

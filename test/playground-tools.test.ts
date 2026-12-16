@@ -60,12 +60,13 @@ describe("raw traces", () => {
 });
 
 describe("tool registry", () => {
-  it("seeds every built-in, disabled except the workflow tools, and keeps user choices on reseed", async () => {
+  it("seeds every built-in, disabled except the workflow and skill tools, and keeps user choices on reseed", async () => {
     await seedBuiltins();
     const tools = await listTools();
     expect(tools.filter((t) => t.kind === "builtin").map((t) => t.name).sort()).toEqual(BUILTIN_TOOLS.map((b) => b.name).sort());
-    expect(tools.filter((t) => t.group !== "workflow").every((t) => !t.enabled)).toBe(true);
-    expect(tools.filter((t) => t.group === "workflow").every((t) => t.enabled)).toBe(true);
+    const onByDefault = (t: { group: string }) => t.group === "workflow" || t.group === "skills";
+    expect(tools.filter((t) => !onByDefault(t)).every((t) => !t.enabled)).toBe(true);
+    expect(tools.filter(onByDefault).every((t) => t.enabled)).toBe(true);
     const snap = (await getTool("browser_snapshot"))!;
     await saveTool({ ...snap, enabled: true, confirm: true });
     await seedBuiltins();

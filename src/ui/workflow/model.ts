@@ -11,6 +11,8 @@
 // Blocks are stored flat. `parentId` is reserved for sub-blocks (not built yet): lookups already walk
 // a scope chain, so a parent only makes the chain longer. Schema 1 (steps) converts with migrate().
 
+import { effectiveMatches, type PageBlockEntry } from "../../shared/page-blocks";
+
 export const COMPONENT_KINDS = ["script", "html", "css", "dataset", "text"] as const;
 export type ComponentKind = (typeof COMPONENT_KINDS)[number];
 
@@ -71,12 +73,45 @@ export const BLOCK_UIS = ["card", "custom"] as const;
 export type BlockUi = (typeof BLOCK_UIS)[number];
 /**
  * Where a block runs and shows its UI: under its node on the canvas, in the side panel's App tab,
- * or in a browser tab of its own. A running block is in one location only.
+ * in a browser tab of its own, or on the web pages its URL patterns match (`Block.page`: it starts
+ * there by itself, in a frame on the page). A running block is in one location only, except a page
+ * block, which runs once on each matching tab.
  */
-export const BLOCK_LOCATIONS = ["canvas", "panel", "tab"] as const;
+export const BLOCK_LOCATIONS = ["canvas", "panel", "tab", "page"] as const;
 export type BlockLocation = (typeof BLOCK_LOCATIONS)[number];
 export const isBlockLocation = (v: unknown): v is BlockLocation => (BLOCK_LOCATIONS as readonly unknown[]).includes(v);
-export const LOCATION_LABEL: Record<BlockLocation, string> = { canvas: "Canvas", panel: "Side panel", tab: "Its own tab" };
+export const LOCATION_LABEL: Record<BlockLocation, string> = { canvas: "Canvas", panel: "Side panel", tab: "Its own tab", page: "On web pages" };
+/** Locations the workflow page can run a block in when asked (a page block starts on its pages). */
+export const RUN_LOCATIONS = ["canvas", "panel", "tab"] as const;
+export type RunLocation = (typeof RUN_LOCATIONS)[number];
+export const isRunLocation = (v: unknown): v is RunLocation => (RUN_LOCATIONS as readonly unknown[]).includes(v);
+
+/**
+ * Where a page block's surface (its frame on the page) sits. Lengths are CSS lengths: px, %, vh, vw.
+ * `place`: fixed to the window; `anchor`: next to the first element a selector finds, following it.
+ */
+export interface SurfaceGeometry {
+  place?: { top?: string; right?: string; bottom?: string; left?: string; width?: string; height?: string };
+  anchor?: { selector: string; side?: "after" | "before" | "inline" | "overlay"; offset?: number };
+  /** false: the user can't drag it (the extension's handle stays). */
+  drag?: boolean;
+  z?: number;
+  hidden?: boolean;
+}
+
+/** A page block's trigger and surface. */
+export interface PageConfig {
+  /** Chrome match patterns (http/https) of the pages it starts on. */
+  matches: string[];
+  /** "auto": starts when the page loads; "button" (default): a small launcher until clicked. */
+  start?: "auto" | "button";
+  surface?: SurfaceGeometry;
+  /**
+   * Switched on by the user in the block's settings, never by the LLM's tools or an import: until
+   * then the block doesn't start anywhere. Changing its patterns through the tools turns it off.
+   */
+  enabled?: boolean;
+}
 
 export interface RunRecord {
   status: "ok" | "error" | "stopped";
@@ -96,6 +131,8 @@ export interface Block {
   position: { x: number; y: number };
   /** Backend id for api.llm() and this block's chat; unset inherits the workflow default. */
   backend?: string;
+  /** Named LLM roles: role -> backend id, for api.llm({ use: role }); "chat" is what its chat runs on. */
+  llms?: LlmRoles;
   /** "once" (default): runs to an output; "live": keeps running until stopped. */
   mode?: BlockMode;
   /** What it shows: the I/O card or its own UI (default: custom when it has index.html). */
@@ -108,6 +145,10 @@ export interface Block {
   startUrl?: string;
   /** Close the tabs this block opened when it finishes. */
   closeTabsAfter?: boolean;
+  /** Skill-bank skills this block uses (its chat and its api.llm() calls), by name. Only the user sets them. */
+  skills?: string[];
+  /** Location "page": the pages it runs on and where its frame sits there. */
+  page?: PageConfig;
   /** Reserved for sub-blocks. */
   parentId?: string;
   components: Component[];
@@ -162,6 +203,8 @@ export interface Workflow {
   updatedAt: number;
   view: { x: number; y: number; zoom: number };
   defaultBackend?: string;
+  /** Workflow-wide LLM roles; a block's own roles shadow them. */
+  llms?: LlmRoles;
   globals: Component[];
   /** Global files. */
   files?: FileMeta[];
@@ -181,6 +224,16 @@ export interface Workflow {
 
 /** Whether tool prompts are skipped for this workflow: auto-run is on and its scripts are allowed. */
 export const autoRuns = (wf: Workflow): boolean => !!wf.autoRun && !wf.untrusted;
+
+/** Skills a block uses, by name (none unless the user added them). */
+export const blockSkills = (block: Block | undefined): string[] => block?.skills ?? [];
+
+/** Add or remove a skill on a block. */
+export function setBlockSkill(block: Block, name: string, on: boolean): void {
+  const rest = (block.skills ?? []).filter((n) => n !== name);
+  block.skills = on ? [...rest, name] : rest;
+  if (!block.skills.length) delete block.skills;
+}
 
 /** Names of the modules active in a workflow. */
 export const activeModules = (wf: Workflow): string[] => (wf.modules ?? []).map((m) => m.name);
@@ -210,7 +263,58 @@ export const LIMITS = {
   varBytes: 64_000,
   varsPerScope: 100,
   varDescriptionLength: 500,
+  llmRoles: 12,
 };
+
+/** Role name -> backend id ("local", "local:<id>", a provider, or "<provider>:<model>"). */
+export type LlmRoles = Record<string, string>;
+
+/** LLM role names: lowercase, digits, `_`, `-`; "default" is taken (no `use` means the block's backend). */
+export const LLM_ROLE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+/** The role a scope's chat runs on; unset: the scope's backend. */
+export const CHAT_ROLE = "chat";
+/** Backend ids: provider, then optionally ":" and a model id (which may hold ":" and "/"). */
+export const BACKEND_ID = /^[A-Za-z0-9_][A-Za-z0-9_:.\-/]{0,199}$/;
+
+/** Why `name` can't be an LLM role, or null. */
+export function llmRoleError(name: string): string | null {
+  if (!LLM_ROLE_NAME.test(name)) return `LLM role "${name}": use lowercase letters, digits, _ or -, starting with a letter (max 32)`;
+  if (name === "default") return `"default" is not a role name: api.llm() without use already runs on the block's backend`;
+  return null;
+}
+
+/** Check a roles map; returns a clean copy, or throws. */
+export function checkLlmRoles(v: unknown, where = "llms"): LlmRoles {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} is { role: backend id }`);
+  const out: LlmRoles = {};
+  const entries = Object.entries(v as Record<string, unknown>);
+  if (entries.length > LIMITS.llmRoles) throw new Error(`${where}: at most ${LIMITS.llmRoles} roles`);
+  for (const [name, id] of entries) {
+    const err = llmRoleError(name);
+    if (err) throw new Error(`${where}: ${err}`);
+    if (typeof id !== "string" || !BACKEND_ID.test(id)) throw new Error(`${where}.${name} is not a backend id`);
+    out[name] = id;
+  }
+  return out;
+}
+
+/**
+ * Set or clear roles in `scope` (GLOBAL: the workflow's): `{ role: id }` sets, `{ role: "" }` clears.
+ * Returns the scope's roles after the change.
+ */
+export function setLlmRoles(wf: Workflow, scope: Scope, changes: Record<string, string>): LlmRoles {
+  const owner: { llms?: LlmRoles } | undefined = scope === GLOBAL ? wf : findBlock(wf, scope);
+  if (!owner) throw new Error(`No block ${scope}`);
+  const next: LlmRoles = { ...(owner.llms ?? {}) };
+  for (const [name, id] of Object.entries(changes)) {
+    if (id === "") delete next[name];
+    else next[name] = id;
+  }
+  const clean = checkLlmRoles(next);
+  if (Object.keys(clean).length) owner.llms = clean;
+  else delete owner.llms;
+  return clean;
+}
 
 /** Component names: letters, digits, `_`, `-`, `.`; start with a letter or `_` (style.css, index.html, main). */
 export const COMPONENT_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
@@ -305,6 +409,27 @@ export const blockUi = (block: Block): BlockUi => (hasUi(block) && block.ui !== 
 /** Where the block runs: its own location, else the workflow's, else the side panel. */
 export const blockLocation = (wf: Workflow, block: Block): BlockLocation => block.location ?? wf.blockLocation ?? "panel";
 
+/** A page block: location "page" with at least one URL pattern. */
+/** A block that runs on web pages (no URL patterns: every website). */
+export const isPageBlock = (wf: Workflow, block: Block): boolean => blockLocation(wf, block) === "page" && !!block.page;
+
+/**
+ * The page blocks the service worker registers and matches (shared/page-blocks.ts): titles,
+ * patterns and surfaces only. Imported workflows whose scripts aren't allowed have none, and
+ * neither do blocks with nothing to run.
+ */
+export function pageBlockIndex(workflows: readonly Workflow[]): PageBlockEntry[] {
+  const out: PageBlockEntry[] = [];
+  for (const wf of workflows) {
+    if (wf.untrusted) continue;
+    for (const b of wf.blocks) {
+      if (!isPageBlock(wf, b) || !b.page!.enabled || !blockEntry(b)) continue;
+      out.push({ wf: wf.id, block: b.id, title: b.title, matches: effectiveMatches(b.page!.matches), start: b.page!.start ?? "button", ...(b.page!.surface ? { surface: b.page!.surface } : {}) });
+    }
+  }
+  return out;
+}
+
 /** Every component visible from `scope`, nearer scopes shadowing farther ones. */
 export function visibleComponents(wf: Workflow, scope: Scope): Array<{ component: Component; scope: Scope }> {
   const out = new Map<string, { component: Component; scope: Scope }>();
@@ -320,6 +445,30 @@ export function resolveBackend(wf: Workflow, scope: Scope, fallback: string): st
     if (b) return b;
   }
   return wf.defaultBackend || fallback;
+}
+
+/**
+ * The backend an api.llm() call or a chat uses. No `role`: `resolveBackend`. A role: the nearest
+ * scope that defines it (the block, its ancestors, then the workflow's roles). The chat role falls
+ * back to the scope's backend; any other undefined role is an error.
+ */
+export function resolveLlm(wf: Workflow, scope: Scope, role: string | undefined, fallback: string): string {
+  if (!role) return resolveBackend(wf, scope, fallback);
+  for (const s of scopeChain(wf, scope)) {
+    const id = (s === GLOBAL ? wf.llms : findBlock(wf, s)?.llms)?.[role];
+    if (id) return id;
+  }
+  if (role === CHAT_ROLE) return resolveBackend(wf, scope, fallback);
+  throw new Error(`No LLM role "${role}": add it in the block's settings (LLMs)`);
+}
+
+/** Every role `scope` resolves, nearest first, with the scope that defines it. */
+export function visibleLlmRoles(wf: Workflow, scope: Scope): Array<{ role: string; id: string; scope: Scope }> {
+  const out = new Map<string, { role: string; id: string; scope: Scope }>();
+  for (const s of scopeChain(wf, scope)) {
+    for (const [role, id] of Object.entries((s === GLOBAL ? wf.llms : findBlock(wf, s)?.llms) ?? {})) if (!out.has(role)) out.set(role, { role, id, scope: s });
+  }
+  return [...out.values()];
 }
 
 /** Create or replace a component in `scope`. Returns it. Throws on invalid input. */
@@ -984,7 +1133,7 @@ const mergeFile = (b: FileMeta | undefined, l: FileMeta, s: FileMeta): FileMeta 
  */
 export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow): Workflow {
   const out: Workflow = { ...local };
-  for (const k of ["name", "description", "defaultBackend", "blockLocation", "modules", "untrusted", "autoRun", "edges"] as const) {
+  for (const k of ["name", "description", "defaultBackend", "llms", "blockLocation", "modules", "untrusted", "autoRun", "edges"] as const) {
     const v = pick(base[k], local[k], stored[k]);
     if (v === undefined) delete out[k];
     else (out as unknown as Record<string, unknown>)[k] = v;
@@ -997,7 +1146,7 @@ export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow)
   out.blocks =
     mergeList(base.blocks, local.blocks, stored.blocks, (b) => b.id, (b, l, s) => {
       const m: Block = { ...l };
-      for (const k of ["title", "instruction", "position", "backend", "mode", "ui", "location", "uiSize", "startUrl", "closeTabsAfter", "lastRun"] as const) {
+      for (const k of ["title", "instruction", "position", "backend", "llms", "mode", "ui", "location", "uiSize", "startUrl", "closeTabsAfter", "skills", "page", "lastRun"] as const) {
         const v = pick(b?.[k], l[k], s[k]);
         if (v === undefined) delete m[k];
         else (m as unknown as Record<string, unknown>)[k] = v;

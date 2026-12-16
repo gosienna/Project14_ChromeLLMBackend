@@ -3,6 +3,7 @@
 // workflow canvas, where the page binds ToolContext.workflow to the open workflow and the side
 // panel's current scope.
 
+import { checkPageConfig } from "../../shared/page-blocks";
 import {
   addBlock,
   COMPONENT_KINDS,
@@ -15,6 +16,8 @@ import {
   BLOCK_MODES,
   BLOCK_UIS,
   BLOCK_LOCATIONS,
+  RUN_LOCATIONS,
+  isRunLocation,
   blockLocation,
   isBlockLocation,
   type BlockLocation,
@@ -22,6 +25,7 @@ import {
   blockMode,
   blockUi,
   type BlockMode,
+  type Block,
   type BlockUi,
   defineVar,
   deleteVar,
@@ -49,7 +53,7 @@ import { getModule, listModules, updateModule } from "../../shared/module-store"
 import { moduleRef, moduleToolDecls, moduleSize, validateTool, type BankModule } from "../../shared/modules";
 import { addModuleFromUrls } from "../module-bank";
 import { activeModules, setModuleActive } from "../workflow/model";
-import { varDefinition } from "../workflow/model";
+import { setLlmRoles, varDefinition, visibleLlmRoles } from "../workflow/model";
 import type { TestOptions, TestReport } from "../workflow/testing";
 
 type Args = Record<string, unknown>;
@@ -75,14 +79,21 @@ export interface WorkflowHost {
   previewBlock(blockId: string): Promise<string>;
   /** Run *.test.js files (workflow/testing.ts) and report each test with mapped error locations. */
   runTests?(opts: TestOptions): Promise<TestReport>;
-  /** Backend ids the user has configured. */
+  /** Backend ids the user has configured ("local", "local:<id>", a provider, "<provider>:<model>"). */
   backends(): Promise<string[]>;
+  /** The same, with labels and provider groups, for llm_backends. */
+  backendChoices?(): Promise<Array<[id: string, label: string, group?: string]>>;
   /** A file's bytes (only file_info's image size reads them; the model never gets bytes). */
   fileBlob(fileId: string): Promise<Blob | undefined>;
   /** Delete a visible file (metadata and bytes) and commit. */
   deleteFile(scope: Scope, name: string): Promise<void>;
   /** The workflow's active modules changed: chat sessions pick up their tools. */
   modulesChanged?(): void;
+  /**
+   * Ask the user, in the extension's own dialog, to switch a page block on (Active on pages) and
+   * grant access to its sites. Only the user's click there changes anything; never skipped by auto-run.
+   */
+  askPageAccess?(blockId: string, reason: string): Promise<"enabled" | "declined" | "no-access">;
 }
 
 function host(ctx: ToolContext): WorkflowHost {
@@ -162,6 +173,7 @@ export function describeWorkflow(wf: Workflow, current: Scope, where?: WorkflowH
     description: wf.description,
     currentScope: current === GLOBAL ? "global" : current,
     defaultBackend: wf.defaultBackend ?? null,
+    ...(wf.llms ? { llms: wf.llms } : {}),
     blockLocation: wf.blockLocation ?? "panel",
     globals: brief(wf, GLOBAL),
     globalFiles: briefFiles(wf, GLOBAL),
@@ -179,7 +191,10 @@ export function describeWorkflow(wf: Workflow, current: Scope, where?: WorkflowH
         location: blockLocation(wf, s),
         ...(where?.(s.id) ? { runningIn: where(s.id)!.at } : {}),
         backend: s.backend ?? null,
+        ...(visibleLlmRoles(wf, s.id).length ? { llms: Object.fromEntries(visibleLlmRoles(wf, s.id).map((r) => [r.role, r.id])) } : {}),
         startUrl: s.startUrl ?? null,
+        ...(s.page ? { page: { matches: s.page.matches, start: s.page.start ?? "button", ...(s.page.surface ? { surface: s.page.surface } : {}), activeOnPages: !!s.page.enabled } } : {}),
+        ...(s.skills?.length ? { skills: s.skills } : {}),
         components: brief(wf, s.id),
         files: briefFiles(wf, s.id),
         vars: briefVars(wf, s.id),
@@ -193,8 +208,62 @@ export function describeWorkflow(wf: Workflow, current: Scope, where?: WorkflowH
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, ...(required.length ? { required } : {}) });
 const SCOPE = { type: "string", description: '"global", "current" (default: the scope this chat is on), or a block id, title or number' };
 const BLOCK = { type: "string", description: "Block id, title or 1-based number (default: the block this chat is on)" };
-const LOCATION = { type: "string", enum: ["", ...BLOCK_LOCATIONS], description: 'Where it runs and shows its UI: "canvas" (under its node), "panel" (the side panel\'s App tab), "tab" (a browser tab of its own, for a block the user keeps open); "" = the workflow\'s default' };
+const LOCATION = { type: "string", enum: ["", ...BLOCK_LOCATIONS], description: 'Where it runs and shows its UI: "canvas" (under its node), "panel" (the side panel\'s App tab), "tab" (a browser tab of its own, for a block the user keeps open), "page" (in a frame on the web pages pageMatches names, every website when it names none: api.page reads and changes that page); "" = the workflow\'s default' };
+const PAGE_ARGS = {
+  pageMatches: { type: "array", items: { type: "string" }, description: 'Location "page": URL patterns of the pages it starts on, e.g. ["https://example.com/*", "https://*.shop.com/orders/*"]; [] (the default): every website, for general tools such as translate or summarize. Prefer patterns when the task is about particular sites. Changing them switches the block off until the user switches it on again (its settings: Active on pages, plus Grant access for the sites).' },
+  pageStart: { type: "string", enum: ["button", "auto"], description: 'button (default): a small launcher on the page until the user clicks it; auto: starts as the page loads' },
+  pageSurface: {
+    type: "object",
+    description: "Where its frame sits on the page (it is transparent and borderless: its index.html draws everything). place: fixed to the window {top,right,bottom,left,width,height} as CSS lengths (px, %, vh, vw); anchor: {selector, side: after|before|inline|overlay, offset} next to an element; drag: false to stop the user moving it; z; hidden. Default: bottom-right, 360px × 480px. Change it while running with api.page.surface.move().",
+  },
+};
+const LLMS = {
+  type: "object",
+  additionalProperties: { type: "string" },
+  description: 'LLM roles: { role: backend id } (ids from llm_backends, e.g. "anthropic:claude-opus-5-5"); "" removes a role. Code picks one with api.llm({ prompt, use: "role" }); the role "chat" is what this scope\'s chat runs on (from your next message). Role names: lowercase letters, digits, _ or -.',
+};
+
+/** Apply an `llms` argument to `scope`'s roles, checking each id is set up here. */
+async function applyLlms(h: WorkflowHost, scope: Scope, v: unknown) {
+  if (v === undefined) return;
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error('llms is { role: backend id } ("" removes)');
+  const ids = await h.backends();
+  const changes: Record<string, string> = {};
+  for (const [role, id] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof id !== "string") throw new Error(`llms.${role} is a backend id`);
+    if (id && !ids.includes(id)) throw new Error(`Backend "${id}" is not set up; call llm_backends for the ids (e.g. ${ids.slice(0, 12).join(", ")})`);
+    changes[role] = id;
+  }
+  setLlmRoles(h.get(), scope, changes);
+}
+
 const MODE = { type: "string", enum: [...BLOCK_MODES], description: "once (default): runs to an output (api.done, or main.js's return value), in run order; live: keeps running until stopped (listeners: timers, api.vars.watch)" };
+
+/** pageMatches / pageStart / pageSurface from a tool call. New patterns switch the block off (the user switches it on). */
+function applyPageArgs(block: Block, args: Record<string, unknown>) {
+  // A page block always has page settings: no patterns means every website.
+  if (args.pageMatches === undefined && args.pageStart === undefined && args.pageSurface === undefined) {
+    if (block.location === "page" && !block.page) block.page = { matches: [] };
+    return;
+  }
+  const cur = block.page ?? { matches: [] };
+  const next = checkPageConfig({
+    matches: args.pageMatches ?? cur.matches,
+    ...((args.pageStart ?? cur.start) ? { start: args.pageStart ?? cur.start } : {}),
+    ...((args.pageSurface ?? cur.surface) ? { surface: args.pageSurface ?? cur.surface } : {}),
+  }, "page");
+  const samePatterns = next.matches.length === cur.matches.length && next.matches.every((p) => cur.matches.includes(p));
+  block.page = { ...next, ...(cur.enabled && samePatterns ? { enabled: true } : {}) };
+}
+
+/** Page blocks the user just declined to switch on (block id → time): no asking again in a loop. */
+const declined = new Map<string, number>();
+
+/** What the LLM should tell the user about a page block it wrote. */
+const pageNote = (block: Block) =>
+  block.location === "page" && block.page
+    ? { page: { matches: block.page.matches, activeOnPages: !!block.page.enabled, ...(block.page.enabled ? {} : { note: "Off until the user switches it on: when it is ready, call page_block_activate to ask them (or they tick Active on pages in its settings)." }) } }
+    : {};
 
 export const WORKFLOW_TOOLS: BuiltinTool[] = [
   {
@@ -210,15 +279,29 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     },
   },
   {
+    name: "llm_backends",
+    group: "workflow",
+    confirm: false,
+    defaultEnabled: true,
+    description: 'The backends and models set up here, as ids for block_update / workflow_update (backend, llms). "local:<id>" is a downloaded local model; a bare provider id ("anthropic") runs the model chosen in the user\'s settings; "<provider>:<model>" names one model.',
+    inputSchema: obj({}),
+    run: async (_args, ctx) => {
+      const h = host(ctx);
+      const choices = h.backendChoices ? await h.backendChoices() : (await h.backends()).map((id) => [id, id] as [string, string]);
+      return { backends: choices.map(([id, label, group]) => ({ id, label, ...(group ? { provider: group } : {}) })) };
+    },
+  },
+  {
     name: "workflow_update",
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Change the workflow: name, description, and where its blocks run unless a block says otherwise (blockLocation: canvas, panel or tab; default panel).",
+    description: "Change the workflow: name, description, where its blocks run unless a block says otherwise (blockLocation: canvas, panel or tab; default panel), and workflow-wide LLM roles (llms) that every block inherits unless it sets its own.",
     inputSchema: obj({
+      llms: LLMS,
       name: { type: "string" },
       description: { type: "string" },
-      blockLocation: { type: "string", enum: [...BLOCK_LOCATIONS], description: "canvas (under each node), panel (the side panel's App tab) or tab (each block in a browser tab of its own)" },
+      blockLocation: { type: "string", enum: [...RUN_LOCATIONS], description: "canvas (under each node), panel (the side panel's App tab) or tab (each block in a browser tab of its own)" },
     }),
     run: async (args, ctx) => {
       const h = host(ctx);
@@ -226,12 +309,13 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
       if (str(args.name) !== undefined) wf.name = str(args.name)!.trim() || wf.name;
       if (str(args.description) !== undefined) wf.description = str(args.description)!;
       if (args.blockLocation !== undefined) {
-        if (!isBlockLocation(args.blockLocation)) throw new Error("blockLocation is canvas, panel or tab");
+        if (!isRunLocation(args.blockLocation)) throw new Error("blockLocation is canvas, panel or tab");
         if (args.blockLocation === "panel") delete wf.blockLocation;
         else wf.blockLocation = args.blockLocation;
       }
+      await applyLlms(h, GLOBAL, args.llms);
       h.commit();
-      return { ok: true, name: wf.name, blockLocation: wf.blockLocation ?? "panel" };
+      return { ok: true, name: wf.name, blockLocation: wf.blockLocation ?? "panel", ...(wf.llms ? { llms: wf.llms } : {}) };
     },
   },
   {
@@ -247,6 +331,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
         after: { type: "string", description: "Block id, title or number to run after" },
         mode: MODE,
         location: LOCATION,
+        ...PAGE_ARGS,
       },
       ["title"],
     ),
@@ -255,11 +340,12 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
       const mode = str(args.mode);
       if (mode !== undefined && !BLOCK_MODES.includes(mode as BlockMode)) throw new Error("mode is once or live");
       const location = str(args.location);
-      if (location && !isBlockLocation(location)) throw new Error("location is canvas, panel or tab");
+      if (location && !isBlockLocation(location)) throw new Error("location is canvas, panel, tab or page");
       const block = addBlock(h.get(), { title: String(args.title ?? ""), instruction: str(args.instruction), after: str(args.after), ...(mode ? { mode: mode as BlockMode } : {}) });
       if (location) block.location = location as BlockLocation;
+      applyPageArgs(block, args);
       h.commit();
-      return { ok: true, id: block.id, title: block.title, mode: blockMode(block), location: blockLocation(h.get(), block) };
+      return { ok: true, id: block.id, title: block.title, mode: blockMode(block), location: blockLocation(h.get(), block), ...pageNote(block) };
     },
   },
   {
@@ -268,17 +354,19 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     confirm: false,
     defaultEnabled: true,
     description:
-      "Change a block: title, instruction, mode (once/live), the backend its api.llm() calls use, a start URL opened in a new tab before its code starts, whether to close its tabs afterwards, where it runs (location: canvas, panel, tab) and what it shows there (ui: card = generated from its I/O variables, custom = its own index.html). Pass an empty string to clear backend, startUrl or location.",
+      "Change a block: title, instruction, mode (once/live), the backend its api.llm() calls use, its LLM roles (llms: a backend · model per role, for api.llm({ use }) and its chat), a start URL opened in a new tab before its code starts, whether to close its tabs afterwards, where it runs (location: canvas, panel, tab) and what it shows there (ui: card = generated from its I/O variables, custom = its own index.html). Pass an empty string to clear backend, startUrl or location.",
     inputSchema: obj({
       block: BLOCK,
       title: { type: "string" },
       instruction: { type: "string" },
       mode: MODE,
-      backend: { type: "string", description: "Backend id (see workflow_get / the backend picker); empty = inherit the workflow default" },
+      backend: { type: "string", description: "Backend id (from llm_backends); empty = inherit the workflow default" },
+      llms: LLMS,
       startUrl: { type: "string", description: "http(s) URL" },
       closeTabsAfter: { type: "boolean" },
       ui: { type: "string", enum: [...BLOCK_UIS], description: "card (inputs and outputs, the default without an index.html) or custom (its index.html, the default with one)" },
       location: LOCATION,
+      ...PAGE_ARGS,
     }),
     run: async (args, ctx) => {
       const h = host(ctx);
@@ -305,7 +393,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
       }
       if (str(args.location) !== undefined) {
         const l = str(args.location)!;
-        if (l && !isBlockLocation(l)) throw new Error("location is canvas, panel or tab");
+        if (l && !isBlockLocation(l)) throw new Error("location is canvas, panel, tab or page");
         if (l) block.location = l as BlockLocation;
         else delete block.location;
       }
@@ -315,8 +403,10 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
         else delete block.startUrl;
       }
       if (typeof args.closeTabsAfter === "boolean") block.closeTabsAfter = args.closeTabsAfter;
+      await applyLlms(h, block.id, args.llms);
+      applyPageArgs(block, args);
       h.commit();
-      return { ok: true, id: block.id };
+      return { ok: true, id: block.id, ...(block.llms ? { llms: block.llms } : {}), ...pageNote(block) };
     },
   },
   {
@@ -444,17 +534,48 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     },
   },
   {
+    name: "page_block_activate",
+    group: "workflow",
+    confirm: false,
+    defaultEnabled: true,
+    description:
+      "Ask the user to switch a page block on (Active on pages) so it starts on the web pages its patterns match. Shows the extension's own dialog with the block, its URL patterns and the sites it needs; the user's click there grants Chrome's access to those sites and switches it on. You can't switch it on yourself. Call it once the block is written and its patterns are final (changing the patterns later switches it off again). If the user says no, don't ask again unless they ask you to; they can also switch it on in the block's settings.",
+    inputSchema: obj({ block: BLOCK, reason: { type: "string", description: "One short sentence for the user: what the block will do on those pages" } }),
+    run: async (args, ctx) => {
+      const h = host(ctx);
+      const wf = h.get();
+      if (wf.untrusted) throw new Error("This workflow was imported: the user reviews its code and clicks Allow scripts first");
+      const block = blockOf(h, args.block);
+      if (block.location !== "page") throw new Error('This block doesn\'t run on web pages: set its location to "page" first (block_update)');
+      if (!block.page) throw new Error('This block has no page settings: set its location to "page" (block_update)');
+      if (!blockEntry(block)) throw new Error("This block has nothing to run yet: write its index.html or main.js first");
+      if (!h.askPageAccess) throw new Error("Switching page blocks on needs the workflow page");
+      const declinedAt = declined.get(block.id);
+      if (declinedAt && Date.now() - declinedAt < 60_000) throw new Error("The user just declined: don't ask again unless they ask you to. They can switch it on in the block's settings (Active on pages).");
+      const reason = (str(args.reason) ?? "").trim().slice(0, 300);
+      const answer = await h.askPageAccess(block.id, reason);
+      if (answer === "enabled") {
+        declined.delete(block.id);
+        return { ok: true, block: block.title, activeOnPages: true, matches: block.page.matches, note: "Switched on: it starts on matching pages (an open page needs a reload, or block_run starts it on the page in front)." };
+      }
+      declined.set(block.id, Date.now());
+      return answer === "no-access"
+        ? { ok: false, activeOnPages: false, note: "The user allowed it, but Chrome's access to those sites was not granted, so it stays off. Don't ask again unless they ask you to." }
+        : { ok: false, activeOnPages: false, note: "The user said no; it stays off. Don't ask again unless they ask you to." };
+    },
+  },
+  {
     name: "block_run",
     group: "workflow",
     confirm: true,
     defaultEnabled: true,
     description:
       "Run a block now (default: the block this chat is on). A once block opens its start URL, then runs its main.js or shows its index.html until it calls api.done; returns the status, output, logs and, on failure, the error with the component, line and source line, so you can fix it and run again. A live block is (re)started and keeps running: returns \"ok\" or the errors it reported while starting; block_stop stops it. It runs where it runs now, else at its location; `in` runs it at another location this time (a running block moves there).",
-    inputSchema: obj({ block: BLOCK, in: { type: "string", enum: [...BLOCK_LOCATIONS], description: "canvas, panel or tab: where to run it this time (default: where it runs now, else its location)" } }),
+    inputSchema: obj({ block: BLOCK, in: { type: "string", enum: [...RUN_LOCATIONS], description: "canvas, panel or tab: where to run it this time (default: where it runs now, else its location). A page block switched on starts on the open tab its patterns match that the user used last (in is ignored for it unless canvas or panel: there api.page fails)." } }),
     run: async (args, ctx) => {
       const h = host(ctx);
       const block = blockOf(h, args.block);
-      if (args.in !== undefined && !isBlockLocation(args.in)) throw new Error("in is canvas, panel or tab");
+      if (args.in !== undefined && !isRunLocation(args.in)) throw new Error("in is canvas, panel or tab");
       const r = await h.runBlock(block.id, args.in as BlockLocation | undefined);
       if (blockMode(block) === "live") return { status: r.status, live: true, report: r.report ?? "ok", logs: r.logs.slice(-50) };
       return { status: r.status, input: r.input ?? null, output: r.output ?? null, error: r.error ?? null, logs: r.logs.slice(-50), ms: r.ms };

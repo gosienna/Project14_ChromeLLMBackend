@@ -31,6 +31,7 @@ import {
   getSite,
   getUsage,
   originPattern,
+  splitBackendId,
   toolRoundLimit,
   updateSite,
   type Settings,
@@ -47,12 +48,14 @@ import { hostConnected, hostExists, hostReady, onHostDisconnect, onHostMessage, 
 import { diag } from "./diag-log";
 import { errInfo, type DiagDump } from "../shared/diag";
 import { TokenRateLimiter, exceedsDailyTokenCap, idleCloseIn, providerTokensThisMonth, siteTokensToday } from "./limits";
-import { configuredLocalModel, listModels, parseModelId } from "./models";
+import { configuredLocalModel, isKnownModel, listModels, parseModelId } from "./models";
 import { refreshProviderModels, type RefreshDeps } from "./model-refresh";
 import { findMergedCloudModel, getProviderModelLists } from "../shared/provider-models";
 import type { CloudModel } from "../shared/cloud-models";
 import { consentAvailability, deliversTo, gate } from "./policy";
 import { isPermitted, syncRegistrations } from "./registration";
+import { installPageBlocks, syncPageBlockScripts } from "./page-blocks";
+import { isExtensionPage } from "../shared/page-blocks";
 import { getModule, listModules } from "../shared/module-store";
 import { findModuleTool, MODULE_LIMITS, moduleToolDecls, sandboxLib, siteGrant, toolRunCode, type FoundTool, type ModuleToolDecl } from "../shared/modules";
 
@@ -167,7 +170,10 @@ function watchIdle(conn: PageConn, wait = idleCloseMs) {
 
 const PLAYGROUND_URL = chrome.runtime.getURL("ui/playground.html");
 const PLAYGROUND_ORIGIN = new URL(PLAYGROUND_URL).origin;
-/** Extension pages that may open the `llm-playground` port: the playground and the workflow canvas. */
+/**
+ * Extension pages that may open the `llm-playground` port: the playground, the workflow canvas, and
+ * a page block's frame (ui/page-block.html, framed by the overlay on a web page: it has that tab's id).
+ */
 const EXTENSION_UI_URLS = [PLAYGROUND_URL, chrome.runtime.getURL("ui/workflow.html")];
 const PLAYGROUND_KINDS = new Set<PageRequestKind>(["availability", "info", "models", "create", "prompt", "destroy", "abort", "tool-result", "tool-limit-reply"]);
 
@@ -192,7 +198,9 @@ chrome.runtime.onConnect.addListener((port) => {
     // These pages may run in a tab or framed in the Chrome side panel, which has no tab. A
     // playground connection's tabId only keys once-grants, which never apply to it, so -1 is fine.
     const url = sender?.url;
-    if (sender?.id !== chrome.runtime.id || sender.origin !== PLAYGROUND_ORIGIN || !url || !EXTENSION_UI_URLS.some((u) => url.startsWith(u))) {
+    // ui/page-block.html is web-accessible with a dynamic URL: matched by id and path, not prefix.
+    const pageBlock = sender?.id === chrome.runtime.id && isExtensionPage(url, "/ui/page-block.html", chrome.runtime.id);
+    if (sender?.id !== chrome.runtime.id || !url || (!pageBlock && (sender.origin !== PLAYGROUND_ORIGIN || !EXTENSION_UI_URLS.some((u) => url.startsWith(u))))) {
       port.disconnect();
       return;
     }
@@ -215,7 +223,9 @@ chrome.runtime.onConnect.addListener((port) => {
 
 // ---- Backend resolution ---------------------------------------------------
 
-async function backendSpec(id: string, settings: Settings): Promise<BackendSpec> {
+async function backendSpec(backendId: string, settings: Settings): Promise<BackendSpec> {
+  // "<provider>:<model>" names a model; a bare provider id runs the one chosen in settings.
+  const { provider: id, model: named } = splitBackendId(backendId);
   if (id === "local") {
     const model = configuredLocalModel(settings);
     return { kind: "local", model, engine: settings.local.enginePin[model.id] ?? "auto", reasoning: settings.local.reasoning };
@@ -229,10 +239,13 @@ async function backendSpec(id: string, settings: Settings): Promise<BackendSpec>
   }
   const apiKey = (await getKey(id)) ?? "";
   if (provider.keyRequired && !apiKey) throw new LLMError("NotAllowedError", `No API key set for ${provider.name}`);
-  const model = (cfg?.model || provider.defaultModel || (id === "ollama" ? settings.ollama.models[0] : "") || "").trim();
+  const configured = (cfg?.model || provider.defaultModel || (id === "ollama" ? settings.ollama.models[0] : "") || "").trim();
+  const lists = await getProviderModelLists();
+  const model = named ?? configured;
   if (!model) throw new LLMError("DataError", `Choose a model for ${provider.name} in settings`);
+  if (named && !isKnownModel(id, named, configured, lists, settings.ollama.models)) throw new LLMError("DataError", `Unknown model ${named} for ${provider.name}`);
   // A model only the provider's fetched list knows: pass its context and output limits to the host.
-  const info = findMergedCloudModel(id, model, (await getProviderModelLists())[id]);
+  const info = findMergedCloudModel(id, model, lists[id]);
   return { kind: "cloud", provider, model, apiKey, ...(info?.discovered ? { info } : {}) };
 }
 
@@ -317,7 +330,8 @@ async function toolResult(conn: PageConn, req: Extract<PageRequest, { kind: "too
   await sendToHost({ ...base, rid: rid(conn, req.id), req: { ...req, target: rid(conn, req.target) } });
 }
 
-function checkProviderCap(usage: UsageEntry[], backend: string, est: number, settings: Settings) {
+function checkProviderCap(usage: UsageEntry[], backendId: string, est: number, settings: Settings) {
+  const backend = splitBackendId(backendId).provider;
   const cfg = settings.providers[backend];
   if (backend === "local" || !cfg || cfg.monthlyTokenUnlimited || !cfg.monthlyTokenCap) return;
   if (providerTokensThisMonth(usage, backend, Date.now()) + est > cfg.monthlyTokenCap) {
@@ -495,9 +509,11 @@ async function handlePlaygroundRequest(conn: PageConn, req: PageRequest, backend
     case "info":
     case "create": {
       // "local:<catalog id>" names one downloaded model; "local" is the configured one.
+      // A cloud "<provider>:<model>" goes to the host under the provider id, so spend caps and
+      // the usage log (keyed by provider) count it.
       const backends = backend.startsWith("local:")
         ? (await chosenBackend(backend, localSite, settings)).backends
-        : [{ id: backend, spec: await backendSpec(backend, settings) }];
+        : [{ id: splitBackendId(backend).provider, spec: await backendSpec(backend, settings) }];
       return forward(conn, req, { ...base, backends });
     }
     case "prompt":
@@ -770,6 +786,8 @@ async function refreshModelsAtStartup(): Promise<void> {
 
 // ---- Lifecycle ------------------------------------------------------------
 
+installPageBlocks();
+
 // The toolbar icon opens the Chrome side panel (ui/sidepanel.html). Set on every worker start.
 void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
@@ -807,6 +825,7 @@ if (__TEST__) {
       return syncRegistrations();
     },
     revokeSite: (origin: string) => revokeSite(origin, false),
+    syncPageBlocks: () => syncPageBlockScripts(),
     /** The live-backend e2e (dist-live) stores a provider key from the environment in its throwaway profile. */
     setKey: (provider: string, value: string) => setKey(provider, value),
     /** Make the open extension UI ports dead without disconnecting them (what a stopped worker can leave behind). */

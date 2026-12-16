@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1170" width="1280" height="1170" xml:space="preserve" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1188" width="1280" height="1188" xml:space="preserve" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <defs>
     <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
@@ -21,7 +21,7 @@
     </style>
   </defs>
 
-  <rect width="1280" height="1170" fill="#f8fafc"/>
+  <rect width="1280" height="1188" fill="#f8fafc"/>
   <text x="20" y="34" class="title">Workflow components: blocks</text>
   <text x="20" y="54" class="sub">Everything a workflow does is written as named components. A block runs code (main.js) or a UI (index.html), once or live; its I/O variables are its interface.</text>
 
@@ -81,10 +81,10 @@
   <rect x="20" y="242" width="1240" height="48" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
   <text x="34" y="262" class="b">Scopes</text>
   <text x="90" y="262" class="t">Each component lives in the global scope (shared by all blocks) or in one block (private). Lookups by name go block → global,</text>
-  <text x="90" y="279" class="t">so a private "style.css" shadows a global one. Binary files (api.files.*) and variables (api.vars.*) follow the same rule but are not components.</text>
+  <text x="90" y="279" class="t">so a private "style.css" shadows a global one. Files and variables follow the same rule. Skills (skill bank) are per block only, added by the user.</text>
 
   <!-- ============ B1. Headless block ============ -->
-  <rect x="20" y="308" width="610" height="500" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <rect x="20" y="308" width="610" height="518" rx="10" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
   <text x="36" y="332" class="h">Block code</text>
   <text x="126" y="332" class="hs">a block's private main.js · block-doc.ts, blocks.ts</text>
   <text x="36" y="354" class="t">Runs headless in the block's own ui/app-sandbox.html frame, as an async function body. No extension</text>
@@ -95,7 +95,7 @@
   <text x="48" y="417" class="m">const prev = api.input;              <tspan class="c">// predecessors' outputs</tspan></text>
   <text x="48" y="434" class="m">const page = await api.tool("get_page_text", {});</text>
   <text x="48" y="451" class="m">const prompt = await api.read("prompt.txt");</text>
-  <text x="48" y="468" class="m">const summary = await api.llm(prompt + page);</text>
+  <text x="48" y="468" class="m">const summary = await api.llm({ prompt: prompt + page, use: "extract" });</text>
   <text x="48" y="485" class="m">const { clean } = await api.lib("utils.js");</text>
   <text x="48" y="502" class="m">const notes = (await api.data.get("notes")) ?? [];</text>
   <text x="48" y="519" class="m">await api.data.set("notes", [...notes, clean(summary)]);</text>
@@ -104,12 +104,12 @@
   <text x="48" y="570" class="m">return { summary };                  <tspan class="c">// the block's output</tspan></text>
   <text x="48" y="587" class="c">// a helper (utils.js) runs once per call and returns its exports</text>
 
-  <rect x="36" y="610" width="578" height="186" rx="6" class="inner"/>
+  <rect x="36" y="610" width="578" height="208" rx="6" class="inner"/>
   <text x="48" y="630" class="b">api in every block (code and UI)</text>
   <text x="48" y="650" class="m">input block running</text>
   <text x="200" y="650" class="t">predecessors' outputs · { id, title, mode } · false in a preview</text>
-  <text x="48" y="668" class="m">llm(prompt)</text>
-  <text x="200" y="668" class="t">on the block's backend; images by file name; live: 30/min</text>
+  <text x="48" y="668" class="m">llm(prompt) roles</text>
+  <text x="200" y="668" class="t">backend, or a role (use) = backend · model; skills; images; 30/min live</text>
   <text x="48" y="686" class="m">tool(name, args)</text>
   <text x="200" y="686" class="t">extension and module tools, never workflow tools; prompts</text>
   <text x="200" y="702" class="t">the user unless auto-run is on</text>
@@ -123,13 +123,15 @@
   <text x="200" y="774" class="t">end a once block · clean up when the block is stopped</text>
   <text x="48" y="790" class="m">ui.resize  log(...)</text>
   <text x="200" y="790" class="t">its UI size on the canvas · Run tab log</text>
+  <text x="48" y="808" class="m">page.*</text>
+  <text x="200" y="808" class="t">page blocks only: read, fill, click, insert (sanitized), css, on, surface</text>
 
   <!-- ============ B2. Block UI ============ -->
-  <rect x="650" y="308" width="610" height="500" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <rect x="650" y="308" width="610" height="518" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
   <text x="666" y="332" class="h">Block UI</text>
   <text x="742" y="332" class="hs">a block's private index.html plus its css and scripts · block-doc.ts</text>
   <text x="666" y="354" class="t">composeBlock() inlines the referenced components into one document, shown in the block's frame</text>
-  <text x="666" y="370" class="t">(canvas, App tab or its own tab). It has a real DOM and reaches the workflow only through window.api.</text>
+  <text x="666" y="370" class="t">(canvas, App tab, own tab or a web page). It has a real DOM and reaches the workflow only via window.api.</text>
 
   <!-- composition -->
   <rect x="666" y="384" width="104" height="26" rx="5" fill="#fff" stroke="#7c3aed"/><text x="718" y="402" class="m" text-anchor="middle">index.html</text>
@@ -163,14 +165,17 @@
   <text x="678" y="638" class="m">  api.done({ plan: out.textContent }); <tspan class="c">// ends a once block</tspan></text>
   <text x="678" y="654" class="m">};</text>
 
-  <rect x="666" y="670" width="578" height="126" rx="6" class="inner"/>
+  <rect x="666" y="670" width="578" height="148" rx="6" class="inner"/>
   <text x="678" y="690" class="b">Where a block shows</text>
   <text x="678" y="710" class="t">location: under its node on the canvas, the App tab, or a tab of its own; one place at a time.</text>
   <text x="678" y="728" class="t">ui "card" (default without index.html): a generated card, a field per input variable (text, longtext,</text>
   <text x="678" y="744" class="t">number, boolean, select, json, image) and outputs updating live. ui "custom": the block's own UI.</text>
   <text x="678" y="762" class="t">View = a preview (api.running false). Frames never move in the DOM (FrameLayer), so a running UI</text>
   <text x="678" y="778" class="t">keeps its state between canvas and panel; moving it to or from its tab restarts it.</text>
+  <text x="678" y="796" class="t">"page": on web pages its URL patterns match, once the user switches it on; its UI draws its own</text>
+  <text x="678" y="812" class="t">look in a transparent surface it places (api.page.surface, data-page-drag); never run by Run workflow.</text>
 
+  <g transform="translate(0,18)">
   <!-- ============ C. What a block runs ============ -->
   <text x="20" y="842" class="h">What a block runs</text>
   <text x="172" y="842" class="hs">its own index.html, else its own main.js; its instruction is text for the user and the workflow chat, never run</text>
@@ -229,4 +234,5 @@
   <text x="34" y="1112" class="t">A once block's output (main.js's return value, or what its UI passes to api.done) becomes api.input of the blocks its edges lead to: one value, or a</text>
   <text x="34" y="1128" class="t">list. Live blocks talk through variables: one writes (api.out / vars.set), another watches. Dynamic variables reset when their block starts</text>
   <text x="34" y="1144" class="t">(private) or when the whole workflow starts (global); inputs are persistent. Imported workflows run no block until the user clicks Allow scripts.</text>
+  </g>
 </svg>

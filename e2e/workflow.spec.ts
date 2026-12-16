@@ -1104,3 +1104,54 @@ test("a version 1 workflow file imports as blocks and runs", async ({ context, s
   await tab(old, "Run");
   await expect(old.locator(".wf-run").first()).toContainText("ok: from the script");
 });
+
+test("LLM roles: the chat sets them, the node's LLMs ▾ and the chat header pick backends, api.llm({ use }) follows", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await tab(canvas, "Chat");
+  const result = async () => JSON.parse((await canvas.locator(".pg-tool-result").last().textContent())!);
+
+  // The chat lists the backends set up here and gives the block a role.
+  await say(canvas, "/tool llm_backends {}");
+  const { backends } = await result();
+  const id = (backends as Array<{ id: string }>)[0].id;
+  expect(id).toMatch(/^local/);
+  await say(canvas, `/tool block_update ${JSON.stringify({ llms: { fast: id } })}`);
+  await expect(canvas.locator(".pg-toolcall").last()).toContainText("done");
+  await say(canvas, `/tool block_update ${JSON.stringify({ llms: { slow: "anthropic:not-set-up" } })}`);
+  await expect(canvas.locator(".pg-tool-result").last()).toContainText("is not set up");
+
+  await say(canvas, `/tool component_write ${JSON.stringify({ name: "main.js", kind: "script", content: `
+    const roles = await api.llm.roles();
+    const a = await api.llm({ prompt: "via role", use: "fast" });
+    let err = "";
+    try { await api.llm({ prompt: "x", use: "missing" }); } catch (e) { err = e.message; }
+    return { roles, a, err };` })}`);
+  await tab(canvas, "Run");
+  await canvas.getByRole("button", { name: "Run block" }).click();
+  const run = canvas.locator(".wf-run").first();
+  await expect(run).toContainText("via role");
+  await expect(run).toContainText('No LLM role \\"missing\\"');
+  await expect(run).toContainText(`"fast": "${id}"`);
+
+  // The node's LLMs ▾ shows the role; it stays open across re-renders and removes it.
+  const n = node(canvas, "Block");
+  await n.locator(".wf-llms > summary").click();
+  const pop = n.locator(".wf-llm-pop");
+  await expect(pop.getByLabel("LLM for role fast")).toHaveValue(id);
+  await expect(pop.getByLabel("LLM for role chat")).toHaveValue("");
+  await pop.getByRole("button", { name: "Remove role fast" }).click();
+  await expect(pop.getByLabel("LLM for role fast")).toHaveCount(0);
+  // Add it back from the picker.
+  await pop.getByLabel("New role name").fill("fast");
+  await pop.getByRole("button", { name: "Add role" }).click();
+  await expect(pop.getByLabel("LLM for role fast")).toHaveValue(id);
+
+  // The chat header picks what this block's chat runs on (its chat role), and the chat still answers.
+  await tab(canvas, "Chat");
+  await canvas.getByLabel("Chat backend and model").selectOption(id);
+  await expect(pop.getByLabel("LLM for role chat")).toHaveValue(id);
+  await say(canvas, "hello roles");
+  await expect(canvas.locator(".pg-msg").last()).toContainText("hello roles");
+});

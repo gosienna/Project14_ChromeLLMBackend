@@ -185,8 +185,8 @@ button.pg-link:hover { text-decoration: underline; }
 }
 .pg-toolcall { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; display: grid; gap: 6px; }
 .pg-toolcall summary { cursor: pointer; }
-.pg-tools-box > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
-.pg-tools { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; max-height: 30vh; overflow: auto; }
+.pg-tools-box > summary, .pg-skills-box > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.pg-tools, .pg-skills { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; max-height: 30vh; overflow: auto; }
 .pg-tool-group h3 { font-size: 13px; margin: 0; }
 .pg-tool-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .pg-tool { border-top: 1px solid var(--line); padding-top: 6px; }
@@ -382,6 +382,21 @@ body:has(.wf-app-full) .wf-frame-layer { z-index: 11; }
 .wf-run-menu > summary::-webkit-details-marker { display: none; }
 .wf-run-menu-list { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 3; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 15%); white-space: nowrap; }
 .wf-run-menu-list button { text-align: left; }
+/* LLM roles (llm-roles.ts): the picker, and "LLMs ▾" as a popover next to a block's Run / Stop. */
+.wf-llm-roles { gap: 6px; }
+.wf-llm-role, .wf-llm-add { gap: 6px; flex-wrap: nowrap; }
+.wf-llm-role > code { min-width: 64px; }
+.wf-llm-role > select { flex: 1; min-width: 0; max-width: 320px; }
+.wf-llm-add > input { flex: 0 1 140px; min-width: 80px; }
+.wf-llm-add > select { flex: 1 1 140px; min-width: 100px; max-width: 220px; }
+.wf-llm-add > button { white-space: nowrap; }
+.wf-llm-roles .pg-note:empty { display: none; }
+.wf-llms { position: relative; }
+.wf-llms > summary { list-style: none; cursor: pointer; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
+.wf-llms > summary::-webkit-details-marker { display: none; }
+.wf-llm-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; width: 380px; max-width: 90vw; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 15%); cursor: default; }
+.wf-chat-heading { gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.wf-chat-heading > select { max-width: 240px; font-size: inherit; }
 /* A block in a tab of its own (block-view.ts). */
 .wf-block-view { display: flex; flex-direction: column; height: 100vh; }
 .wf-block-view > .warn[hidden], .wf-block-note:empty { display: none; }
@@ -458,3 +473,20 @@ body:has(.wf-app-full) .wf-frame-layer { z-index: 11; }
 .app-tab { display: flex; flex-direction: column; height: 100vh; }
 .app-tab-head { padding: 6px 12px; border-bottom: 1px solid var(--line); }
 .app-tab-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+
+/* Skills view and the playground's Skills panel */
+.skills h2 { font-size: 15px; margin: 0; }
+.skill-editor textarea.pg-code { width: 100%; }
+.skill-file > summary { cursor: pointer; }
+.skill-preview { max-height: 480px; overflow: auto; }
+
+/* A page block's frame on a web page (ui/page-block.html): transparent, the block draws everything. */
+html.pb, body.pb { background: transparent; height: 100%; overflow: hidden; color-scheme: normal; }
+.pb-app { position: fixed; inset: 0; }
+.pb-slot { position: absolute; inset: 0; }
+.pb-card { position: absolute; inset: 0; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18); }
+.pb-status { position: absolute; left: 6px; right: 6px; bottom: 6px; margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-size: 12px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15); white-space: pre-wrap; max-height: 60%; overflow: auto; }
+.pb-status:empty { display: none; }
+.pb .wf-block-frame { background: transparent; border: 0; border-radius: 0; }
+.wf-page-settings { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0; }
+.wf-page-settings legend { padding: 0 4px; }

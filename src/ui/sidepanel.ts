@@ -9,6 +9,7 @@ const VIEWS = [
   { id: "site", label: "Site", page: "site.html" },
   { id: "playground", label: "Playground", page: "playground.html" },
   { id: "workflows", label: "Workflows", page: "workflows.html" },
+  { id: "skills", label: "Skills", page: "skills.html" },
   { id: "settings", label: "Settings", page: "options.html" },
 ] as const;
 type ViewId = (typeof VIEWS)[number]["id"];
@@ -57,7 +58,7 @@ for (const v of VIEWS) {
 }
 nav.append(h("span", { class: "pg-spacer" }), h("button", { type: "button", class: "sp-tab", title: "Open this view in a browser tab", onclick: () => void openInTab() }, "Open in tab ↗"));
 
-// Framed pages ask for a view (the Site view's links, for instance).
+// Framed pages ask for a view (the Site view's links, the playground's Edit skills, for instance).
 window.addEventListener("message", (e) => {
   if (e.origin !== location.origin || !e.source || ![...frames.values()].some((f) => f.contentWindow === e.source)) return;
   const view = (e.data as { type?: string; view?: string })?.type === "panel:view" ? e.data.view : null;

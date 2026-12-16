@@ -7,8 +7,11 @@
 // carries one block plus the workflow's globals; importing it into a workflow locks that workflow
 // again (see insertImportedBlocks). Version 1 files (steps) are read and converted (model.migrate).
 
-import { BLOCK_MODES, BLOCK_UIS, blockEntry, clampUiSize, isBlockLocation, blockMode, checkVarValue, COMPONENT_KINDS, LIMITS, migrate, newId, runOrder, typeError, validateContent, validateName, VAR_IOS, VAR_TYPES, VARIABLE_KINDS, type Block, type BlockMode, type BlockUi, type Component, type ComponentKind, type Edge, type FileMeta, type ModuleRef, type Variable, type VariableKind, type VarIo, type VarType, type Workflow } from "./model";
+import { checkPageConfig, describeMatches } from "../../shared/page-blocks";
+import { checkLlmRoles, visibleLlmRoles, type LlmRoles } from "./model";
+import { BLOCK_MODES, BLOCK_UIS, blockEntry, clampUiSize, isBlockLocation, isRunLocation, blockMode, checkVarValue, COMPONENT_KINDS, LIMITS, migrate, newId, runOrder, typeError, validateContent, validateName, VAR_IOS, VAR_TYPES, VARIABLE_KINDS, type Block, type BlockMode, type BlockUi, type Component, type ComponentKind, type Edge, type FileMeta, type ModuleRef, type Variable, type VariableKind, type VarIo, type VarType, type Workflow } from "./model";
 import { MODULE_NAME } from "../../shared/modules";
+import { skillRefs } from "../../shared/skills";
 
 export const FORMAT = "agent-browser-toolkit/workflow";
 export const VERSION = 2;
@@ -73,7 +76,11 @@ export function toolsUsed(wf: Workflow): string[] {
 export function backendsUsed(wf: Workflow): string[] {
   const ids = new Set<string>();
   if (wf.defaultBackend) ids.add(wf.defaultBackend);
-  for (const s of wf.blocks) if (s.backend) ids.add(s.backend);
+  for (const id of Object.values(wf.llms ?? {})) ids.add(id);
+  for (const s of wf.blocks) {
+    if (s.backend) ids.add(s.backend);
+    for (const id of Object.values(s.llms ?? {})) ids.add(id);
+  }
   return [...ids].sort();
 }
 
@@ -102,34 +109,44 @@ export function summarize(wf: Workflow): string {
     if (s.instruction) lines.push("", s.instruction);
     lines.push("");
     if (s.startUrl) lines.push(`- Opens ${s.startUrl} in a new tab`);
+    if (s.location === "page" && s.page) lines.push(`- Runs on web pages: ${describeMatches(s.page.matches)}`);
     const entry = blockEntry(s);
     lines.push(`- ${blockMode(s) === "live" ? "Live (keeps running until stopped)" : "Runs once"}${entry ? `: ${entry.kind === "html" ? "shows" : "runs"} \`${entry.name}\`` : ""}`);
     if (s.backend || usesLlm(s.components)) lines.push(`- LLM backend: ${s.backend ?? wf.defaultBackend ?? "the user's default"}`);
+    const roles = visibleLlmRoles(wf, s.id);
+    if (roles.length) lines.push(`- LLM roles: ${roles.map((r) => `${r.role} → ${r.id}`).join(", ")}`);
     lines.push(`- Components: ${list(s.components)}`);
+    if (s.skills?.length) lines.push(`- Skills: ${s.skills.join(", ")}`);
     if (s.files?.length) lines.push(`- Files (not included in this file): ${files(s.files)}`);
     if (s.vars?.length) lines.push(`- Variables: ${vars(s.vars)}`);
     lines.push("");
   });
   const tools = toolsUsed(wf);
   lines.push(`## Requirements`, "", `- Tools: ${tools.length ? tools.join(", ") : "none"}`, `- Backends: ${backendsUsed(wf).join(", ") || "the user's default"}`);
+  const skills = [...new Set(wf.blocks.flatMap((b) => b.skills ?? []))];
+  if (skills.length) lines.push(`- Skills (add them to your skill bank; not included): ${skills.join(", ")}`);
   if (wf.modules?.length) lines.push(`- Modules (add them to your module bank; code is not included): ${wf.modules.map((m) => `${m.name}${m.version ? ` ${m.version}` : ""}${m.urls?.length ? ` from ${m.urls.join(", ")}` : " (uploaded)"}`).join("; ")}`);
   lines.push("", "Import this file in Chrome LLM platform → Workflows → Import. Scripts run only after you review and allow them.");
   return lines.join("\n");
 }
 
-function portableBlock({ id, title, instruction, position, backend, mode, ui, location, uiSize, startUrl, closeTabsAfter, components, vars }: Block): PortableBlock {
+function portableBlock({ id, title, instruction, position, backend, llms, mode, ui, location, uiSize, startUrl, closeTabsAfter, skills, page, components, vars }: Block): PortableBlock {
   return {
     id,
     title,
     instruction,
     position,
     ...(backend ? { backend } : {}),
+    ...(llms && Object.keys(llms).length ? { llms } : {}),
     ...(mode === "live" ? { mode } : {}),
     ...(ui ? { ui } : {}),
     ...(location ? { location } : {}),
     ...(uiSize ? { uiSize } : {}),
     ...(startUrl ? { startUrl } : {}),
     ...(closeTabsAfter ? { closeTabsAfter } : {}),
+    ...(skills?.length ? { skills } : {}),
+    // The user's "Active on pages" switch stays home, like auto-run.
+    ...(page ? { page: { matches: page.matches, ...(page.start ? { start: page.start } : {}), ...(page.surface ? { surface: page.surface } : {}) } } : {}),
     components: components.map(portableComponent),
     ...portableVars(vars),
   };
@@ -142,6 +159,7 @@ export function exportWorkflow(wf: Workflow): WorkflowFile {
     schema: wf.schema,
     view: wf.view,
     ...(wf.defaultBackend ? { defaultBackend: wf.defaultBackend } : {}),
+    ...(wf.llms && Object.keys(wf.llms).length ? { llms: wf.llms } : {}),
     ...(wf.blockLocation ? { blockLocation: wf.blockLocation } : {}),
     globals: wf.globals.map(portableComponent),
     ...portableVars(wf.vars),
@@ -156,8 +174,11 @@ export function exportWorkflow(wf: Workflow): WorkflowFile {
 export function exportBlock(wf: Workflow, blockId: string): BlockFile {
   const block = wf.blocks.find((s) => s.id === blockId);
   if (!block) throw new Error("No such block");
+  // The workflow's roles it inherits travel with it, as its own (a block file has no workflow).
+  const roles = visibleLlmRoles(wf, block.id);
+  const own: Block = roles.length ? { ...block, llms: Object.fromEntries(roles.map((r) => [r.role, r.id])) } : block;
   // Summarize as a one-block workflow so tools, backends and globals are listed the same way.
-  const alone: Workflow = { ...wf, name: block.title, description: "", blocks: [block], edges: [] };
+  const alone: Workflow = { ...wf, name: block.title, description: "", llms: undefined, blocks: [own], edges: [] };
   const summary = summarize(alone).replace(
     "Import this file in Chrome LLM platform → Workflows → Import.",
     `A single block exported from the workflow "${wf.name}". Import it on a workflow canvas with Import block; globals are added only where the name is free.`,
@@ -168,7 +189,7 @@ export function exportBlock(wf: Workflow, blockId: string): BlockFile {
     exportedAt: new Date().toISOString(),
     summary,
     requires: { backends: backendsUsed(alone), tools: toolsUsed(alone) },
-    block: portableBlock(block),
+    block: portableBlock(own),
     globals: wf.globals.map(portableComponent),
     ...portableVars(wf.vars),
   };
@@ -290,6 +311,14 @@ const backendId = (v: unknown, where: string) => {
   return s;
 };
 
+/** LLM roles: names and backend ids only. */
+function llmRoles(v: unknown, where: string): LlmRoles | undefined {
+  if (v === undefined) return undefined;
+  const roles = checkLlmRoles(v, where);
+  for (const [name, id] of Object.entries(roles)) backendId(id, `${where}.${name}`);
+  return Object.keys(roles).length ? roles : undefined;
+}
+
 /** Module references: names plus where the code came from (https URLs), never code. */
 function moduleRefs(v: unknown): ModuleRef[] {
   if (v === undefined) return [];
@@ -320,7 +349,7 @@ function moduleRefs(v: unknown): ModuleRef[] {
 const BLOCK_FIELDS: Record<1 | 2, string[]> = {
   1: ["id", "title", "instruction", "position", "backend", "entry", "startUrl", "closeTabsAfter", "appSize", "components", "vars"],
   // hideInWork and tile (Work mode, now gone) are read and dropped.
-  2: ["id", "title", "instruction", "position", "backend", "mode", "ui", "location", "uiSize", "hideInWork", "tile", "startUrl", "closeTabsAfter", "components", "vars"],
+  2: ["id", "title", "instruction", "position", "backend", "llms", "mode", "ui", "location", "uiSize", "hideInWork", "tile", "startUrl", "closeTabsAfter", "skills", "page", "components", "vars"],
 };
 
 /**
@@ -356,8 +385,13 @@ function parseBlock(s: unknown, at: string, index: number, version: 1 | 2): { ol
   }
   if (s.mode !== undefined && !BLOCK_MODES.includes(s.mode as BlockMode)) throw new Error(`${at}.mode must be once or live`);
   if (s.ui !== undefined && !BLOCK_UIS.includes(s.ui as BlockUi)) throw new Error(`${at}.ui must be card or custom`);
-  if (s.location !== undefined && !isBlockLocation(s.location)) throw new Error(`${at}.location must be canvas, panel or tab`);
+  if (s.location !== undefined && !isBlockLocation(s.location)) throw new Error(`${at}.location must be canvas, panel, tab or page`);
+  if (s.page !== undefined) block.page = checkPageConfig(s.page, `${at}.page`);
   if (s.mode === "live") block.mode = "live";
+  const llms = llmRoles(s.llms, `${at}.llms`);
+  if (llms) block.llms = llms;
+  const skills = skillRefs(s.skills, `${at}.skills`);
+  if (skills.length) block.skills = skills;
   if (s.ui) block.ui = s.ui as BlockUi;
   if (s.location) block.location = s.location as Block["location"];
   if (s.uiSize !== undefined) {
@@ -409,8 +443,8 @@ export function importWorkflow(text: string): Workflow {
   const w = raw.workflow;
   if (!isObj(w)) throw new Error("The file has no workflow");
   const list = version === 1 ? "steps" : "blocks";
-  only(w, ["name", "description", "schema", "view", "defaultBackend", "blockLocation", "globals", "vars", list, "edges", "modules"], "workflow");
-  if (w.blockLocation !== undefined && !isBlockLocation(w.blockLocation)) throw new Error("workflow.blockLocation must be canvas, panel or tab");
+  only(w, ["name", "description", "schema", "view", "defaultBackend", "llms", "blockLocation", "globals", "vars", list, "edges", "modules"], "workflow");
+  if (w.blockLocation !== undefined && !isRunLocation(w.blockLocation)) throw new Error("workflow.blockLocation must be canvas, panel or tab");
   if (w.schema !== version) throw new Error("Unsupported workflow schema");
 
   const view = isObj(w.view) ? { x: num(w.view.x, "view.x"), y: num(w.view.y, "view.y"), zoom: Math.min(4, Math.max(0.1, num(w.view.zoom, "view.zoom"))) } : { x: 0, y: 0, zoom: 1 };
@@ -439,6 +473,7 @@ export function importWorkflow(text: string): Workflow {
 
   const now = Date.now();
   const defaultBackend = backendId(w.defaultBackend, "workflow.defaultBackend");
+  const wfLlms = version === 2 ? llmRoles(w.llms, "workflow.llms") : undefined;
   const vs = variables(w.vars, "vars");
   const mods = moduleRefs(w.modules);
   const base = {
@@ -449,7 +484,8 @@ export function importWorkflow(text: string): Workflow {
     updatedAt: now,
     view,
     ...(defaultBackend ? { defaultBackend } : {}),
-    ...(isBlockLocation(w.blockLocation) && w.blockLocation !== "panel" ? { blockLocation: w.blockLocation } : {}),
+    ...(wfLlms ? { llms: wfLlms } : {}),
+    ...(isRunLocation(w.blockLocation) && w.blockLocation !== "panel" ? { blockLocation: w.blockLocation } : {}),
     globals: components(w.globals ?? [], "globals"),
     ...(vs.length ? { vars: vs } : {}),
     edges,

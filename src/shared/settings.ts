@@ -5,8 +5,17 @@ import type { EngineId } from "./catalog";
 import { BUILTIN_PROVIDERS, ollamaProvider, type ProviderDef } from "./providers";
 import { MAX_TOOL_ROUNDS } from "./protocol";
 
-/** "local" or a provider id. */
+/**
+ * "local", "local:<catalog id>", a provider id (its model from settings), or "<provider>:<model id>".
+ * Provider ids never contain ":"; model ids may (Ollama "llama3:8b"), so split on the first one.
+ */
 export type BackendId = string;
+
+/** A backend id's provider ("local" included) and the model it names, if any. */
+export function splitBackendId(id: BackendId): { provider: string; model?: string } {
+  const i = id.indexOf(":");
+  return i > 0 && i < id.length - 1 ? { provider: id.slice(0, i), model: id.slice(i + 1) } : { provider: i > 0 ? id.slice(0, i) : id };
+}
 
 export interface OllamaSettings {
   /** Normalized OpenAI base (`http://host:11434/v1`), or "" when disconnected. */

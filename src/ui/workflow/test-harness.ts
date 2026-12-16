@@ -170,6 +170,7 @@ export function testHarness() {
       mock: {
         llm: (spec: unknown) => T.mock("llm", spec),
         tool: (name: string, result: unknown) => T.mock("tool", { name, result }),
+        page: (op: string, result: unknown) => T.mock("page", { op, result }),
       },
       calls: (method?: string) => T.calls(method ?? null),
       writes: {

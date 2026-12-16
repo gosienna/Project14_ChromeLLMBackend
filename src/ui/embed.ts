@@ -21,7 +21,7 @@ export function unpanelledUrl(href = location.href): string {
   return url.href;
 }
 
-/** Ask the shell to show a view (`site`, `playground`, `workflows`, `settings`). */
+/** Ask the shell to show a view (`site`, `playground`, `workflows`, `skills`, `settings`). */
 export function showPanelView(view: string): void {
   window.parent?.postMessage({ type: "panel:view", view }, location.origin);
 }
