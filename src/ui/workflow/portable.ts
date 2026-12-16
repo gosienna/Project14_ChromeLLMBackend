@@ -55,7 +55,7 @@ export interface ImportedBlock {
 type PortableComponent = Omit<Component, "id" | "updatedAt">;
 type PortableVar = Pick<Variable, "name" | "kind" | "initial" | "description" | "io" | "type" | "options">;
 type PortableBlock = Omit<Block, "components" | "lastRun" | "parentId" | "files" | "vars"> & { components: PortableComponent[]; vars?: PortableVar[] };
-type PortableWorkflow = Omit<Workflow, "id" | "untrusted" | "createdAt" | "updatedAt" | "blocks" | "globals" | "files" | "vars"> & { globals: PortableComponent[]; vars?: PortableVar[]; blocks: PortableBlock[] };
+type PortableWorkflow = Omit<Workflow, "id" | "untrusted" | "backendsReviewed" | "createdAt" | "updatedAt" | "blocks" | "globals" | "files" | "vars"> & { globals: PortableComponent[]; vars?: PortableVar[]; blocks: PortableBlock[] };
 
 const portableComponent = ({ name, kind, content }: Component): PortableComponent => ({ name, kind, content });
 const portableVars = (vs: Variable[] | undefined) =>

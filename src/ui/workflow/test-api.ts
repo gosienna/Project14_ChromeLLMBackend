@@ -21,6 +21,11 @@ export interface TestSessionHost {
   /** File data (Blob, bytes, data: URL, base64) as a Blob, as api.files.save takes it. */
   toBlob(data: unknown, mime?: string): Blob;
   blobToDataUrl(blob: Blob): Promise<string>;
+  /**
+   * Throws what a real api.llm(input) from `scope` would throw before reaching the model: a bad
+   * argument, an image that can't be read, or images for a backend that reads text only.
+   */
+  checkLlm(scope: string, input: unknown): Promise<void>;
 }
 
 /** One recorded api call: what the code under test asked for (arguments shortened). */
@@ -162,8 +167,13 @@ export class TestSession {
     return async (method, args) => {
       const mocked = !this.passesThrough(method);
       if (method !== "log") this.calls.length < 500 && this.calls.push({ method, args: preview(args.length === 1 ? args[0] : args), mocked });
-      if (!mocked) return this.host.real(scope, method, args);
-      return this.fake(scope, method, args);
+      try {
+        return await (mocked ? this.fake(scope, method, args) : this.host.real(scope, method, args));
+      } catch (e) {
+        // In the logs even when the code under test catches it, so the result shows what failed.
+        if (method !== "log") this.log(`error: api.${method}: ${(e as Error)?.message ?? String(e)}`);
+        throw e;
+      }
     };
   }
 
@@ -184,6 +194,8 @@ export class TestSession {
         this.log(a.map((x) => (typeof x === "string" ? x : preview(x, 2000))).join(" "));
         return null;
       case "llm": {
+        // A mocked reply still fails where the real call would, before the model.
+        await this.host.checkLlm(scope, a[0]);
         const text = promptText(a[0]);
         const rule = this.llmRules.find((r) => (asRegExp(r.match) ?? null)?.test(text) || text.includes(r.match));
         if (rule) return rule.reply;

@@ -14,6 +14,7 @@ import { autoRuns, blockEntry, blockMode, blockUi, LOCATION_LABEL, type Block, t
 import { activeModulesWithCode } from "./modules";
 import { cardHost, confirmModal, fallbackBackend } from "./page-common";
 import { rolesButton } from "./llm-roles";
+import { gatherFacts, missingBackends } from "./backend-check";
 import { claimBlock, Presence, workflowTabUrl } from "./presence";
 import { Runtime, type BlockState } from "./runtime";
 import { getWorkflow, onWorkflowChange, TAB_ID } from "./store";
@@ -38,6 +39,17 @@ const titleEl = h("strong", { class: "wf-block-view-title" });
 const stateEl = h("span", { class: "wf-badge" });
 const actions = h("div", { class: "row" });
 const banner = h("div", { class: "warn", hidden: true });
+/** Backends this block names that can't run here (fixed in the workflow tab's backend check). */
+const backendNote = h("div", { class: "small warn-text wf-block-note wf-backend-note", hidden: true });
+
+async function updateBackendNote() {
+  const b = block();
+  const missing = b ? missingBackends(wf, await gatherFacts(backends), new Set([b.id])) : [];
+  backendNote.hidden = !missing.length;
+  backendNote.replaceChildren(
+    `${missing.map((m) => m.id).join(", ")} ${missing.length === 1 ? "isn't" : "aren't"} ready here, so its LLM calls will fail. `,
+    h("a", { href: workflowTabUrl(wfId) }, "Turn on or use defaults in the workflow tab"));
+}
 const slot = h("div", { class: "wf-block-view-slot" });
 const cardBox = h("div", { class: "wf-block-view-card" });
 const statusEl = h("p", { class: "small muted" });
@@ -157,6 +169,7 @@ async function start() {
     adopted: () => {
       runtime.runner.changed();
       render();
+      void updateBackendNote();
     },
   });
   await seedBuiltins();
@@ -221,11 +234,16 @@ async function start() {
       h("span", { class: "pg-spacer" }),
       actions),
     banner,
+    backendNote,
     note,
     h("div", { class: "wf-block-view-body" }, statusEl, errorsEl, cardBox, slot, logsBox),
     layer.element,
   );
   render();
+  void updateBackendNote();
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local") void backendOptions(client).then((b) => ((backends = b), updateBackendNote()));
+  });
   // Opened for a run: say so; the workflow tab sends what to run.
   if (req) {
     presence.ready(blockId, req);

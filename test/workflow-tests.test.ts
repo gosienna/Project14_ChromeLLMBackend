@@ -127,6 +127,9 @@ describe("fake test api", () => {
     confirmReal: async () => allow,
     toBlob: (data, mime) => new Blob([String(data)], { type: mime ?? "text/plain" }),
     blobToDataUrl: async (b) => `data:${b.type};base64,…`,
+    checkLlm: async (_scope, input) => {
+      if ((input as { images?: unknown })?.images) throw new Error("Text Model does not accept images");
+    },
   };
   afterEach(() => {
     realCalls.length = 0;
@@ -166,6 +169,16 @@ describe("fake test api", () => {
     await expect(api("llm", ["again"])).rejects.toThrow(/no reply is mocked.*t\.mock\.llm/);
     expect(s.calls.filter((c) => c.method === "llm")).toHaveLength(5);
     expect(realCalls).not.toContain("llm");
+  });
+
+  it("fails a mocked api.llm where the real one would, and logs failed calls", async () => {
+    const s = new TestSession(host, new Set());
+    const api = s.handler("step1");
+    s.mock("llm", ["unused"]);
+    await expect(api("llm", [{ prompt: "what is this?", images: ["a.png"] }])).rejects.toThrow("does not accept images");
+    expect(s.logs).toContain("error: api.llm: Text Model does not accept images");
+    // The mocked reply wasn't used up.
+    expect(await api("llm", ["hi"])).toBe("unused");
   });
 
   it("mocks tools, runs module tools, and blocks tabs", async () => {

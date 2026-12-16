@@ -155,6 +155,8 @@ Then **page blocks** (plan: `docs/2026-12-16-2301-page-blocks.md`): a workflow b
 
 Then **LLM roles** (plan: `docs/2026-12-17-0109-llm-roles.md`): a block can use more than one model. A backend id can name a model (`<provider>:<model>`, beside `local:<id>` and a bare provider, which runs the model in settings). A block or the workflow names roles, such as `qa → gemini:…` and `extract → anthropic:…`, and code picks one with `api.llm({ use })`. The role `chat` is what a scope's chat runs on. The user picks roles in block settings, in **LLMs ▾** wherever the block runs, and in the chat header; the chat's assistant sets them with `block_update`/`workflow_update` `llms`, choosing from `llm_backends`. Exports record the exact model ids. Only extension pages name a backend; sites get nothing new.
 
+Then the **import backend check** (plan: `docs/2026-12-17-0200-import-backend-check.md`): importing a workflow opens it, and if it names backends or models that can't run here, a dialog lists each one with what is missing and where it is used. The user turns it on there (permission, the provider's switch, a key) or uses a default, which rewrites the workflow. A banner on the canvas reports backends that stop working later.
+
 ## Chrome Web Store readiness
 
 Design for a standard review from day one: no broad required host permissions, all code bundled, plain disclosures. Broad host patterns like `<all_urls>` are a documented cause of longer reviews ([Chrome Web Store review process](https://developer.chrome.com/docs/webstore/review-process)).

@@ -9,6 +9,7 @@
 import { h, send as uiSend } from "../dom";
 import { backendOptions, LlmClient, type BackendOption } from "../llm-client";
 import { PROVIDER_MODELS_KEY } from "../../shared/provider-models";
+import { backendCheckModal, checkOpen, gatherFacts, missingBackends } from "./backend-check";
 import { modeTabs } from "../modes";
 import { inPanel, panelHref, unpanelledUrl } from "../embed";
 import { ToolsPanel } from "../playground/tools-panel";
@@ -95,6 +96,39 @@ function dropOrphanBlobs() {
   if (gone.length) void deleteFileBlobs(wf.id, gone).catch(() => {});
 }
 
+// ---- Backend check: backends the workflow names that can't run here ---------------
+
+const backendBanner = h("button", { type: "button", class: "small wf-backend-banner", hidden: true, title: "Turn them on, or use defaults", onclick: () => void openBackendCheck() });
+const checkDeps = { wf: () => wf, commit: () => commit(), fallback: () => fallbackBackend(), options: () => backends };
+let checkTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Update the banner soon (edits, settings and permission changes; coalesced). */
+function scheduleBackendCheck() {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(() => void updateBackendBanner(), 250);
+}
+
+async function updateBackendBanner() {
+  if (!wf) return;
+  const missing = missingBackends(wf, await gatherFacts(backends));
+  backendBanner.hidden = !missing.length || checkOpen();
+  backendBanner.textContent = `⚠ ${missing.length} LLM backend${missing.length === 1 ? "" : "s"} this workflow uses ${missing.length === 1 ? "isn't" : "aren't"} ready · Review`;
+}
+
+/** The dialog for the whole workflow, or for the blocks just imported. */
+async function openBackendCheck(blocks?: Set<string>) {
+  backendBanner.hidden = true;
+  await backendCheckModal(checkDeps, blocks);
+  scheduleBackendCheck();
+}
+
+/** After a workflow loads: the dialog if it was imported and not reviewed yet, else the banner. */
+async function checkBackendsOnLoad() {
+  const missing = missingBackends(wf, await gatherFacts(backends));
+  if (missing.length && !wf.backendsReviewed) await openBackendCheck();
+  else scheduleBackendCheck();
+}
+
 /** After any edit: save, tell running blocks what changed, redraw. */
 function commit() {
   if (!wf.blocks.some((s) => s.id === scope)) scope = GLOBAL;
@@ -104,6 +138,7 @@ function commit() {
   sync.schedule();
   runtime.runner.changed();
   redraw();
+  scheduleBackendCheck();
 }
 
 /** Another page's changes came in (a block in its own tab wrote its outputs, say). */
@@ -114,6 +149,7 @@ function adopted() {
   fileIds = new Set(allFiles(wf).map(({ file }) => file.id));
   runtime.runner.changed();
   redraw();
+  scheduleBackendCheck();
 }
 
 /** Redraw the canvas and the panel (no save). */
@@ -419,6 +455,7 @@ const workflowHost: WorkflowHost = {
     return { ...r.record, ...(r.report !== undefined ? { report: r.report } : {}) };
   },
   where: (blockId) => whereRuns(blockId),
+  errors: (blockId) => runtime.runner.get(blockId)?.errors ?? [],
   stopBlock: (blockId) => runtime.stopBlock(blockId),
   openTab: (blockId, url) => openBlockTab(blockId, url),
   previewBlock: (blockId) => previewBlock(blockId),
@@ -521,7 +558,7 @@ Example live block "Grammar check": var_define text (io input, type longtext), v
 To feed one block's output into another live block, use a global variable: the first writes it (api.vars.set), the second watches it (api.vars.watch).
 The api:
 - api.input: the previous blocks' output (a list when several feed this one); api.block: { id, title, mode }; api.running: false in a preview (block_preview shows a UI without running it: done, tools and tabs refuse)
-- await api.llm("prompt") or api.llm({ system, messages, prompt, images, temperature, use }) → reply text, on the block's backend; use: "role" runs it on one of the block's LLM roles instead (each role is a backend · model the user picks: its settings, or LLMs ▾ where it runs; set them with block_update llms, ids from llm_backends), e.g. a fast model for chat-like answers and a strong one for extraction. api.llm.roles() → { role: backend id }. Never put model ids in code: name a role. The block's skills (chosen by the user in its Skills tab) are added to the system prompt in full; skill scripts aren't available there. images: up to 8 PNG/JPEG/WebP/GIF, each a file name (api.files / Data tab), a data: URL, a Blob or bytes. Text-only backends refuse images. In a live block the calls run one at a time and at most 30 a minute: debounce listeners.
+- await api.llm("prompt") or api.llm({ system, messages, prompt, images, temperature, use }) → reply text, on the block's backend; use: "role" runs it on one of the block's LLM roles instead (each role is a backend · model the user picks: its settings, or LLMs ▾ where it runs; set them with block_update llms, ids from llm_backends), e.g. a fast model for chat-like answers and a strong one for extraction. api.llm.roles() → { role: backend id }. Never put model ids in code: name a role. The block's skills (chosen by the user in its Skills tab) are added to the system prompt in full; skill scripts aren't available there. images: up to 8 PNG/JPEG/WebP/GIF, each a file name (api.files / Data tab), a data: URL, a Blob or bytes. Text-only backends refuse images (api.llm rejects with \"… does not accept images\"). A failed api call rejects its promise and also leaves an \"error: api.<method>: …\" line in the block's log (what block_run and run_tests return), even when the block catches it. In a live block the calls run one at a time and at most 30 a minute: debounce listeners.
 - Variables (small JSON values the user watches): await api.in(name) / api.vars.get(name) → value or null; await api.out(name, value) / api.vars.set(name, value) (an unknown name becomes a new dynamic private variable; a typed variable refuses a value of another type); api.vars.watch(name, (value) => …) calls back now and on every change (from the user, a card, another block, the chat) and returns an unsubscribe function; api.vars.define(name, { kind, io, type, options, initial, description, global }); api.vars.list(); api.vars.delete(name). Dynamic variables reset to their initial value when their block runs (global ones: when the whole workflow runs); persistent ones keep their value.
 - Datasets (JSON collections): await api.data.get(name) / api.data.set(name, value); api.data.watch(name, cb)
 - Files (images, audio, PDFs, any binary): await api.files.save(name, data, mime?) where data is a Blob, bytes, a data: URL or base64; api.files.get(name) → Blob; api.files.dataUrl(name) → "data:…" (e.g. img.src = await api.files.dataUrl("shot.png")); api.files.list(); api.files.delete(name). Name them with an extension. Blocks can't download files: the user downloads them from the Data tab.
@@ -711,6 +748,9 @@ const blockInput = h("input", { type: "file", accept: ".json,application/json", 
     if (r.skippedVars.length) parts.push(`Kept existing variables: ${r.skippedVars.join(", ")}.`);
     parts.push("Review its code, then click Allow scripts on the Run tab.");
     panel.flash(parts.join(" "));
+    // The backends it names that can't run here: turn them on, or use defaults.
+    const ids = new Set(r.blocks.map((b) => b.id));
+    if (missingBackends(wf, await gatherFacts(backends), ids).length) await openBackendCheck(ids);
   } catch (e) {
     panel.flash(`${file.name}: ${(e as Error).message}`, true);
   }
@@ -779,8 +819,11 @@ async function start() {
       panel.render();
       chat.forgetBackendInfo();
       chat.show();
+      scheduleBackendCheck();
     });
   });
+  chrome.permissions.onAdded.addListener(scheduleBackendCheck);
+  chrome.permissions.onRemoved.addListener(scheduleBackendCheck);
   // Another tab (the list, or this workflow open twice) changed it.
   onWorkflowChange(async (c) => {
     if (c.id !== wf.id || c.source === TAB_ID) return;
@@ -799,6 +842,7 @@ async function start() {
       h("a", { href: panelHref("workflows.html"), class: "small" }, inPanel() ? "← Workflows" : "All workflows"),
       nameInput,
       saveState,
+      backendBanner,
       h("span", { class: "pg-spacer" }),
       h("button", { type: "button", title: "Add a block from a .block.json file", onclick: () => blockInput.click() }, "Import block…"),
       blockInput,
@@ -818,6 +862,7 @@ async function start() {
   redraw();
   if (wf.view.x === 0 && wf.view.y === 0 && wf.view.zoom === 1 && wf.blocks.length) canvas.fit();
   saveState.textContent = "";
+  void checkBackendsOnLoad();
   // Opened to run a block (a block's tab moved it here).
   const runId = params.get("run");
   const runIn = params.get("in");

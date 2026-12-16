@@ -105,15 +105,18 @@ test("build, run, preview, export and import a workflow", async ({ context, sw }
   expect(file.format).toBe("agent-browser-toolkit/workflow");
   expect(file.summary).toContain("## Blocks (run order)");
   expect(JSON.stringify(file)).not.toContain("lastRun");
-  await list.locator('input[type="file"]').setInputFiles((await download.path())!);
+  // Importing opens the copy.
+  const [copy] = await Promise.all([context.waitForEvent("page"), list.locator('input[type="file"]').setInputFiles((await download.path())!)]);
   await expect(list.locator('[role="status"]')).toContainText("Imported");
   await expect(list.locator(".wf-card")).toHaveCount(2);
   // The canvas may save again after the import, so find the copy by its badge, not its place.
   const imported = list.locator(".wf-card", { hasText: "scripts not allowed yet" });
   await expect(imported).toHaveCount(1);
+  // It names no backends, so there is nothing to check.
+  await expect(copy.locator(".wf-block").first()).toBeVisible();
+  await expect(copy.getByRole("dialog")).toHaveCount(0);
 
   // An imported workflow doesn't run until scripts are allowed.
-  const [copy] = await Promise.all([context.waitForEvent("page"), imported.getByRole("button", { name: "Open", exact: true }).click()]);
   await copy.locator(".wf-block").first().click();
   await tab(copy, "Run");
   await expect(copy.locator(".wf-panel .warn")).toContainText("Allow scripts");
@@ -466,7 +469,8 @@ test("block_run from the block's chat reports the error with the script line", a
   expect(r.status).toBe("error");
   expect(r.error).toContain("TypeError: Cannot read properties of null");
   expect(r.error).toContain("at main.js line 3:10: return x.foo;");
-  expect(r.logs).toEqual(["before"]);
+  expect(r.logs[0]).toBe("before");
+  expect(r.logs[1]).toMatch(/^error: TypeError: Cannot read properties of null/);
 
   // Through a library, and from a failed api call.
   await write("helpers", "function parse(s) {\n  return JSON.parse(s);\n}\nreturn { parse };");
@@ -481,6 +485,17 @@ test("block_run from the block's chat reports the error with the script line", a
   r = await run();
   expect(r.error).toContain("SyntaxError");
   expect(r.error).toContain("(in main.js)");
+
+  // A failed api call the block catches still shows in its logs; so does api.fail.
+  await write("main.js", 'try { await api.llm({ prompt: "what is this?", images: ["missing.png"] }); } catch { api.log("caught"); }\nreturn 1;');
+  r = await run();
+  expect(r.status).toBe("ok");
+  expect(r.logs.some((l: string) => /^error: api\.llm: .*missing\.png/.test(l))).toBe(true);
+  expect(r.logs).toContain("caught");
+  await write("main.js", 'api.fail("nope");');
+  r = await run();
+  expect(r.status).toBe("error");
+  expect(r.logs).toContain("error: nope");
 });
 
 const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -1044,9 +1059,7 @@ test("an imported workflow starts nothing in a block's tab until scripts are all
   const { list, canvas } = await newWorkflow(context, extId);
   await blockByTools(canvas, "Clock", { mode: "live", location: "tab", components: { "main.js": 'api.out("time", "tick");' }, vars: [{ name: "time", io: "output", type: "text" }] });
   const [download] = await Promise.all([canvas.waitForEvent("download"), canvas.locator(".wf-head").getByRole("button", { name: "Export" }).click()]);
-  await list.locator('input[type="file"]').setInputFiles((await download.path())!);
-  const imported = list.locator(".wf-card", { hasText: "scripts not allowed yet" });
-  const [copy] = await Promise.all([context.waitForEvent("page"), imported.getByRole("button", { name: "Open", exact: true }).click()]);
+  const [copy] = await Promise.all([context.waitForEvent("page"), list.locator('input[type="file"]').setInputFiles((await download.path())!)]);
   await expect(copy.locator(".wf-head").getByRole("button", { name: "Run workflow" })).toBeDisabled();
   const blockId = await copy.evaluate(() => (document.querySelector(".wf-block") as HTMLElement).dataset.scope);
   const page = await context.newPage();
@@ -1086,10 +1099,8 @@ test("a version 1 workflow file imports as blocks and runs", async ({ context, s
       }],
     },
   };
-  await list.locator('input[type="file"]').setInputFiles({ name: "old.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(v1)) });
-  const card = list.locator(".wf-card", { hasText: "Old one" });
-  await expect(card).toContainText("2 blocks");
-  const [old] = await Promise.all([context.waitForEvent("page"), card.getByRole("button", { name: "Open", exact: true }).click()]);
+  const [old] = await Promise.all([context.waitForEvent("page"), list.locator('input[type="file"]').setInputFiles({ name: "old.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(v1)) })]);
+  await expect(list.locator(".wf-card", { hasText: "Old one" })).toContainText("2 blocks");
   await old.setViewportSize({ width: 1400, height: 900 });
   await expect(old.locator(".wf-block")).toHaveCount(2);
   await old.locator(".wf-block").first().click();
@@ -1154,4 +1165,91 @@ test("LLM roles: the chat sets them, the node's LLMs ▾ and the chat header pic
   await expect(pop.getByLabel("LLM for role chat")).toHaveValue(id);
   await say(canvas, "hello roles");
   await expect(canvas.locator(".pg-msg").last()).toContainText("hello roles");
+});
+
+test("importing a workflow that needs other backends asks to turn them on, or uses defaults", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { list } = await newWorkflow(context, extId);
+  const file = {
+    format: "agent-browser-toolkit/workflow",
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    summary: "",
+    requires: { backends: ["anthropic:claude-opus-5-5", "local:not-downloaded"], tools: [] },
+    workflow: {
+      name: "Needs Claude",
+      description: "",
+      schema: 2,
+      view: { x: 0, y: 0, zoom: 1 },
+      globals: [],
+      blocks: [{
+        id: "b1",
+        title: "Extract",
+        instruction: "",
+        position: { x: 360, y: 80 },
+        backend: "anthropic:claude-opus-5-5",
+        llms: { extract: "anthropic:claude-opus-5-5", fast: "local:not-downloaded" },
+        components: [{ name: "main.js", kind: "script", content: 'return [await api.llm({ prompt: "via extract", use: "extract" }), await api.llm({ prompt: "via fast", use: "fast" })];' }],
+      }],
+      edges: [],
+    },
+  };
+  const [wf] = await Promise.all([context.waitForEvent("page"), list.locator('input[type="file"]').setInputFiles({ name: "needs.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)) })]);
+  await wf.setViewportSize({ width: 1400, height: 900 });
+
+  // The check opens by itself and says what each backend needs and where it is used.
+  const dialog = wf.getByRole("dialog", { name: "LLM backends this workflow needs" });
+  await expect(dialog).toBeVisible();
+  const claude = dialog.locator('[data-backend="anthropic:claude-opus-5-5"]');
+  await expect(claude).toContainText("Anthropic is off");
+  await expect(claude).toContainText('Block "Extract" · backend; Block "Extract" · role extract');
+  await expect(claude.getByRole("button", { name: "Turn on Anthropic" })).toBeVisible();
+  const local = dialog.locator('[data-backend="local:not-downloaded"]');
+  await expect(local).toContainText("isn't downloaded");
+  await expect(local.getByRole("button", { name: "Use Local" })).toBeVisible();
+
+  // Refuse: the workflow is rewritten to defaults.
+  await dialog.getByRole("button", { name: "Use defaults for the rest" }).click();
+  await expect(dialog).toHaveCount(0);
+  await wf.locator(".wf-block").first().click();
+  await tab(wf, "Components");
+  await expect(wf.getByLabel("Backend", { exact: true })).toHaveValue("");
+  await expect(wf.getByLabel("LLM for role fast")).toHaveValue("local");
+  const extract = await wf.getByLabel("LLM for role extract").inputValue();
+  expect(extract).toMatch(/^local/);
+  await expect(wf.locator(".wf-backend-banner")).toBeHidden();
+
+  // Its code runs on them once scripts are allowed.
+  await tab(wf, "Run");
+  await wf.getByRole("button", { name: "Allow scripts" }).click();
+  await wf.getByRole("button", { name: "Run block" }).click();
+  await expect(wf.locator(".wf-run").first()).toContainText("via extract");
+  await expect(wf.locator(".wf-run").first()).toContainText("via fast");
+
+  // Reviewed: opening it again (once saved) shows no dialog and no banner.
+  await expect(wf.locator(".wf-head [role=status]").first()).toHaveText("Saved");
+  await wf.reload();
+  await expect(wf.locator(".wf-block")).toHaveCount(1);
+  await wf.waitForTimeout(600);
+  await expect(wf.getByRole("dialog")).toHaveCount(0);
+  await expect(wf.locator(".wf-backend-banner")).toBeHidden();
+
+  // A block file asks only about that block's backends; Close keeps them and leaves the banner.
+  const block = {
+    format: "agent-browser-toolkit/workflow-block",
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    summary: "",
+    requires: { backends: ["openai:gpt-6-luna"], tools: [] },
+    block: { id: "x", title: "Writer", instruction: "", position: { x: 700, y: 80 }, llms: { write: "openai:gpt-6-luna" }, components: [] },
+    globals: [],
+  };
+  await wf.locator(".wf-head input[type=file]").setInputFiles({ name: "writer.block.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(block)) });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator(".wf-bc-row")).toHaveCount(1);
+  await expect(dialog.locator('[data-backend="openai:gpt-6-luna"]')).toContainText('Block "Writer" · role write');
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(wf.locator(".wf-backend-banner")).toContainText("1 LLM backend this workflow uses isn't ready");
+  await wf.locator(".wf-backend-banner").click();
+  await expect(dialog.locator('[data-backend="openai:gpt-6-luna"]')).toContainText("OpenAI is off");
 });

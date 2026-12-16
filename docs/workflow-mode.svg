@@ -40,12 +40,13 @@
   <text x="346" y="131" class="t">files: one Blob per file ("wfId:fileId")</text>
   <text x="346" y="148" class="t">migrate() converts schema 1 steps on read</text>
 
-  <rect x="700" y="72" width="560" height="96" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+  <rect x="700" y="72" width="560" height="114" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
   <text x="716" y="95" class="h">portable.ts</text>
   <text x="806" y="95" class="hs">export / import</text>
   <text x="716" y="114" class="t">.workflow.json: the whole workflow · .block.json: one block plus globals · v1 files converted</text>
   <text x="716" y="131" class="t">carries module references (name, version, https URLs), never code, keys, settings or file bytes</text>
   <text x="716" y="148" class="t">imports stay untrusted (no block runs) until the user clicks Allow scripts; autoRun never travels</text>
+  <text x="716" y="165" class="t">backend check (backend-check.ts): turn on the backend · model ids it names, or use defaults</text>
 
   <path d="M290,120 L330,120" class="flow2"/>
   <path d="M660,120 L700,120" class="flow2"/>
@@ -90,9 +91,9 @@
   <text x="490" y="306" class="m">files: FileMeta[]     metadata; bytes in store</text>
   <text x="490" y="321" class="m">vars: Variable[]  kind, io?, type?, options?</text>
   <text x="490" y="336" class="m">modules: ModuleRef[]  blocks: Block[]  edges</text>
-  <text x="490" y="351" class="m">defaultBackend · blockLocation? · untrusted? · autoRun?</text>
+  <text x="490" y="351" class="m">defaultBackend? llms? blockLocation? untrusted? autoRun?</text>
   <text x="476" y="373" class="m">Block</text>
-  <text x="490" y="389" class="m">title, instruction, backend?, mode?</text>
+  <text x="490" y="389" class="m">title, instruction, backend?, llms?, mode?</text>
   <text x="490" y="404" class="m">ui?, location?, uiSize?, startUrl?, skills?, page?</text>
   <text x="490" y="419" class="m">components, files, vars, lastRun</text>
 
@@ -190,7 +191,7 @@
   <text x="956" y="244" class="t">llm-client.ts → llm-playground port →</text>
   <text x="956" y="261" class="t">router (service worker) → offscreen host</text>
   <text x="956" y="278" class="t">→ local engine or cloud provider</text>
-  <text x="956" y="295" class="t">backend: block → workflow default</text>
+  <text x="956" y="295" class="t">backend: role (use) → block → workflow default</text>
 
   <rect x="940" y="326" width="320" height="76" rx="10" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.5"/>
   <text x="956" y="349" class="h">Browser tabs</text>
@@ -266,7 +267,8 @@
   <text x="1082" y="902" class="t">output, logs, status, ms</text>
   <text x="1082" y="918" class="t">→ block.lastRun (Data tab);</text>
   <text x="1082" y="934" class="t">close its tabs if asked;</text>
-  <text x="1082" y="950" class="t">next block, or stop on error</text>
+  <text x="1082" y="950" class="t">next block, or stop on error;</text>
+  <text x="1082" y="966" class="t">failed api calls log error:</text>
 
   <path d="M210,918 L230,918" class="flow"/>
   <path d="M420,918 L440,918" class="flow"/>

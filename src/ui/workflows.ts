@@ -41,6 +41,8 @@ const fileInput = h("input", { type: "file", accept: ".json,application/json", h
     await saveWorkflow(wf);
     flash(`Imported "${wf.name}". Its scripts run only after you review them and click Allow scripts.`);
     await render();
+    // On its canvas the backend check asks to turn on the LLM backends it needs (or use defaults).
+    await openWorkflow(wf.id);
   } catch (e) {
     flash(`Import failed: ${(e as Error).message}`, true);
   }

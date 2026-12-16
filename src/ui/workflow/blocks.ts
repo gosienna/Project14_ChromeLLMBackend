@@ -67,6 +67,8 @@ export interface RunningBlock {
 
 interface Internal extends RunningBlock {
   handle: Handle;
+  /** Its log: the run's record (block_run's logs) and the page's log view. */
+  log: (line: string) => void;
   settle: { resolve(v: unknown): void; reject(e: Error): void };
   loaded: Promise<void>;
   markLoaded(): void;
@@ -133,7 +135,7 @@ export class BlockRunner {
    * Start `block` in a new frame (a running block or preview of it is stopped first). Resolves once
    * the document loaded; `result` settles when the block ends.
    */
-  async start(block: Block, opts: { running: boolean; input: unknown; handle?: Handle }): Promise<RunningBlock> {
+  async start(block: Block, opts: { running: boolean; input: unknown; handle?: Handle; log?: (line: string) => void }): Promise<RunningBlock> {
     this.stop(block.id, "Restarted");
     const wf = this.host.get();
     const modules = await this.host.modules();
@@ -156,7 +158,7 @@ export class BlockRunner {
     result.catch(() => {});
     let markLoaded!: () => void;
     const loaded = new Promise<void>((r) => (markLoaded = r));
-    const log = (line: string) => this.host.log(block.id, line);
+    const log = opts.log ?? ((line: string) => this.host.log(block.id, line));
     const b: Internal = {
       id: block.id,
       title: block.title,
@@ -171,6 +173,7 @@ export class BlockRunner {
       result,
       html: composed.html,
       handle: opts.handle ?? this.host.handler(block, { running: opts.running, log }),
+      log,
       settle,
       loaded,
       markLoaded,
@@ -303,12 +306,12 @@ export class BlockRunner {
         const located = locateAppError(ev.data as AppErrorReport, b.sources);
         if (!b.errors.includes(located)) b.errors.push(located);
         if (b.errors.length > 20) b.errors.shift();
-        this.host.log(b.id, `error: ${located}`);
+        b.log(`error: ${located}`);
         this.host.changed();
         return;
       }
       case "app-console":
-        this.host.log(b.id, `[${(ev.data as { level?: string }).level ?? "log"}] ${(ev.data as { text?: string }).text ?? ""}`);
+        b.log(`[${(ev.data as { level?: string }).level ?? "log"}] ${(ev.data as { text?: string }).text ?? ""}`);
         return;
       case "block-done":
         if (!b.running) return;
@@ -321,6 +324,7 @@ export class BlockRunner {
         const at = ev.data as AppErrorReport;
         const message = m.stack || at.lineno ? locateAppError({ ...at, message: String(m.message || "The block failed") }, b.sources) : String(m.message || "The block failed");
         b.status = "failed";
+        b.log(`error: ${message}`);
         if (!b.errors.includes(message)) b.errors.push(message);
         b.settle.reject(new Error(message));
         this.host.changed();
@@ -338,10 +342,16 @@ export class BlockRunner {
       case "app-api": {
         if (!m.callId) return;
         const target = b;
+        const method = String(m.method);
         const reply = (msg: object) => target.frame.contentWindow?.postMessage({ type: "app-api-result", callId: m.callId, ...msg }, "*");
-        target.handle(String(m.method), Array.isArray(m.args) ? m.args : []).then(
+        target.handle(method, Array.isArray(m.args) ? m.args : []).then(
           (result) => reply({ result: result ?? null }),
-          (e: Error) => reply({ error: e?.message ?? String(e) }),
+          (e: Error) => {
+            const error = e?.message ?? String(e);
+            // Logged even when the block catches it, so its log (and block_run, for the chat) says what failed.
+            if (method !== "log") target.log(`error: api.${method}: ${error}`);
+            reply({ error });
+          },
         );
         return;
       }

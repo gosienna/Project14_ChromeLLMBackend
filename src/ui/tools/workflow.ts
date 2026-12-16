@@ -72,6 +72,8 @@ export interface WorkflowHost {
   runBlock(blockId: string, where?: BlockLocation): Promise<RunRecord & { report?: string }>;
   /** Where a block runs now, if it runs. */
   where?(blockId: string): { at: BlockLocation; elsewhere: boolean } | null;
+  /** Errors a block running on this page reported (uncaught errors, failed api calls), newest last. */
+  errors?(blockId: string): string[];
   /** Stop a running block (live, or a once block waiting for the user). */
   stopBlock(blockId: string): void;
   openTab(blockId: string, url: string): Promise<{ tabId: number; url: string }>;
@@ -161,7 +163,7 @@ async function imageSize(blob: Blob): Promise<{ width: number; height: number } 
   }
 }
 
-export function describeWorkflow(wf: Workflow, current: Scope, where?: WorkflowHost["where"]) {
+export function describeWorkflow(wf: Workflow, current: Scope, where?: WorkflowHost["where"], errors?: WorkflowHost["errors"]) {
   let order: string[];
   try {
     order = runOrder(wf).map((s) => s.id);
@@ -198,11 +200,18 @@ export function describeWorkflow(wf: Workflow, current: Scope, where?: WorkflowH
         components: brief(wf, s.id),
         files: briefFiles(wf, s.id),
         vars: briefVars(wf, s.id),
-        lastRun: s.lastRun ? { status: s.lastRun.status, error: s.lastRun.error } : null,
+        lastRun: s.lastRun ? lastRunBrief(s.lastRun) : null,
+        ...(errors?.(s.id).length ? { errorsNow: errors(s.id).slice(-3) } : {}),
       };
     }),
     edges: wf.edges,
   };
+}
+
+/** A block's last run: its status, error, and the error lines of its log (failed api calls the block caught included). */
+function lastRunBrief(r: RunRecord) {
+  const lines = (r.logs ?? []).filter((l) => l.startsWith("error: ")).slice(-5);
+  return { status: r.status, error: r.error, ...(lines.length ? { errorLogs: lines } : {}) };
 }
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, ...(required.length ? { required } : {}) });
@@ -271,11 +280,11 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Describe the open workflow: blocks in run order (mode, what each runs, what it shows (ui), where it runs (location) and runs now, backend, start URL, private components, variables with their I/O, last run) and the global components and variables.",
+    description: "Describe the open workflow: blocks in run order (mode, what each runs, what it shows (ui), where it runs (location) and runs now, backend, start URL, private components, variables with their I/O, last run with its error lines, errorsNow: errors a block running on this page reported) and the global components and variables.",
     inputSchema: obj({}),
     run: (_args, ctx) => {
       const h = host(ctx);
-      return describeWorkflow(h.get(), h.scope(), h.where?.bind(h));
+      return describeWorkflow(h.get(), h.scope(), h.where?.bind(h), h.errors?.bind(h));
     },
   },
   {
@@ -570,15 +579,18 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     confirm: true,
     defaultEnabled: true,
     description:
-      "Run a block now (default: the block this chat is on). A once block opens its start URL, then runs its main.js or shows its index.html until it calls api.done; returns the status, output, logs and, on failure, the error with the component, line and source line, so you can fix it and run again. A live block is (re)started and keeps running: returns \"ok\" or the errors it reported while starting; block_stop stops it. It runs where it runs now, else at its location; `in` runs it at another location this time (a running block moves there).",
+      "Run a block now (default: the block this chat is on). A once block opens its start URL, then runs its main.js or shows its index.html until it calls api.done; returns the status, output, logs and, on failure, the error with the component, line and source line, so you can fix it and run again. The logs have an \"error: …\" line for every uncaught error and every failed api call (\"error: api.llm: …\"), even one the block caught and only showed in its UI. A live block is (re)started and keeps running: returns \"ok\" or the errors it reported while starting; block_stop stops it. It runs where it runs now, else at its location; `in` runs it at another location this time (a running block moves there).",
     inputSchema: obj({ block: BLOCK, in: { type: "string", enum: [...RUN_LOCATIONS], description: "canvas, panel or tab: where to run it this time (default: where it runs now, else its location). A page block switched on starts on the open tab its patterns match that the user used last (in is ignored for it unless canvas or panel: there api.page fails)." } }),
     run: async (args, ctx) => {
       const h = host(ctx);
       const block = blockOf(h, args.block);
       if (args.in !== undefined && !isRunLocation(args.in)) throw new Error("in is canvas, panel or tab");
       const r = await h.runBlock(block.id, args.in as BlockLocation | undefined);
-      if (blockMode(block) === "live") return { status: r.status, live: true, report: r.report ?? "ok", logs: r.logs.slice(-50) };
-      return { status: r.status, input: r.input ?? null, output: r.output ?? null, error: r.error ?? null, logs: r.logs.slice(-50), ms: r.ms };
+      // Error lines cut off with the earlier logs still count.
+      const earlier = r.logs.slice(0, -50).filter((l) => l.startsWith("error: ")).slice(-5);
+      const logs = { logs: r.logs.slice(-50), ...(earlier.length ? { earlierErrors: earlier } : {}) };
+      if (blockMode(block) === "live") return { status: r.status, live: true, report: r.report ?? "ok", ...logs };
+      return { status: r.status, input: r.input ?? null, output: r.output ?? null, error: r.error ?? null, ...logs, ms: r.ms };
     },
   },
   {
@@ -614,7 +626,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     confirm: false,
     defaultEnabled: true,
     description:
-      "Run workflow tests: the *.test.js script components of a scope (global: the global ones and every block's), or one file, or test code given inline. Tests run blocks off-screen (t.block, then t.click, t.type, t.waitFor, t.text, t.outline for a UI; t.setInput / t.output for its I/O; t.done for a once block's output) and modules (t.module, t.tool) with the api faked (writes thrown away, api.llm and tools answer only what the test mocks). Returns { passed, failed, total, results: [{ file, scope, name, status: pass|fail|error, ms, error, appErrors, logs }] }; each error says the component, line and source line where it happened, so fix that and run again.",
+      "Run workflow tests: the *.test.js script components of a scope (global: the global ones and every block's), or one file, or test code given inline. Tests run blocks off-screen (t.block, then t.click, t.type, t.waitFor, t.text, t.outline for a UI; t.setInput / t.output for its I/O; t.done for a once block's output) and modules (t.module, t.tool) with the api faked (writes thrown away, api.llm and tools answer only what the test mocks; a mocked api.llm still fails where the real one would before the model: a bad argument, an image it can't read, or images for a backend of the block that reads text only). Returns { passed, failed, total, results: [{ file, scope, name, status: pass|fail|error, ms, error, appErrors, logs }] }; each error says the component, line and source line where it happened, so fix that and run again; logs have an \"error: api.<method>: …\" line for every failed api call, even one the code caught.",
     inputSchema: obj({
       scope: SCOPE,
       file: { type: "string", description: "Run only this test file (component name)" },

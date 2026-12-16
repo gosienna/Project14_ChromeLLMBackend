@@ -490,3 +490,23 @@ Plan: `docs/2026-12-16-2124-skills.md`.
 - Exports: `llms` on blocks and the workflow; `requires.backends` lists the exact ids; the summary lists each block's roles. A block file carries the workflow roles it inherits as its own.
 - Tests: `test/llm-roles.test.ts` (ids, known models, resolution, chat fallback, validation, merge, `use`, file round trips, tools); `e2e/workflow.spec.ts` "LLM roles: …" (`llm_backends`, `block_update llms`, `use` and the missing-role error, the node popover remove/add, the chat header picker).
 - Not yet verified: two real cloud models in one block (`npm run test:live` with keys); the I/O card has no picker of its own (the chrome around it has one); page-block surfaces have none (change roles on the canvas).
+
+## Block errors reach the workflow chat — done (unit + e2e tested)
+
+- Plan: `docs/2026-12-17-0150-block-errors-to-llm.md`.
+- Every failed api call from a block frame logs `error: api.<method>: <message>` into the run's log, even when the block catches the rejection (`blocks.ts` `app-api`); `block-fail` / `api.fail()` and uncaught errors and console warnings now go to the run's own log too (`BlockRunner.start({ log })`), so `block_run`'s `logs` carry them (`earlierErrors` keeps error lines cut off with older logs).
+- Tests: `TestSession.handler` logs failed calls the same way; mocked `api.llm` first runs `Runtime.checkLlm` (argument shape, image refs readable, and the block's backend reads images via `info`), so a test fails where the real call would, with no model call.
+- `workflow_get`: `lastRun.errorLogs` (last 5 error lines) and `errorsNow` (errors a block running on this page reported).
+- Tests: `test/workflow-tests.test.ts` (mocked llm with images on a text-only backend, logged failure); `e2e/workflow.spec.ts` block_run (caught `api.llm` failure and `api.fail` in logs); `e2e/workflow-tests.spec.ts` (unmocked llm in logs).
+- Not yet verified: a real text-only backend (Ollama text model) rejecting images through `block_run` / `run_tests` (`npm run test:live`); the echo engine reads images.
+
+## Import backend check: turn on the backends a workflow needs, or use defaults — done (unit + e2e tested)
+
+- Plan: `docs/2026-12-17-0200-import-backend-check.md`.
+- `shared/backend-status.ts` (pure): `backendStatus(id, facts)` (`ok`, `unknown-provider`, `off`, `no-permission`, `no-key`, `keystore-locked`, `unknown-model`, `local-missing`), the same checks and order as the router's `backendSpec`; `defaultFor` (missing model → bare provider when the provider runs, `local:<id>` → `local`, else the user's default); `statusText`; `isKnownModel` moved here (re-exported from `background/models.ts`).
+- `model.ts`: `backendUses` (every place an id is written, optionally only some blocks), `replaceBackend` (backend fields inherit, roles get the fallback id), `Workflow.backendsReviewed` (merged, never exported).
+- `ui/workflow/backend-check.ts`: the dialog. Each row shows the id, where it is used, and its status, with Turn on <provider> (`chrome.permissions.request` from the click, then `saveSettings` enabled), an API key field (`setKey`), Open Settings (custom provider, Ollama, local download, locked key store), and Use <default>. It re-checks on storage and permission changes, so rows turn ✓ Ready. Use defaults for the rest / Close mark the workflow reviewed.
+- Where: importing on the list page now opens the workflow; on load the dialog opens if backends are missing and the workflow isn't reviewed, else the header banner ("⚠ N LLM backends … aren't ready · Review") opens it; block import checks the new blocks only; a block's own tab shows a note linking to the workflow tab.
+- Tests: `test/backend-status.test.ts`; `e2e/workflow.spec.ts` "importing a workflow that needs other backends …" (dialog contents, Use defaults rewrite, run, reviewed on reload, block import + Close + banner). The three list-page import tests now take the page the import opens.
+- Not yet verified: Turn on and Save key against a real provider (Chrome's permission prompt can't be driven in Playwright).
+

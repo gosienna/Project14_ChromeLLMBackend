@@ -202,6 +202,7 @@ export class TestRunner {
       confirmReal: (kinds) => this.host.confirmReal(kinds),
       toBlob,
       blobToDataUrl,
+      checkLlm: (scope, input) => runtime.checkLlm(scope, input),
     };
     return new TestSession(sessionHost, this.real);
   }

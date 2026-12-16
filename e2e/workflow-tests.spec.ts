@@ -119,6 +119,8 @@ test("no mock", async (t) => {
   r = await runTests(canvas);
   expect(r.results[0].error).toContain('No element matches "#nope" (on the page: input#item');
   expect(r.results[1].appErrors.join("\n")).toContain("no reply is mocked");
+  // The failed call is in the logs too, as it would be if the app had caught it.
+  expect(r.results[1].logs.join("\n")).toContain("error: api.llm: api.llm was called but no reply is mocked");
 
   // block_preview reports load errors with their location too.
   await write(canvas, "app.js", "script", "const a = 1;\nundefinedThing();");

@@ -33,15 +33,7 @@ export function parseModelId(id: string): { backend: string; model: string } | n
   return i > 0 && i < id.length - 1 ? { backend: id.slice(0, i), model: id.slice(i + 1) } : null;
 }
 
-/**
- * Whether a "<provider>:<model>" backend id from the extension's own pages names a model this
- * provider has: the one in settings, a curated or fetched one, or (Ollama) one of the server's tags.
- */
-export function isKnownModel(provider: string, model: string, configured: string, lists: ProviderModelLists, ollamaTags: string[] = []): boolean {
-  if (model === configured) return true;
-  if (provider === "ollama" && ollamaTags.includes(model)) return true;
-  return mergedCloudModels(provider, lists[provider]).some((m) => m.id === model);
-}
+export { isKnownModel } from "../shared/backend-status";
 
 const ENGINES: EngineId[] = [...ENGINE_PREFERENCE, "nano", "dummy"];
 

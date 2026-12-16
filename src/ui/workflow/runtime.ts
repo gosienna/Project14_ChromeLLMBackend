@@ -326,6 +326,21 @@ export class Runtime {
     }
   }
 
+  /**
+   * What api.llm(input) from `scope` would fail with before reaching the model, without calling it
+   * (mocked api.llm in tests): a bad argument, an image that can't be read, or images for a
+   * backend that reads text only (the host's own check, asked through `info`).
+   */
+  async checkLlm(scope: Scope, input: unknown): Promise<void> {
+    const parsed = llmInput(input);
+    if (!parsed.imageRefs) return;
+    const read = async (name: string) => (await readFile(this.host.get(), scope, name)).blob;
+    for (const refs of Object.values(parsed.imageRefs)) await Promise.all(refs.map((r) => imageInput(r, read)));
+    const backend = resolveLlm(this.host.get(), scope, parsed.use, this.host.fallbackBackend());
+    const info = await this.host.client.request<{ name?: string; images?: boolean }>({ kind: "info" }, {}, backend).promise;
+    if (!info.images) throw new Error(`${info.name ?? backend} does not accept images`);
+  }
+
   async openTab(url: unknown, opts: { active?: boolean } = {}): Promise<{ tabId: number; url: string }> {
     const href = httpUrl(url);
     const tab = await chrome.tabs.create({ url: href, active: opts.active ?? false });
@@ -614,7 +629,7 @@ export class Runtime {
       const entry = blockEntry(block);
       if (entry) {
         // Its own handler, so the tabs it opens close with it (closeTabsAfter).
-        const b = await this.runner.start(block, { running: true, input, handle: this.handler(block.id, log, { running: true, opened, blockId: block.id }) });
+        const b = await this.runner.start(block, { running: true, input, handle: this.handler(block.id, log, { running: true, opened, blockId: block.id }), log });
         if (b.status === "loading") throw new Error(`The block did not load: ${(await this.runner.report(b, 0)).split("\n").slice(1).join("; ") || "no answer from its frame"}`);
         if (entry.kind === "html") {
           log("UI started: waiting for the user");
@@ -670,7 +685,7 @@ export class Runtime {
         const r = await this.openTab(block.startUrl);
         log(`opened tab ${r.tabId}: ${r.url}`);
       }
-      b = await this.runner.start(block, { running: true, input, handle: this.handler(block.id, log, { running: true, blockId, gate: this.gate(blockId) }) });
+      b = await this.runner.start(block, { running: true, input, handle: this.handler(block.id, log, { running: true, blockId, gate: this.gate(blockId) }), log });
     } catch (e) {
       this.unclaim(blockId, run);
       throw e;

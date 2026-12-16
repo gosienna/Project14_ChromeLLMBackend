@@ -205,6 +205,8 @@ export interface Workflow {
   defaultBackend?: string;
   /** Workflow-wide LLM roles; a block's own roles shadow them. */
   llms?: LlmRoles;
+  /** The user has been through the backend check after importing it. This browser only: never exported. */
+  backendsReviewed?: true;
   globals: Component[];
   /** Global files. */
   files?: FileMeta[];
@@ -460,6 +462,54 @@ export function resolveLlm(wf: Workflow, scope: Scope, role: string | undefined,
   }
   if (role === CHAT_ROLE) return resolveBackend(wf, scope, fallback);
   throw new Error(`No LLM role "${role}": add it in the block's settings (LLMs)`);
+}
+
+/** One place a backend id is written: the workflow default, a role, a block's backend. */
+export interface BackendUse {
+  id: string;
+  /** Readable, e.g. `Block "Extract" · role extract`. */
+  where: string;
+}
+
+/** Every backend id the workflow writes down, where; `blocks` limits it to those blocks (and leaves the workflow's out). */
+export function backendUses(wf: Workflow, blocks?: Set<string>): BackendUse[] {
+  const out: BackendUse[] = [];
+  if (!blocks) {
+    if (wf.defaultBackend) out.push({ id: wf.defaultBackend, where: "Workflow default" });
+    for (const [role, id] of Object.entries(wf.llms ?? {})) out.push({ id, where: `Workflow · role ${role}` });
+  }
+  for (const b of wf.blocks) {
+    if (blocks && !blocks.has(b.id)) continue;
+    if (b.backend) out.push({ id: b.backend, where: `Block "${b.title}" · backend` });
+    for (const [role, id] of Object.entries(b.llms ?? {})) out.push({ id, where: `Block "${b.title}" · role ${role}` });
+  }
+  return out;
+}
+
+/**
+ * Write `to` wherever `from` is used (in `blocks` only, when given). With `to` undefined, backend
+ * fields are cleared (they inherit, down to the user's default) and roles get `fallback`, so
+ * api.llm({ use }) still has a backend.
+ */
+export function replaceBackend(wf: Workflow, from: string, to: string | undefined, fallback: string, blocks?: Set<string>): void {
+  const roles = (r: LlmRoles | undefined) => {
+    if (r) for (const k of Object.keys(r)) if (r[k] === from) r[k] = to ?? fallback;
+  };
+  if (!blocks) {
+    if (wf.defaultBackend === from) {
+      if (to) wf.defaultBackend = to;
+      else delete wf.defaultBackend;
+    }
+    roles(wf.llms);
+  }
+  for (const b of wf.blocks) {
+    if (blocks && !blocks.has(b.id)) continue;
+    if (b.backend === from) {
+      if (to) b.backend = to;
+      else delete b.backend;
+    }
+    roles(b.llms);
+  }
 }
 
 /** Every role `scope` resolves, nearest first, with the scope that defines it. */
@@ -1133,7 +1183,7 @@ const mergeFile = (b: FileMeta | undefined, l: FileMeta, s: FileMeta): FileMeta 
  */
 export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow): Workflow {
   const out: Workflow = { ...local };
-  for (const k of ["name", "description", "defaultBackend", "llms", "blockLocation", "modules", "untrusted", "autoRun", "edges"] as const) {
+  for (const k of ["name", "description", "defaultBackend", "llms", "backendsReviewed", "blockLocation", "modules", "untrusted", "autoRun", "edges"] as const) {
     const v = pick(base[k], local[k], stored[k]);
     if (v === undefined) delete out[k];
     else (out as unknown as Record<string, unknown>)[k] = v;

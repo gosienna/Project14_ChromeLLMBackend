@@ -397,6 +397,14 @@ body:has(.wf-app-full) .wf-frame-layer { z-index: 11; }
 .wf-llm-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; width: 380px; max-width: 90vw; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 15%); cursor: default; }
 .wf-chat-heading { gap: 6px; flex-wrap: nowrap; min-width: 0; }
 .wf-chat-heading > select { max-width: 240px; font-size: inherit; }
+/* The backend check (backend-check.ts) and the canvas banner. */
+.wf-backend-banner { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); white-space: nowrap; }
+.wf-bc { max-width: min(640px, 94vw); }
+.wf-bc-row { gap: 4px; padding: 8px 10px; }
+.wf-bc-row.ready { opacity: 0.75; }
+.wf-bc-row .row { gap: 6px; flex-wrap: wrap; }
+.wf-bc-row .pg-note:empty { display: none; }
+.ok-text { color: #2b8a3e; }
 /* A block in a tab of its own (block-view.ts). */
 .wf-block-view { display: flex; flex-direction: column; height: 100vh; }
 .wf-block-view > .warn[hidden], .wf-block-note:empty { display: none; }
