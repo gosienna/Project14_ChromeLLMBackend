@@ -51,7 +51,7 @@ export const PAGE_METHODS = [
 
 /** Methods the block's api calls on the canvas page (runtime.handler). */
 export const BLOCK_METHODS = [
-  "llm", "read", "log",
+  "llm", "llm.roles", "read", "log",
   "data.get", "data.set",
   "vars.get", "vars.set", "vars.list", "vars.define", "vars.delete",
   "files.list", "files.get", "files.dataUrl", "files.save", "files.delete",
@@ -214,7 +214,7 @@ const shim = (run: BlockRunInfo, modules: Record<string, string | null>) => `(()
     block: { id: run.id, title: run.title, mode: run.mode },
     running: run.running,
     current: () => (run.running && !ended ? { id: run.id, title: run.title, input: run.input } : null),
-    llm: (input) => call("llm", input),
+    llm: Object.assign((input) => call("llm", input), { roles: () => call("llm.roles") }),
     read: (name) => call("read", name),
     log: (...a) => call("log", ...a),
     lib: (name) => {

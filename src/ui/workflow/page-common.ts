@@ -2,12 +2,13 @@
 // host, the backend fallback, and the "Ask first" tool prompt shown over the page.
 
 import { h } from "../dom";
+import type { BackendOption } from "../llm-client";
 import type { IoCardHost } from "./io-card";
 import { resolveFile, setVar, type Workflow } from "./model";
 import { getFileBlob } from "./store";
 
 /** The backend the user last picked in the playground, else the first one set up. */
-export function fallbackBackend(backends: Array<[string, string]>): string {
+export function fallbackBackend(backends: BackendOption[]): string {
   let saved: string | null = null;
   try {
     saved = localStorage.getItem("playground.backend");

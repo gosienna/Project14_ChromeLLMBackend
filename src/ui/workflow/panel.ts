@@ -8,6 +8,8 @@
 
 import { checkGeometry, effectiveMatches, MAX_PATTERNS, patternError, permissionOrigins } from "../../shared/page-blocks";
 import { h } from "../dom";
+import type { BackendOption } from "../llm-client";
+import { backendSelect, rolePicker, rolesButton, type RolePickerDeps } from "./llm-roles";
 import { ToolsPanel } from "../playground/tools-panel";
 import type { TestReport } from "./testing";
 import { ModulesTab } from "./modules-tab";
@@ -73,7 +75,7 @@ export interface PanelApi {
   select(scope: Scope): void;
   /** Save and redraw the canvas (and the panel, unless an editor is open). */
   commit(): void;
-  backends(): Array<[string, string]>;
+  backends(): BackendOption[];
   fallbackBackend(): string;
   runtime: Runtime;
   /** Run a block (a live one starts), at `where` if given (it moves there if it runs elsewhere). */
@@ -314,12 +316,16 @@ export class SidePanel {
   // ---- Components ---------------------------------------------------------------
 
   private backendSelect(value: string | undefined, inheritLabel: string, onchange: (v: string | undefined) => void) {
-    const options = this.api.backends();
-    const sel = h("select", { "aria-label": "Backend", onchange: () => onchange(sel.value || undefined) },
-      h("option", { value: "" }, inheritLabel),
-      ...options.map(([id, label]) => h("option", { value: id, selected: id === value }, label)),
-      ...(value && !options.some(([id]) => id === value) ? [h("option", { value, selected: true }, `${value} (not set up)`)] : []));
-    return sel;
+    return backendSelect(this.api.backends(), value, inheritLabel, onchange);
+  }
+
+  /** What the role pickers need: the workflow, the backend choices, and the page's commit. */
+  private get roleDeps(): RolePickerDeps {
+    return { wf: () => this.api.wf(), options: () => this.api.backends(), fallback: () => this.api.fallbackBackend(), commit: () => this.api.commit() };
+  }
+
+  private llmsField(scope: Scope) {
+    return h("div", { class: "wf-field" }, h("span", { class: "small muted" }, scope === GLOBAL ? "LLM roles (blocks inherit them)" : "LLM roles"), rolePicker(this.roleDeps, scope));
   }
 
   private renderComponents() {
@@ -362,6 +368,7 @@ export class SidePanel {
           else delete wf.defaultBackend;
           this.api.commit();
         })),
+      this.llmsField(GLOBAL),
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Run blocks in (unless a block says otherwise)"),
         this.locationSelect(wf.blockLocation ?? "panel", null, (v) => {
           if (v && v !== "panel") wf.blockLocation = v;
@@ -437,6 +444,7 @@ export class SidePanel {
           else delete block.backend;
           this.api.commit();
         })),
+      this.llmsField(block.id),
       h("div", { class: "row" },
         h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Runs in"), location),
         h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Shows"), ui)),
@@ -1188,6 +1196,7 @@ export class SidePanel {
         h("span", { class: "pg-spacer" }),
         h("button", { type: "button", title: "Show it under its node on the canvas (it keeps running)", onclick: () => this.api.runBlock(block.id, "canvas") }, "To canvas"),
         h("button", { type: "button", title: "Run it in a tab of its own (it restarts there)", onclick: () => this.api.runBlock(block.id, "tab") }, "To its tab"),
+        rolesButton(this.roleDeps, block.id, "app"),
         h("button", { type: "button", class: "danger", title: "Stop this block", onclick: () => this.api.stopBlock(block.id) }, "Stop"));
     } else {
       const runnable = !!blockEntry(block) && !wf.untrusted;
@@ -1195,7 +1204,9 @@ export class SidePanel {
         h("button", { type: "button", class: "primary", disabled: !hasUi(block), title: hasUi(block) ? "Show its index.html without running it" : "This block has no UI (index.html)", onclick: () => void this.api.previewBlock(block.id) }, "Preview"),
         h("button", { type: "button", disabled: !runnable, title: "Run it here, in the side panel", onclick: () => this.api.runBlock(block.id, "panel") }, blockMode(block) === "live" ? "Start here" : "Run here"),
         h("button", { type: "button", disabled: !runnable, title: "Run it in a tab of its own", onclick: () => this.api.runBlock(block.id, "tab") }, "In its tab"),
-        full);
+        full,
+        h("span", { class: "pg-spacer" }),
+        rolesButton(this.roleDeps, block.id, "app"));
     }
     const errors = frame?.errors.length && !away ? h("pre", { class: "small warn-text wf-run-error" }, frame.errors.slice(-3).join("\n")) : "";
     // The block's own UI (a frame laid over the slot), or its I/O card.

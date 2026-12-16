@@ -8,6 +8,7 @@
 
 import { h } from "../dom";
 import type { BlockState } from "./runtime";
+import { rolesButton, type RolePickerDeps } from "./llm-roles";
 import { describeMatches } from "../../shared/page-blocks";
 import { blockEntry, blockLocation, blockMode, RUN_LOCATIONS, clampUiSize, DEFAULT_UI_SIZE, GLOBAL, hasUi, LOCATION_LABEL, previewValue, sequenceNumbers, type BlockLocation, type Component, type Scope, type Block, type UiSize, type Variable, type Workflow } from "./model";
 
@@ -28,6 +29,8 @@ export interface CanvasEvents {
   /** The user resized a block's UI area. */
   resizeUi(id: string, size: UiSize): void;
   viewChanged(view: Workflow["view"]): void;
+  /** The LLM roles picker's needs ("LLMs ▾" on each node). */
+  roles: RolePickerDeps;
 }
 
 /** Where the page shows a block now, for its node. */
@@ -190,7 +193,8 @@ export class Canvas {
         active && (live || state === "waiting" || info.elsewhere)
           ? h("button", { type: "button", class: "small danger", onclick: stop }, "Stop")
           : h("button", { type: "button", class: "small primary", disabled: active || !entry, title: `${live ? "Start" : "Run"} it in ${LOCATION_LABEL[home].toLowerCase()}`, onclick: (e: Event) => runIn(e) }, live ? "Start" : "Run"),
-        menu),
+        menu,
+        rolesButton(this.on.roles, block.id, "canvas")),
       info.uiArea ? this.uiArea(block) : "",
       handle);
     if (info.uiArea) el.style.width = `${Math.max(NODE_W, (block.uiSize ?? DEFAULT_UI_SIZE).width + 16)}px`;

@@ -169,7 +169,7 @@ export class TestSession {
 
   /** Calls that go to the real api: reads, and the kinds the test made real. */
   private passesThrough(method: string): boolean {
-    if (method === "read" || method === "modules.code") return true;
+    if (method === "read" || method === "modules.code" || method === "llm.roles") return true;
     if (method === "llm") return this.real.has("llm");
     if (method === "tool") return false; // mocks, then module tools, then real if allowed (fake())
     if (method.startsWith("tabs.")) return this.real.has("tabs");

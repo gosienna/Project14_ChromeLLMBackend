@@ -31,6 +31,7 @@ import {
   getSite,
   getUsage,
   originPattern,
+  splitBackendId,
   toolRoundLimit,
   updateSite,
   type Settings,
@@ -47,7 +48,7 @@ import { hostConnected, hostExists, hostReady, onHostDisconnect, onHostMessage, 
 import { diag } from "./diag-log";
 import { errInfo, type DiagDump } from "../shared/diag";
 import { TokenRateLimiter, exceedsDailyTokenCap, idleCloseIn, providerTokensThisMonth, siteTokensToday } from "./limits";
-import { configuredLocalModel, listModels, parseModelId } from "./models";
+import { configuredLocalModel, isKnownModel, listModels, parseModelId } from "./models";
 import { refreshProviderModels, type RefreshDeps } from "./model-refresh";
 import { findMergedCloudModel, getProviderModelLists } from "../shared/provider-models";
 import type { CloudModel } from "../shared/cloud-models";
@@ -222,7 +223,9 @@ chrome.runtime.onConnect.addListener((port) => {
 
 // ---- Backend resolution ---------------------------------------------------
 
-async function backendSpec(id: string, settings: Settings): Promise<BackendSpec> {
+async function backendSpec(backendId: string, settings: Settings): Promise<BackendSpec> {
+  // "<provider>:<model>" names a model; a bare provider id runs the one chosen in settings.
+  const { provider: id, model: named } = splitBackendId(backendId);
   if (id === "local") {
     const model = configuredLocalModel(settings);
     return { kind: "local", model, engine: settings.local.enginePin[model.id] ?? "auto", reasoning: settings.local.reasoning };
@@ -236,10 +239,13 @@ async function backendSpec(id: string, settings: Settings): Promise<BackendSpec>
   }
   const apiKey = (await getKey(id)) ?? "";
   if (provider.keyRequired && !apiKey) throw new LLMError("NotAllowedError", `No API key set for ${provider.name}`);
-  const model = (cfg?.model || provider.defaultModel || (id === "ollama" ? settings.ollama.models[0] : "") || "").trim();
+  const configured = (cfg?.model || provider.defaultModel || (id === "ollama" ? settings.ollama.models[0] : "") || "").trim();
+  const lists = await getProviderModelLists();
+  const model = named ?? configured;
   if (!model) throw new LLMError("DataError", `Choose a model for ${provider.name} in settings`);
+  if (named && !isKnownModel(id, named, configured, lists, settings.ollama.models)) throw new LLMError("DataError", `Unknown model ${named} for ${provider.name}`);
   // A model only the provider's fetched list knows: pass its context and output limits to the host.
-  const info = findMergedCloudModel(id, model, (await getProviderModelLists())[id]);
+  const info = findMergedCloudModel(id, model, lists[id]);
   return { kind: "cloud", provider, model, apiKey, ...(info?.discovered ? { info } : {}) };
 }
 
@@ -324,7 +330,8 @@ async function toolResult(conn: PageConn, req: Extract<PageRequest, { kind: "too
   await sendToHost({ ...base, rid: rid(conn, req.id), req: { ...req, target: rid(conn, req.target) } });
 }
 
-function checkProviderCap(usage: UsageEntry[], backend: string, est: number, settings: Settings) {
+function checkProviderCap(usage: UsageEntry[], backendId: string, est: number, settings: Settings) {
+  const backend = splitBackendId(backendId).provider;
   const cfg = settings.providers[backend];
   if (backend === "local" || !cfg || cfg.monthlyTokenUnlimited || !cfg.monthlyTokenCap) return;
   if (providerTokensThisMonth(usage, backend, Date.now()) + est > cfg.monthlyTokenCap) {
@@ -502,9 +509,11 @@ async function handlePlaygroundRequest(conn: PageConn, req: PageRequest, backend
     case "info":
     case "create": {
       // "local:<catalog id>" names one downloaded model; "local" is the configured one.
+      // A cloud "<provider>:<model>" goes to the host under the provider id, so spend caps and
+      // the usage log (keyed by provider) count it.
       const backends = backend.startsWith("local:")
         ? (await chosenBackend(backend, localSite, settings)).backends
-        : [{ id: backend, spec: await backendSpec(backend, settings) }];
+        : [{ id: splitBackendId(backend).provider, spec: await backendSpec(backend, settings) }];
       return forward(conn, req, { ...base, backends });
     }
     case "prompt":

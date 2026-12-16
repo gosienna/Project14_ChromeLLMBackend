@@ -53,7 +53,7 @@ import { getModule, listModules, updateModule } from "../../shared/module-store"
 import { moduleRef, moduleToolDecls, moduleSize, validateTool, type BankModule } from "../../shared/modules";
 import { addModuleFromUrls } from "../module-bank";
 import { activeModules, setModuleActive } from "../workflow/model";
-import { varDefinition } from "../workflow/model";
+import { setLlmRoles, varDefinition, visibleLlmRoles } from "../workflow/model";
 import type { TestOptions, TestReport } from "../workflow/testing";
 
 type Args = Record<string, unknown>;
@@ -79,8 +79,10 @@ export interface WorkflowHost {
   previewBlock(blockId: string): Promise<string>;
   /** Run *.test.js files (workflow/testing.ts) and report each test with mapped error locations. */
   runTests?(opts: TestOptions): Promise<TestReport>;
-  /** Backend ids the user has configured. */
+  /** Backend ids the user has configured ("local", "local:<id>", a provider, "<provider>:<model>"). */
   backends(): Promise<string[]>;
+  /** The same, with labels and provider groups, for llm_backends. */
+  backendChoices?(): Promise<Array<[id: string, label: string, group?: string]>>;
   /** A file's bytes (only file_info's image size reads them; the model never gets bytes). */
   fileBlob(fileId: string): Promise<Blob | undefined>;
   /** Delete a visible file (metadata and bytes) and commit. */
@@ -171,6 +173,7 @@ export function describeWorkflow(wf: Workflow, current: Scope, where?: WorkflowH
     description: wf.description,
     currentScope: current === GLOBAL ? "global" : current,
     defaultBackend: wf.defaultBackend ?? null,
+    ...(wf.llms ? { llms: wf.llms } : {}),
     blockLocation: wf.blockLocation ?? "panel",
     globals: brief(wf, GLOBAL),
     globalFiles: briefFiles(wf, GLOBAL),
@@ -188,6 +191,7 @@ export function describeWorkflow(wf: Workflow, current: Scope, where?: WorkflowH
         location: blockLocation(wf, s),
         ...(where?.(s.id) ? { runningIn: where(s.id)!.at } : {}),
         backend: s.backend ?? null,
+        ...(visibleLlmRoles(wf, s.id).length ? { llms: Object.fromEntries(visibleLlmRoles(wf, s.id).map((r) => [r.role, r.id])) } : {}),
         startUrl: s.startUrl ?? null,
         ...(s.page ? { page: { matches: s.page.matches, start: s.page.start ?? "button", ...(s.page.surface ? { surface: s.page.surface } : {}), activeOnPages: !!s.page.enabled } } : {}),
         ...(s.skills?.length ? { skills: s.skills } : {}),
@@ -213,6 +217,26 @@ const PAGE_ARGS = {
     description: "Where its frame sits on the page (it is transparent and borderless: its index.html draws everything). place: fixed to the window {top,right,bottom,left,width,height} as CSS lengths (px, %, vh, vw); anchor: {selector, side: after|before|inline|overlay, offset} next to an element; drag: false to stop the user moving it; z; hidden. Default: bottom-right, 360px × 480px. Change it while running with api.page.surface.move().",
   },
 };
+const LLMS = {
+  type: "object",
+  additionalProperties: { type: "string" },
+  description: 'LLM roles: { role: backend id } (ids from llm_backends, e.g. "anthropic:claude-opus-5-5"); "" removes a role. Code picks one with api.llm({ prompt, use: "role" }); the role "chat" is what this scope\'s chat runs on (from your next message). Role names: lowercase letters, digits, _ or -.',
+};
+
+/** Apply an `llms` argument to `scope`'s roles, checking each id is set up here. */
+async function applyLlms(h: WorkflowHost, scope: Scope, v: unknown) {
+  if (v === undefined) return;
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error('llms is { role: backend id } ("" removes)');
+  const ids = await h.backends();
+  const changes: Record<string, string> = {};
+  for (const [role, id] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof id !== "string") throw new Error(`llms.${role} is a backend id`);
+    if (id && !ids.includes(id)) throw new Error(`Backend "${id}" is not set up; call llm_backends for the ids (e.g. ${ids.slice(0, 12).join(", ")})`);
+    changes[role] = id;
+  }
+  setLlmRoles(h.get(), scope, changes);
+}
+
 const MODE = { type: "string", enum: [...BLOCK_MODES], description: "once (default): runs to an output (api.done, or main.js's return value), in run order; live: keeps running until stopped (listeners: timers, api.vars.watch)" };
 
 /** pageMatches / pageStart / pageSurface from a tool call. New patterns switch the block off (the user switches it on). */
@@ -255,12 +279,26 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     },
   },
   {
+    name: "llm_backends",
+    group: "workflow",
+    confirm: false,
+    defaultEnabled: true,
+    description: 'The backends and models set up here, as ids for block_update / workflow_update (backend, llms). "local:<id>" is a downloaded local model; a bare provider id ("anthropic") runs the model chosen in the user\'s settings; "<provider>:<model>" names one model.',
+    inputSchema: obj({}),
+    run: async (_args, ctx) => {
+      const h = host(ctx);
+      const choices = h.backendChoices ? await h.backendChoices() : (await h.backends()).map((id) => [id, id] as [string, string]);
+      return { backends: choices.map(([id, label, group]) => ({ id, label, ...(group ? { provider: group } : {}) })) };
+    },
+  },
+  {
     name: "workflow_update",
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Change the workflow: name, description, and where its blocks run unless a block says otherwise (blockLocation: canvas, panel or tab; default panel).",
+    description: "Change the workflow: name, description, where its blocks run unless a block says otherwise (blockLocation: canvas, panel or tab; default panel), and workflow-wide LLM roles (llms) that every block inherits unless it sets its own.",
     inputSchema: obj({
+      llms: LLMS,
       name: { type: "string" },
       description: { type: "string" },
       blockLocation: { type: "string", enum: [...RUN_LOCATIONS], description: "canvas (under each node), panel (the side panel's App tab) or tab (each block in a browser tab of its own)" },
@@ -275,8 +313,9 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
         if (args.blockLocation === "panel") delete wf.blockLocation;
         else wf.blockLocation = args.blockLocation;
       }
+      await applyLlms(h, GLOBAL, args.llms);
       h.commit();
-      return { ok: true, name: wf.name, blockLocation: wf.blockLocation ?? "panel" };
+      return { ok: true, name: wf.name, blockLocation: wf.blockLocation ?? "panel", ...(wf.llms ? { llms: wf.llms } : {}) };
     },
   },
   {
@@ -315,13 +354,14 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     confirm: false,
     defaultEnabled: true,
     description:
-      "Change a block: title, instruction, mode (once/live), the backend its api.llm() calls use, a start URL opened in a new tab before its code starts, whether to close its tabs afterwards, where it runs (location: canvas, panel, tab) and what it shows there (ui: card = generated from its I/O variables, custom = its own index.html). Pass an empty string to clear backend, startUrl or location.",
+      "Change a block: title, instruction, mode (once/live), the backend its api.llm() calls use, its LLM roles (llms: a backend · model per role, for api.llm({ use }) and its chat), a start URL opened in a new tab before its code starts, whether to close its tabs afterwards, where it runs (location: canvas, panel, tab) and what it shows there (ui: card = generated from its I/O variables, custom = its own index.html). Pass an empty string to clear backend, startUrl or location.",
     inputSchema: obj({
       block: BLOCK,
       title: { type: "string" },
       instruction: { type: "string" },
       mode: MODE,
-      backend: { type: "string", description: "Backend id (see workflow_get / the backend picker); empty = inherit the workflow default" },
+      backend: { type: "string", description: "Backend id (from llm_backends); empty = inherit the workflow default" },
+      llms: LLMS,
       startUrl: { type: "string", description: "http(s) URL" },
       closeTabsAfter: { type: "boolean" },
       ui: { type: "string", enum: [...BLOCK_UIS], description: "card (inputs and outputs, the default without an index.html) or custom (its index.html, the default with one)" },
@@ -363,9 +403,10 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
         else delete block.startUrl;
       }
       if (typeof args.closeTabsAfter === "boolean") block.closeTabsAfter = args.closeTabsAfter;
+      await applyLlms(h, block.id, args.llms);
       applyPageArgs(block, args);
       h.commit();
-      return { ok: true, id: block.id, ...pageNote(block) };
+      return { ok: true, id: block.id, ...(block.llms ? { llms: block.llms } : {}), ...pageNote(block) };
     },
   },
   {

@@ -7,7 +7,8 @@
 // same port as the playground; tools and blocks run from this page.
 
 import { h, send as uiSend } from "../dom";
-import { backendOptions, LlmClient } from "../llm-client";
+import { backendOptions, LlmClient, type BackendOption } from "../llm-client";
+import { PROVIDER_MODELS_KEY } from "../../shared/provider-models";
 import { modeTabs } from "../modes";
 import { inPanel, panelHref, unpanelledUrl } from "../embed";
 import { ToolsPanel } from "../playground/tools-panel";
@@ -35,7 +36,8 @@ import {
   isRunLocation,
   removeEdge,
   removeBlock,
-  resolveBackend,
+  resolveLlm,
+  CHAT_ROLE,
   scopeLabel,
   type BlockLocation,
   type Scope,
@@ -63,7 +65,7 @@ const id = params.get("id") ?? "";
 
 let wf: Workflow;
 let scope: Scope = GLOBAL;
-let backends: Array<[string, string]> = [];
+let backends: BackendOption[] = [];
 /** The module bank without code, for the system prompt; refreshed when it changes. */
 let bank: BankModule[] = [];
 /** The skill bank, for block chats' prompts and skill tools; refreshed when it changes. */
@@ -138,7 +140,8 @@ function select(next: Scope) {
 // ---- Backends -------------------------------------------------------------------
 
 const fallbackBackend = () => pickBackend(backends);
-const backendFor = (s: Scope) => resolveBackend(wf, s, fallbackBackend());
+/** What a scope's chat runs on: its chat role, else its backend. */
+const backendFor = (s: Scope) => resolveLlm(wf, s, CHAT_ROLE, fallbackBackend());
 
 // ---- Where blocks run ---------------------------------------------------------------
 
@@ -421,6 +424,7 @@ const workflowHost: WorkflowHost = {
   previewBlock: (blockId) => previewBlock(blockId),
   runTests: (opts) => runTests(opts),
   backends: async () => backends.map(([b]) => b),
+  backendChoices: async () => backends,
   fileBlob: (fileId) => getFileBlob(wf.id, fileId),
   deleteFile: (s, name) => deleteFile(wf, s, name, commit),
   modulesChanged: () => modulesChanged(),
@@ -517,7 +521,7 @@ Example live block "Grammar check": var_define text (io input, type longtext), v
 To feed one block's output into another live block, use a global variable: the first writes it (api.vars.set), the second watches it (api.vars.watch).
 The api:
 - api.input: the previous blocks' output (a list when several feed this one); api.block: { id, title, mode }; api.running: false in a preview (block_preview shows a UI without running it: done, tools and tabs refuse)
-- await api.llm("prompt") or api.llm({ system, messages, prompt, images, temperature }) → reply text, on the block's backend. The block's skills (chosen by the user in its Skills tab) are added to the system prompt in full; skill scripts aren't available there. images: up to 8 PNG/JPEG/WebP/GIF, each a file name (api.files / Data tab), a data: URL, a Blob or bytes. Text-only backends refuse images. In a live block the calls run one at a time and at most 30 a minute: debounce listeners.
+- await api.llm("prompt") or api.llm({ system, messages, prompt, images, temperature, use }) → reply text, on the block's backend; use: "role" runs it on one of the block's LLM roles instead (each role is a backend · model the user picks: its settings, or LLMs ▾ where it runs; set them with block_update llms, ids from llm_backends), e.g. a fast model for chat-like answers and a strong one for extraction. api.llm.roles() → { role: backend id }. Never put model ids in code: name a role. The block's skills (chosen by the user in its Skills tab) are added to the system prompt in full; skill scripts aren't available there. images: up to 8 PNG/JPEG/WebP/GIF, each a file name (api.files / Data tab), a data: URL, a Blob or bytes. Text-only backends refuse images. In a live block the calls run one at a time and at most 30 a minute: debounce listeners.
 - Variables (small JSON values the user watches): await api.in(name) / api.vars.get(name) → value or null; await api.out(name, value) / api.vars.set(name, value) (an unknown name becomes a new dynamic private variable; a typed variable refuses a value of another type); api.vars.watch(name, (value) => …) calls back now and on every change (from the user, a card, another block, the chat) and returns an unsubscribe function; api.vars.define(name, { kind, io, type, options, initial, description, global }); api.vars.list(); api.vars.delete(name). Dynamic variables reset to their initial value when their block runs (global ones: when the whole workflow runs); persistent ones keep their value.
 - Datasets (JSON collections): await api.data.get(name) / api.data.set(name, value); api.data.watch(name, cb)
 - Files (images, audio, PDFs, any binary): await api.files.save(name, data, mime?) where data is a Blob, bytes, a data: URL or base64; api.files.get(name) → Blob; api.files.dataUrl(name) → "data:…" (e.g. img.src = await api.files.dataUrl("shot.png")); api.files.list(); api.files.delete(name). Name them with an extension. Blocks can't download files: the user downloads them from the Data tab.
@@ -570,6 +574,7 @@ The workflow now: ${summary.length > 6000 ? `${summary.slice(0, 6000)}… (call 
 
 const canvas = new Canvas({
   select,
+  roles: { wf: () => wf, options: () => backends, fallback: () => fallbackBackend(), commit },
   moveBlock: () => sync.schedule(),
   addBlock: (position) => {
     const block = addBlock(wf, { position });
@@ -607,6 +612,7 @@ const chat = new WorkflowChat({
   scope: () => scope,
   label: (s) => (s === GLOBAL ? "Workflow" : (wf.blocks.find((x) => x.id === s)?.title ?? "Block")),
   backend: backendFor,
+  roles: { wf: () => wf, options: () => backends, fallback: () => fallbackBackend(), commit },
   systemPrompt,
   toolOptions,
   moduleTools: () => activeModuleTools(wf),
@@ -767,7 +773,7 @@ async function start() {
     });
   });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !("settings" in changes)) return;
+    if (area !== "local" || !("settings" in changes || PROVIDER_MODELS_KEY in changes)) return;
     void backendOptions(client).then((b) => {
       backends = b;
       panel.render();

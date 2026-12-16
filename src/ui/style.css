@@ -382,6 +382,21 @@ body:has(.wf-app-full) .wf-frame-layer { z-index: 11; }
 .wf-run-menu > summary::-webkit-details-marker { display: none; }
 .wf-run-menu-list { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 3; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 15%); white-space: nowrap; }
 .wf-run-menu-list button { text-align: left; }
+/* LLM roles (llm-roles.ts): the picker, and "LLMs ▾" as a popover next to a block's Run / Stop. */
+.wf-llm-roles { gap: 6px; }
+.wf-llm-role, .wf-llm-add { gap: 6px; flex-wrap: nowrap; }
+.wf-llm-role > code { min-width: 64px; }
+.wf-llm-role > select { flex: 1; min-width: 0; max-width: 320px; }
+.wf-llm-add > input { flex: 0 1 140px; min-width: 80px; }
+.wf-llm-add > select { flex: 1 1 140px; min-width: 100px; max-width: 220px; }
+.wf-llm-add > button { white-space: nowrap; }
+.wf-llm-roles .pg-note:empty { display: none; }
+.wf-llms { position: relative; }
+.wf-llms > summary { list-style: none; cursor: pointer; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
+.wf-llms > summary::-webkit-details-marker { display: none; }
+.wf-llm-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; width: 380px; max-width: 90vw; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 15%); cursor: default; }
+.wf-chat-heading { gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.wf-chat-heading > select { max-width: 240px; font-size: inherit; }
 /* A block in a tab of its own (block-view.ts). */
 .wf-block-view { display: flex; flex-direction: column; height: 100vh; }
 .wf-block-view > .warn[hidden], .wf-block-note:empty { display: none; }

@@ -95,7 +95,7 @@
   <text x="48" y="417" class="m">const prev = api.input;              <tspan class="c">// predecessors' outputs</tspan></text>
   <text x="48" y="434" class="m">const page = await api.tool("get_page_text", {});</text>
   <text x="48" y="451" class="m">const prompt = await api.read("prompt.txt");</text>
-  <text x="48" y="468" class="m">const summary = await api.llm(prompt + page);</text>
+  <text x="48" y="468" class="m">const summary = await api.llm({ prompt: prompt + page, use: "extract" });</text>
   <text x="48" y="485" class="m">const { clean } = await api.lib("utils.js");</text>
   <text x="48" y="502" class="m">const notes = (await api.data.get("notes")) ?? [];</text>
   <text x="48" y="519" class="m">await api.data.set("notes", [...notes, clean(summary)]);</text>
@@ -108,8 +108,8 @@
   <text x="48" y="630" class="b">api in every block (code and UI)</text>
   <text x="48" y="650" class="m">input block running</text>
   <text x="200" y="650" class="t">predecessors' outputs · { id, title, mode } · false in a preview</text>
-  <text x="48" y="668" class="m">llm(prompt)</text>
-  <text x="200" y="668" class="t">block's backend + its skills in full; images; live: 30/min</text>
+  <text x="48" y="668" class="m">llm(prompt) roles</text>
+  <text x="200" y="668" class="t">backend, or a role (use) = backend · model; skills; images; 30/min live</text>
   <text x="48" y="686" class="m">tool(name, args)</text>
   <text x="200" y="686" class="t">extension and module tools, never workflow tools; prompts</text>
   <text x="200" y="702" class="t">the user unless auto-run is on</text>

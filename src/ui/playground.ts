@@ -12,6 +12,7 @@ import type { ToolCard } from "./chat/tool-card";
 import { showUsage } from "./chat/usage";
 import { h, send as uiSend } from "./dom";
 import { backendOptions, LlmClient, type Handlers, type Request } from "./llm-client";
+import { backendOptionNodes } from "./workflow/llm-roles";
 import { modeTabs } from "./modes";
 import "./embed";
 import { revokeImages } from "./remote-image";
@@ -114,7 +115,7 @@ async function loadBackends() {
     /* storage unavailable */
   }
   backendId = options.some(([id]) => id === saved) ? saved! : options[0][0];
-  backendSel.replaceChildren(...options.map(([id, label]) => h("option", { value: id, selected: id === backendId }, label)));
+  backendSel.replaceChildren(...backendOptionNodes(options, backendId));
 }
 
 async function describeBackend() {

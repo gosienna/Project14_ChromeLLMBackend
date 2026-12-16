@@ -21,7 +21,7 @@ import { getSkills } from "../../shared/skill-store";
 import { describeMatches, pageMatches } from "../../shared/page-blocks";
 import { inlineSkills } from "../../shared/skills";
 import { blobToDataUrl, bytesToBase64, deleteFile, describeFile, readFile, saveFile, sniffImageMime, toBlob } from "./data-files";
-import { blockEntry, blockLocation, blockMode, blockSkills, GLOBAL, predecessors, resolveBackend, resetVars, resolveComponent, resolveVar, runOrder, setVar, defineVar, deleteVar, visibleFiles, visibleVars, previewValue, varDefinition, type Block, type BlockLocation, type UiSize, writeComponent, type RunRecord, type Scope, type Workflow } from "./model";
+import { blockEntry, blockLocation, blockMode, blockSkills, GLOBAL, predecessors, resolveLlm, visibleLlmRoles, resetVars, resolveComponent, resolveVar, runOrder, setVar, defineVar, deleteVar, visibleFiles, visibleVars, previewValue, varDefinition, type Block, type BlockLocation, type UiSize, writeComponent, type RunRecord, type Scope, type Workflow } from "./model";
 
 type Args = Record<string, unknown>;
 
@@ -130,16 +130,16 @@ const fmt = (a: unknown[]) =>
     .join(" ")
     .slice(0, MAX_LOG_LINE);
 
-/** Normalize api.llm()'s argument: a prompt string, or { prompt | messages, system?, temperature? }. */
 /**
  * api.llm()'s argument as messages. `images` (on the prompt, or on user entries of `messages`)
  * stay unresolved here: `imageRefs` maps a message's index in [...history, last] to its image
  * references (file names, data: URLs, Blobs, bytes), which the runtime turns into base64.
  */
-export function llmInput(input: unknown): { history: ChatMessage[]; last: ChatMessage; temperature?: number; imageRefs?: Record<number, unknown[]> } {
+export function llmInput(input: unknown): { history: ChatMessage[]; last: ChatMessage; temperature?: number; use?: string; imageRefs?: Record<number, unknown[]> } {
   if (typeof input === "string") return { history: [], last: { role: "user", content: input } };
-  if (!input || typeof input !== "object") throw new Error("api.llm() takes a prompt string or { prompt | messages, images, system, temperature }");
-  const o = input as { prompt?: unknown; messages?: unknown; system?: unknown; temperature?: unknown; images?: unknown };
+  if (!input || typeof input !== "object") throw new Error("api.llm() takes a prompt string or { prompt | messages, images, system, temperature, use }");
+  const o = input as { prompt?: unknown; messages?: unknown; system?: unknown; temperature?: unknown; images?: unknown; use?: unknown };
+  if (o.use !== undefined && (typeof o.use !== "string" || !o.use)) throw new Error("use is the name of one of the block's LLM roles");
   const messages: ChatMessage[] = [];
   const refs: Record<number, unknown[]> = {};
   const takeImages = (v: unknown, role: string) => {
@@ -168,7 +168,7 @@ export function llmInput(input: unknown): { history: ChatMessage[]; last: ChatMe
   const last = messages.pop();
   if (!last || last.role !== "user") throw new Error("api.llm() needs a prompt (the last message must be from the user)");
   const temperature = typeof o.temperature === "number" ? Math.min(2, Math.max(0, o.temperature)) : undefined;
-  return { history: messages, last, ...(temperature === undefined ? {} : { temperature }), ...(Object.keys(refs).length ? { imageRefs: refs } : {}) };
+  return { history: messages, last, ...(temperature === undefined ? {} : { temperature }), ...(typeof o.use === "string" ? { use: o.use } : {}), ...(Object.keys(refs).length ? { imageRefs: refs } : {}) };
 }
 
 /** One api.llm() image reference as the backend's base64 input. */
@@ -354,8 +354,12 @@ export class Runtime {
         case "log":
           log(fmt(a));
           return null;
+        case "llm.roles":
+          return Object.fromEntries(visibleLlmRoles(wf(), scope).map((r) => [r.role, r.id]));
         case "llm": {
-          const call = () => this.llm(resolveBackend(wf(), scope, this.host.fallbackBackend()), a[0], scope);
+          // `use` names one of the block's LLM roles; the role is read now, so a change applies to the next call.
+          const backend = resolveLlm(wf(), scope, llmInput(a[0]).use, this.host.fallbackBackend());
+          const call = () => this.llm(backend, a[0], scope);
           return opts.gate ? opts.gate.run(call) : call();
         }
         case "read": {

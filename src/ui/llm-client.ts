@@ -2,7 +2,7 @@
 // the workflow canvas. Each request names its backend; keys never reach these pages.
 
 import { findModel } from "../shared/catalog";
-import { findCloudModel } from "../shared/cloud-models";
+import { findMergedCloudModel, getProviderModelLists, mergedCloudModels, type ProviderModelLists } from "../shared/provider-models";
 import { randomId, type DistributiveOmit, type ModelInfo, type PageRequest, type PageResponse, type PlaygroundEnvelope, type PortNotice, type UiPing } from "../shared/protocol";
 import { allProviders, getSettings } from "../shared/settings";
 import type { TraceEntry } from "./playground/raw";
@@ -300,21 +300,39 @@ export async function collectDiagnostics(client?: LlmClient): Promise<{ text: st
   return { text: `${header}\n\n${timeline(dumps)}`, dumps };
 }
 
-/** Every backend the extension UI can use, as [id, label]: downloaded local models, then enabled providers. */
-export async function backendOptions(client: LlmClient): Promise<Array<[string, string]>> {
-  const settings = await getSettings();
+/** One backend choice: [id, label, group]. The group is the provider (or "Local"), for an <optgroup>. */
+export type BackendOption = [id: string, label: string, group?: string];
+
+/**
+ * Every backend the extension UI can use: downloaded local models, then for each enabled provider
+ * its model from settings (the bare provider id) followed by every model it offers as
+ * "<provider>:<model>" (curated, fetched, and for Ollama the server's tags).
+ */
+export async function backendOptions(client: LlmClient): Promise<BackendOption[]> {
+  const [settings, lists] = await Promise.all([getSettings(), getProviderModelLists().catch(() => ({}) as ProviderModelLists)]);
   // Every downloaded local model ("local:<catalog id>"); the configured one is first.
   const local = await client.request<ModelInfo[]>({ kind: "models" }).promise.catch(() => [] as ModelInfo[]);
-  const options: Array<[string, string]> = local.map((m) => [m.id, `Local · ${m.name}`]);
+  const options: BackendOption[] = local.map((m) => [m.id, `Local · ${m.name}`, "Local"]);
   if (!local.some((m) => m.id === `local:${settings.local.modelId}`)) {
     // Not downloaded yet: "local" runs the configured model, which downloads on first message.
     const model = findModel(settings.local.modelId);
-    options.unshift(["local", `Local · ${model?.name ?? settings.local.modelId}`]);
+    options.unshift(["local", `Local · ${model?.name ?? settings.local.modelId}`, "Local"]);
   }
   for (const p of allProviders(settings)) {
     const cfg = settings.providers[p.id];
-    const id = cfg?.model || p.defaultModel;
-    if (cfg?.enabled) options.push([p.id, `${p.name} · ${findCloudModel(p.id, id)?.name ?? id}`]);
+    if (!cfg?.enabled) continue;
+    const id = cfg.model || p.defaultModel;
+    const models = mergedCloudModels(p.id, lists[p.id]).filter((m) => m.offered !== false && m.id !== id);
+    options.push([p.id, `${p.name} · ${findMergedCloudModel(p.id, id, lists[p.id])?.name ?? id} (settings)`, p.name]);
+    for (const m of models) options.push([`${p.id}:${m.id}`, `${p.name} · ${m.name}`, p.name]);
+    if (p.id === "ollama") {
+      for (const tag of settings.ollama.models) if (tag !== id && !models.some((m) => m.id === tag)) options.push([`ollama:${tag}`, `${p.name} · ${tag}`, p.name]);
+    }
   }
   return options;
+}
+
+/** A readable name for a backend id: its option label, else the id. */
+export function backendLabel(options: BackendOption[], id: string): string {
+  return options.find(([o]) => o === id)?.[1] ?? id;
 }

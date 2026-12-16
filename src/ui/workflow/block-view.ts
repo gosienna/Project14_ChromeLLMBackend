@@ -6,13 +6,14 @@
 // (presence.ts). Its saves merge with the workflow tab's (sync.ts).
 
 import { h } from "../dom";
-import { backendOptions, LlmClient } from "../llm-client";
+import { backendOptions, LlmClient, type BackendOption } from "../llm-client";
 import { seedBuiltins } from "../tools/registry";
 import { FrameLayer } from "./blocks";
 import { IoCard } from "./io-card";
 import { autoRuns, blockEntry, blockMode, blockUi, LOCATION_LABEL, type Block, type BlockLocation, type Workflow } from "./model";
 import { activeModulesWithCode } from "./modules";
 import { cardHost, confirmModal, fallbackBackend } from "./page-common";
+import { rolesButton } from "./llm-roles";
 import { claimBlock, Presence, workflowTabUrl } from "./presence";
 import { Runtime, type BlockState } from "./runtime";
 import { getWorkflow, onWorkflowChange, TAB_ID } from "./store";
@@ -25,7 +26,7 @@ const blockId = params.get("block") ?? "";
 const req = params.get("req");
 
 let wf: Workflow;
-let backends: Array<[string, string]> = [];
+let backends: BackendOption[] = [];
 let state: BlockState = "idle";
 let logs: string[] = [];
 const client = new LlmClient();
@@ -82,7 +83,8 @@ function render() {
       ? h("button", { type: "button", class: "danger", onclick: () => runtime.stopBlock(b.id) }, "Stop")
       : h("button", { type: "button", class: "primary", disabled: !blockEntry(b) || !!wf.untrusted, onclick: () => void run() }, live ? "Start" : "Run"),
     moveBtn("canvas"),
-    moveBtn("panel"));
+    moveBtn("panel"),
+    rolesButton({ wf: () => wf, options: () => backends, fallback: () => fallbackBackend(backends), commit }, b.id, "tab"));
   banner.hidden = !wf.untrusted;
   banner.textContent = wf.untrusted ? "This workflow was imported: nothing runs until its scripts are allowed in the workflow tab (Run tab → Allow scripts)." : "";
   const showFrame = !!frame && frame.kind === "html" && blockUi(b) === "custom";

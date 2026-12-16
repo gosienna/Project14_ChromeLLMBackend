@@ -131,6 +131,8 @@ export interface Block {
   position: { x: number; y: number };
   /** Backend id for api.llm() and this block's chat; unset inherits the workflow default. */
   backend?: string;
+  /** Named LLM roles: role -> backend id, for api.llm({ use: role }); "chat" is what its chat runs on. */
+  llms?: LlmRoles;
   /** "once" (default): runs to an output; "live": keeps running until stopped. */
   mode?: BlockMode;
   /** What it shows: the I/O card or its own UI (default: custom when it has index.html). */
@@ -201,6 +203,8 @@ export interface Workflow {
   updatedAt: number;
   view: { x: number; y: number; zoom: number };
   defaultBackend?: string;
+  /** Workflow-wide LLM roles; a block's own roles shadow them. */
+  llms?: LlmRoles;
   globals: Component[];
   /** Global files. */
   files?: FileMeta[];
@@ -259,7 +263,58 @@ export const LIMITS = {
   varBytes: 64_000,
   varsPerScope: 100,
   varDescriptionLength: 500,
+  llmRoles: 12,
 };
+
+/** Role name -> backend id ("local", "local:<id>", a provider, or "<provider>:<model>"). */
+export type LlmRoles = Record<string, string>;
+
+/** LLM role names: lowercase, digits, `_`, `-`; "default" is taken (no `use` means the block's backend). */
+export const LLM_ROLE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+/** The role a scope's chat runs on; unset: the scope's backend. */
+export const CHAT_ROLE = "chat";
+/** Backend ids: provider, then optionally ":" and a model id (which may hold ":" and "/"). */
+export const BACKEND_ID = /^[A-Za-z0-9_][A-Za-z0-9_:.\-/]{0,199}$/;
+
+/** Why `name` can't be an LLM role, or null. */
+export function llmRoleError(name: string): string | null {
+  if (!LLM_ROLE_NAME.test(name)) return `LLM role "${name}": use lowercase letters, digits, _ or -, starting with a letter (max 32)`;
+  if (name === "default") return `"default" is not a role name: api.llm() without use already runs on the block's backend`;
+  return null;
+}
+
+/** Check a roles map; returns a clean copy, or throws. */
+export function checkLlmRoles(v: unknown, where = "llms"): LlmRoles {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} is { role: backend id }`);
+  const out: LlmRoles = {};
+  const entries = Object.entries(v as Record<string, unknown>);
+  if (entries.length > LIMITS.llmRoles) throw new Error(`${where}: at most ${LIMITS.llmRoles} roles`);
+  for (const [name, id] of entries) {
+    const err = llmRoleError(name);
+    if (err) throw new Error(`${where}: ${err}`);
+    if (typeof id !== "string" || !BACKEND_ID.test(id)) throw new Error(`${where}.${name} is not a backend id`);
+    out[name] = id;
+  }
+  return out;
+}
+
+/**
+ * Set or clear roles in `scope` (GLOBAL: the workflow's): `{ role: id }` sets, `{ role: "" }` clears.
+ * Returns the scope's roles after the change.
+ */
+export function setLlmRoles(wf: Workflow, scope: Scope, changes: Record<string, string>): LlmRoles {
+  const owner: { llms?: LlmRoles } | undefined = scope === GLOBAL ? wf : findBlock(wf, scope);
+  if (!owner) throw new Error(`No block ${scope}`);
+  const next: LlmRoles = { ...(owner.llms ?? {}) };
+  for (const [name, id] of Object.entries(changes)) {
+    if (id === "") delete next[name];
+    else next[name] = id;
+  }
+  const clean = checkLlmRoles(next);
+  if (Object.keys(clean).length) owner.llms = clean;
+  else delete owner.llms;
+  return clean;
+}
 
 /** Component names: letters, digits, `_`, `-`, `.`; start with a letter or `_` (style.css, index.html, main). */
 export const COMPONENT_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
@@ -390,6 +445,30 @@ export function resolveBackend(wf: Workflow, scope: Scope, fallback: string): st
     if (b) return b;
   }
   return wf.defaultBackend || fallback;
+}
+
+/**
+ * The backend an api.llm() call or a chat uses. No `role`: `resolveBackend`. A role: the nearest
+ * scope that defines it (the block, its ancestors, then the workflow's roles). The chat role falls
+ * back to the scope's backend; any other undefined role is an error.
+ */
+export function resolveLlm(wf: Workflow, scope: Scope, role: string | undefined, fallback: string): string {
+  if (!role) return resolveBackend(wf, scope, fallback);
+  for (const s of scopeChain(wf, scope)) {
+    const id = (s === GLOBAL ? wf.llms : findBlock(wf, s)?.llms)?.[role];
+    if (id) return id;
+  }
+  if (role === CHAT_ROLE) return resolveBackend(wf, scope, fallback);
+  throw new Error(`No LLM role "${role}": add it in the block's settings (LLMs)`);
+}
+
+/** Every role `scope` resolves, nearest first, with the scope that defines it. */
+export function visibleLlmRoles(wf: Workflow, scope: Scope): Array<{ role: string; id: string; scope: Scope }> {
+  const out = new Map<string, { role: string; id: string; scope: Scope }>();
+  for (const s of scopeChain(wf, scope)) {
+    for (const [role, id] of Object.entries((s === GLOBAL ? wf.llms : findBlock(wf, s)?.llms) ?? {})) if (!out.has(role)) out.set(role, { role, id, scope: s });
+  }
+  return [...out.values()];
 }
 
 /** Create or replace a component in `scope`. Returns it. Throws on invalid input. */
@@ -1054,7 +1133,7 @@ const mergeFile = (b: FileMeta | undefined, l: FileMeta, s: FileMeta): FileMeta 
  */
 export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow): Workflow {
   const out: Workflow = { ...local };
-  for (const k of ["name", "description", "defaultBackend", "blockLocation", "modules", "untrusted", "autoRun", "edges"] as const) {
+  for (const k of ["name", "description", "defaultBackend", "llms", "blockLocation", "modules", "untrusted", "autoRun", "edges"] as const) {
     const v = pick(base[k], local[k], stored[k]);
     if (v === undefined) delete out[k];
     else (out as unknown as Record<string, unknown>)[k] = v;
@@ -1067,7 +1146,7 @@ export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow)
   out.blocks =
     mergeList(base.blocks, local.blocks, stored.blocks, (b) => b.id, (b, l, s) => {
       const m: Block = { ...l };
-      for (const k of ["title", "instruction", "position", "backend", "mode", "ui", "location", "uiSize", "startUrl", "closeTabsAfter", "skills", "page", "lastRun"] as const) {
+      for (const k of ["title", "instruction", "position", "backend", "llms", "mode", "ui", "location", "uiSize", "startUrl", "closeTabsAfter", "skills", "page", "lastRun"] as const) {
         const v = pick(b?.[k], l[k], s[k]);
         if (v === undefined) delete m[k];
         else (m as unknown as Record<string, unknown>)[k] = v;
