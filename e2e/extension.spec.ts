@@ -164,17 +164,45 @@ test("denied sites get NotAllowedError and report unavailable", async ({ context
   expect(r).toEqual({ availability: "unavailable", error: "NotAllowedError" });
 });
 
-test("per-origin concurrent session limit", async ({ context, sw }) => {
+test("per-origin concurrent session limit: evicts the least recently used idle session", async ({ context, sw }) => {
   await enable(sw, "always");
   const page = await context.newPage();
   await page.goto(PAGE);
-  const name = await page.evaluate(async () => {
+  const r = await page.evaluate(async () => {
     const LM = (window as any).LanguageModel;
-    await LM.create();
-    await LM.create();
-    try { await LM.create(); return "created"; } catch (e) { return (e as DOMException).name; }
+    const oldest = await LM.create();
+    const second = await LM.create();
+    await second.prompt("keep me"); // used more recently than `oldest`
+    const third = await LM.create(); // at the cap of 2: evicts `oldest` instead of failing
+    const err = async (s: any) => {
+      try { await s.prompt("x"); return "ok"; } catch (e) { return `${(e as DOMException).name}: ${(e as DOMException).message}`; }
+    };
+    return { oldest: await err(oldest), second: await second.prompt("still here"), third: await third.prompt("new") };
   });
-  expect(name).toBe("QuotaExceededError");
+  expect(r.oldest).toBe("InvalidStateError: Unknown or destroyed session");
+  expect(r.second).toContain("still here");
+  expect(r.third).toContain("new");
+});
+
+test("per-origin concurrent session limit: QuotaExceededError when every session is busy", async ({ context, sw }) => {
+  await enable(sw, "always");
+  const page = await context.newPage();
+  await page.goto(PAGE);
+  const r = await page.evaluate(async () => {
+    const LM = (window as any).LanguageModel;
+    const a = await LM.create();
+    const b = await LM.create();
+    const stop = new AbortController();
+    // The echo engine never answers "/hang", so both sessions stay mid-reply.
+    const hung = [a, b].map((s) => s.prompt("/hang", { signal: stop.signal }).catch((e: DOMException) => e.name));
+    await new Promise((res) => setTimeout(res, 300)); // let both prompts reach the host
+    let name = "created";
+    try { await LM.create(); } catch (e) { name = (e as DOMException).name; }
+    stop.abort();
+    return { name, hung: await Promise.all(hung) };
+  });
+  expect(r.name).toBe("QuotaExceededError");
+  expect(r.hung).toEqual(["AbortError", "AbortError"]);
 });
 
 test("revocation takes effect immediately", async ({ context, sw }) => {
