@@ -187,13 +187,15 @@ chrome.runtime.onConnect.addListener((port) => {
     reply(conn, { kind: "connected" });
     watchIdle(conn);
   } else if (port.name === "llm-playground") {
-    // The extension's own playground or workflow tab only; content scripts report the page's URL and origin.
+    // The extension's own playground or workflow page only; content scripts report the page's URL and origin.
+    // These pages may run in a tab or framed in the Chrome side panel, which has no tab. A
+    // playground connection's tabId only keys once-grants, which never apply to it, so -1 is fine.
     const url = sender?.url;
-    if (sender?.id !== chrome.runtime.id || !url || !EXTENSION_UI_URLS.some((u) => url.startsWith(u)) || !sender.tab?.id) {
+    if (sender?.id !== chrome.runtime.id || sender.origin !== PLAYGROUND_ORIGIN || !url || !EXTENSION_UI_URLS.some((u) => url.startsWith(u))) {
       port.disconnect();
       return;
     }
-    const opened = openConn(port, PLAYGROUND_ORIGIN, sender.tab.id, (conn, raw) => {
+    const opened = openConn(port, PLAYGROUND_ORIGIN, sender.tab?.id ?? -1, (conn, raw) => {
       if (__TEST__ && deafConns.has(conn.key)) return;
       // The page's liveness check: Chrome can stop the worker and leave the page a dead port.
       if ((raw as UiPing)?.type === "ping") return reply(conn, { kind: "pong" });
@@ -758,6 +760,9 @@ async function refreshModelsAtStartup(): Promise<void> {
 }
 
 // ---- Lifecycle ------------------------------------------------------------
+
+// The toolbar icon opens the Chrome side panel (ui/sidepanel.html). Set on every worker start.
+void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
 chrome.runtime.onInstalled.addListener(() => {
   void syncRegistrations();

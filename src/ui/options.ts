@@ -23,6 +23,7 @@ import {
 import { fmtMB, fmtTime, h, send } from "./dom";
 import { listModules } from "../shared/module-store";
 import { moduleBankView } from "./module-bank-view";
+import "./embed";
 import { grantLevel, withGrant, type GrantLevel } from "../shared/modules";
 
 const app = document.getElementById("app")!;
@@ -1001,8 +1002,8 @@ async function render() {
       h("p", { class: "muted" }, "Serves a language model to the websites you approve through the standard window.LanguageModel API."),
       h("nav", {},
         ...[["sites", "Sites"], ["backends", "Backends"], ["tools", "Tools"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
-        h("a", { href: "playground.html" }, "Playground →"),
-        h("a", { href: "workflows.html" }, "Workflows →"),
+        h("a", { href: "playground.html", class: "panel-hide" }, "Playground →"),
+        h("a", { href: "workflows.html", class: "panel-hide" }, "Workflows →"),
         h("a", { href: "privacy.html" }, "Privacy"))),
     ...parts,
   );

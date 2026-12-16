@@ -63,7 +63,7 @@ Code written for Chrome's native Prompt API runs unchanged on the extension, and
 | --- | --- |
 | **Models** | 86 local models from 0.26B to 122B parameters on Transformers.js, WebLLM, wllama (GGUF, WebGPU or CPU) or Chrome's built-in Gemini Nano, including vision and reasoning models; cloud models from Anthropic, OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Ollama or any OpenAI-compatible server, with the user's own keys (optionally locked with a passphrase) |
 | **For websites** | `window.LanguageModel` (Prompt API: sessions, streaming, abort, clone, tool calling), plus `window.localLLM` for model listing and choice, opt-in reasoning, web search with images, and module tools |
-| **Control** | Sites are off until enabled; consent per site (Always / Allow once / Deny); per-site backends, rate limits, session limits and daily token caps; monthly caps per provider; a usage log without prompt text; force stop from the popup |
+| **Control** | Sites are off until enabled; consent per site (Always / Allow once / Deny); per-site backends, rate limits, session limits and daily token caps; monthly caps per provider; a usage log without prompt text; force stop from the side panel |
 | **Playground** | A chat page inside the extension: any backend, image input, Markdown and LaTeX, raw request/response views with an editable next request, and the extension's own tools |
 | **Extension tools** | Browser automation on your tabs (snapshot, click, type, including rich editors, press keys, scroll, read pages, run scripts, console), web search (Tavily or a Google fallback), fetch and download, your own sandboxed JavaScript tools, and tools that let the model create tools |
 | **Workflow mode** | A canvas of blocks (code with an optional UI) that run once or live, with typed inputs and outputs, variables, datasets and files; each block runs on the canvas, in the side panel or in its own tab; an LLM chat that builds, runs and tests the workflow for you; export and import as `.workflow.json` / `.block.json` |
@@ -80,10 +80,10 @@ npm run build               # -> dist/
 ```
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose `dist/`.
-2. Open the extension's options page (toolbar icon → **Settings, models and usage**) and pick a local model. Optionally click **Download / load** to fetch the weights now. Otherwise they download on first use (Qwen2.5 0.5B, about 480 MB).
+2. Click the toolbar icon: the extension opens in Chrome's side panel, with **Site**, **Playground**, **Workflows** and **Settings** views (**Open in tab ↗** moves the current view to a tab). In **Settings**, pick a local model. Optionally click **Download / load** to fetch the weights now. Otherwise they download on first use (Qwen2.5 0.5B, about 480 MB).
 3. Optional: under **Cloud providers**, enable a provider, pick a model and paste your API key. The model picker and the **Models** tables list each provider's current and legacy models with input → output types, context size, reasoning, tool calling and list price (any other model id can be typed in). Defaults: Claude Haiku 5.5, GPT-6 Luna, Gemini 3.8 Flash, Grok 4.3, DeepSeek V4.1 Flash, OpenRouter Auto.
-4. To try it out, click the toolbar icon → **Open playground**. It's a chat page inside the extension. Pick the local model or any enabled provider, and attach, paste or drop images. Images work with cloud providers, Chrome's built-in model and local vision models (shown as `text+image→text` in the options). Replies render Markdown (headings, lists, tables, code, links) and LaTeX math (`$…$`, `\(…\)`, `$$…$$`, `\[…\]`, via bundled KaTeX); Session options can switch to plain text. Each reply has a **Raw** view with the exact request the model received and its raw response for every tool round, and **Show raw** previews the next request; **Edit JSON** lets you change it before sending. The **Tools** panel gives the model the extension's own tools: browser automation on your tabs, web search (Tavily with a key from options → Tools, or a Google results page as fallback), tools you write (sandboxed JavaScript), and registry tools that let the model create and edit tools. They're off until you enable them, risky ones ask before each run, and websites never get them. Playground conversations aren't tied to a website and aren't saved.
-5. For Workflow mode, click the toolbar icon → **Open workflows** (or the **Workflows** tab at the top of the playground). See [Workflow mode](#workflow-mode).
+4. To try it out, open the side panel's **Playground** view. It's a chat inside the extension, and its browser tools act on the page next to the panel. Pick the local model or any enabled provider, and attach, paste or drop images. Images work with cloud providers, Chrome's built-in model and local vision models (shown as `text+image→text` in the options). Replies render Markdown (headings, lists, tables, code, links) and LaTeX math (`$…$`, `\(…\)`, `$$…$$`, `\[…\]`, via bundled KaTeX); Session options can switch to plain text. Each reply has a **Raw** view with the exact request the model received and its raw response for every tool round, and **Show raw** previews the next request; **Edit JSON** lets you change it before sending. The **Tools** panel gives the model the extension's own tools: browser automation on your tabs, web search (Tavily with a key from options → Tools, or a Google results page as fallback), tools you write (sandboxed JavaScript), and registry tools that let the model create and edit tools. They're off until you enable them, risky ones ask before each run, and websites never get them. Playground conversations aren't tied to a website and aren't saved.
+5. For Workflow mode, open the side panel's **Workflows** view. A workflow opens inside the panel; **⤢ Open in window** moves it to a window the size of the screen, since an extension can't widen the side panel. See [Workflow mode](#workflow-mode).
 
 Requires Chrome 116 or later. Local models run fastest with WebGPU; without it the extension falls back to CPU (wllama). Models larger than about 3.5 GB (up to Qwen3.5 122B) run on wllama with WebGPU and need Chrome 137+ (JSPI and Memory64) and enough GPU memory: unified memory on Apple Silicon, VRAM elsewhere.
 
@@ -95,7 +95,7 @@ Requires Chrome 116 or later. Local models run fastest with WebGPU; without it t
 
 `window.LanguageModel` does not exist on your site until the user does both of these:
 
-1. **Enable the site.** On your site, they click the extension's toolbar icon, choose **Enable on this site** and accept Chrome's permission prompt, then reload. They can also add the site on the options page.
+1. **Enable the site.** On your site, they click the extension's toolbar icon, and in the side panel's **Site** view choose **Enable on this site** and accept Chrome's permission prompt, then reload. They can also add the site on the options page.
 2. **Grant consent.** The first time your page calls `LanguageModel.create()`, the extension shows a dialog: **Always allow**, **Allow once (this tab)** or **Deny**.
 
 Until step 1, the extension is invisible to your site: it can't be detected at all. Tell your users what to do, for example with an "Enable local AI" hint that links to these steps.
@@ -578,7 +578,7 @@ A chat box with streaming, a stop button, download progress and fallback, in pla
 
 ## Playground and extension tools
 
-The playground (toolbar icon → **Open playground**) is the user's own chat with any backend. It isn't tied to a website, and its conversations aren't saved.
+The playground (side panel → **Playground**, or a tab of its own) is the user's own chat with any backend. It isn't tied to a website, and its conversations aren't saved.
 
 - **Chat:** streaming, Stop, New chat, a system prompt and temperature, image input (attach, paste, drop), Markdown and LaTeX rendering, and the reasoning of thinking models.
 - **Raw I/O:** each reply's exact request and raw response for every tool round; **Show raw** previews the next request and **Edit JSON** changes it before sending.
@@ -592,7 +592,7 @@ Websites never get these tools; they only get the tools they declare, web search
 
 ## Workflow mode
 
-Workflow mode (toolbar icon → **Open workflows**) is for building small apps and browser automations with an LLM's help. The list page creates, opens, duplicates, imports, exports and deletes workflows; each workflow opens in its own tab. See [`docs/workflow-mode.svg`](docs/workflow-mode.svg) and [`docs/workflow-components.svg`](docs/workflow-components.svg).
+Workflow mode (side panel → **Workflows**) is for building small apps and browser automations with an LLM's help. The list page creates, opens, duplicates, imports, exports and deletes workflows; each workflow opens in the side panel (with **⤢ Open in window**), or in its own tab when the list is open in a tab. See [`docs/workflow-mode.svg`](docs/workflow-mode.svg) and [`docs/workflow-components.svg`](docs/workflow-components.svg).
 
 - **Blocks.** A workflow is a canvas of blocks connected in run order. A block is code with an optional UI: its private `index.html` (a UI), else its `main.js` (headless). A block runs `once` (to an output, in run order) or `live` (until stopped: listeners, clocks). **Run workflow** starts the live blocks, then runs the once blocks in order.
 - **Inputs and outputs.** A block's interface is its I/O variables, typed (text, long text, number, boolean, select, JSON, image). A block without its own UI shows a generated I/O card with input fields and live outputs.

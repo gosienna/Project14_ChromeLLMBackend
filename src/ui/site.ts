@@ -1,13 +1,16 @@
-// Toolbar popup: enable the current site (browser gate), see active sessions, force-stop stuck
-// generations, open the playground.
+// Site view of the Chrome side panel (the toolbar icon opens it): enable the site in the active
+// tab (browser gate), see active sessions, force-stop stuck generations. It follows the active tab.
 
 import type { HostStatus } from "../shared/host-protocol";
 import { getSite, normalizeOrigin, originPattern } from "../shared/settings";
 import { h, send } from "./dom";
+import { inPanel, showPanelView } from "./embed";
 
 const app = document.getElementById("app")!;
+let rendering = Promise.resolve();
+const refresh = () => (rendering = rendering.then(render, render));
 
-async function main() {
+async function render() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   let origin: string | null = null;
   try {
@@ -22,12 +25,13 @@ async function main() {
   const status = total ? await send<HostStatus>({ type: "admin", admin: { op: "status" } }).catch(() => null) : null;
   const running = Object.values(status?.running ?? {}).reduce((a, b) => a + b, 0);
 
+  app.replaceChildren();
   app.append(h("h1", {}, "Chrome LLM platform"), h("p", { class: "muted small" }, `${total} active session${total === 1 ? "" : "s"}`));
   if (running) {
     // One stuck generation holds up every local request behind it; this stops them all.
     app.append(h("div", { class: "row" },
       h("span", { class: "small muted" }, `${running} request${running === 1 ? "" : "s"} running or queued`),
-      h("button", { class: "danger", title: "Abort every running and queued request. An engine that doesn't stop is unloaded.", onclick: async () => { await send({ type: "admin", admin: { op: "stop" } }); location.reload(); } }, "Force stop all")));
+      h("button", { class: "danger", title: "Abort every running and queued request. An engine that doesn't stop is unloaded.", onclick: async () => { await send({ type: "admin", admin: { op: "stop" } }); await refresh(); } }, "Force stop all")));
   }
 
   if (origin) {
@@ -40,12 +44,12 @@ async function main() {
       card.append(
         h("p", {}, h("strong", {}, host), " is enabled"),
         h("p", { class: "small muted" }, `${state} · backend: ${site.backend} · ${sessions[origin] ?? 0} session(s)`),
-        h("button", { class: "danger", onclick: async () => { await send({ type: "site:revoke", origin }); location.reload(); } }, "Revoke access"),
+        h("button", { class: "danger", onclick: async () => { await send({ type: "site:revoke", origin }); await refresh(); } }, "Revoke access"),
       );
       // Idle sessions have nothing to abort, so the stop buttons below never show for them.
-      if (sessions[origin]) card.append(h("button", { title: "Destroy this site's open sessions; the site stays enabled. The page's session objects stop working.", onclick: async () => { await send({ type: "admin", admin: { op: "revokeOrigin", origin } }); location.reload(); } }, `End sessions (${sessions[origin]})`));
+      if (sessions[origin]) card.append(h("button", { title: "Destroy this site's open sessions; the site stays enabled. The page's session objects stop working.", onclick: async () => { await send({ type: "admin", admin: { op: "revokeOrigin", origin } }); await refresh(); } }, `End sessions (${sessions[origin]})`));
       const siteRunning = status?.running[origin];
-      if (siteRunning) card.append(h("button", { onclick: async () => { await send({ type: "admin", admin: { op: "stop", origin } }); location.reload(); } }, `Stop this site's requests (${siteRunning})`));
+      if (siteRunning) card.append(h("button", { onclick: async () => { await send({ type: "admin", admin: { op: "stop", origin } }); await refresh(); } }, `Stop this site's requests (${siteRunning})`));
     } else {
       card.append(
         h("p", {}, "Let ", h("strong", {}, host), " use window.LanguageModel?"),
@@ -58,7 +62,7 @@ async function main() {
             if (!granted) return;
             await send({ type: "site:enable", origin });
             if (tab?.id) chrome.tabs.reload(tab.id);
-            window.close();
+            await refresh();
           },
         }, "Enable on this site"),
       );
@@ -67,10 +71,24 @@ async function main() {
   } else {
     app.append(h("p", { class: "muted" }, "Open a website to enable it."));
   }
-  app.append(h("div", { class: "actions" },
-    h("button", { onclick: async () => { await chrome.tabs.create({ url: chrome.runtime.getURL("ui/playground.html") }); window.close(); } }, "Open playground"),
-    h("button", { onclick: async () => { await chrome.tabs.create({ url: chrome.runtime.getURL("ui/workflows.html") }); window.close(); } }, "Open workflows"),
-    h("p", { class: "small" }, h("a", { href: "#", onclick: (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); } }, "Settings, models and usage →"))));
+  // Links to the other views; hidden in the panel, where the shell's nav has them.
+  const go = (view: string, page: string) => (e: Event) => {
+    e.preventDefault();
+    if (inPanel()) showPanelView(view);
+    else void chrome.tabs.create({ url: chrome.runtime.getURL(`ui/${page}`) });
+  };
+  app.append(h("p", { class: "small actions panel-hide" },
+    h("a", { href: "#", onclick: go("playground", "playground.html") }, "Playground"), " · ",
+    h("a", { href: "#", onclick: go("workflows", "workflows.html") }, "Workflows"), " · ",
+    h("a", { href: "#", onclick: go("settings", "options.html") }, "Settings, models and usage")));
 }
 
-main().catch((e) => app.append(h("p", { class: "warn" }, String(e))));
+// Follow the active tab of this window: switching tabs, or the tab going to another address.
+void chrome.windows.getCurrent().then((win) => {
+  chrome.tabs.onActivated.addListener((info) => { if (info.windowId === win.id) void refresh(); });
+  chrome.tabs.onUpdated.addListener((_id, change, t) => {
+    if (t.active && t.windowId === win.id && (change.url || change.status === "complete")) void refresh();
+  });
+});
+
+refresh().catch((e) => app.append(h("p", { class: "warn" }, String(e))));

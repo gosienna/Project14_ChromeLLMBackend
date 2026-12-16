@@ -78,7 +78,7 @@ test("only the playground page may open a playground port", async ({ context, sw
   // A port named like the playground's but opened by any other page is dropped by the router.
   const dropped = await page.evaluate(async () => {
     const frame = document.createElement("iframe");
-    frame.src = chrome.runtime.getURL("ui/popup.html");
+    frame.src = chrome.runtime.getURL("ui/site.html");
     document.body.append(frame);
     await new Promise((r) => frame.addEventListener("load", r, { once: true }));
     const port = (frame.contentWindow as typeof window).chrome.runtime.connect({ name: "llm-playground" });

@@ -3,6 +3,7 @@
 
 import { fmtTime, h } from "./dom";
 import { modeTabs } from "./modes";
+import { inPanel, panelHref } from "./embed";
 import { emptyWorkflow, type Workflow } from "./workflow/model";
 import { downloadWorkflow, readWorkflowFile } from "./workflow/files";
 import { deleteWorkflow, duplicateWorkflow, listWorkflows, onWorkflowChange, saveWorkflow } from "./workflow/store";
@@ -16,8 +17,13 @@ const flash = (text: string, error = false) => {
   note.classList.toggle("warn-text", error);
 };
 
-export function openWorkflow(id: string) {
-  return chrome.tabs.create({ url: chrome.runtime.getURL(`ui/workflow.html?id=${encodeURIComponent(id)}`) });
+export async function openWorkflow(id: string) {
+  // In the Chrome side panel the workflow opens in the same frame; its Open in window button moves it out.
+  if (inPanel()) {
+    location.href = panelHref(`workflow.html?id=${encodeURIComponent(id)}`);
+    return;
+  }
+  await chrome.tabs.create({ url: chrome.runtime.getURL(`ui/workflow.html?id=${encodeURIComponent(id)}`) });
 }
 
 async function create() {
@@ -83,7 +89,7 @@ async function render() {
 
 app.append(
   h("header", { class: "stack" },
-    h("div", { class: "row" }, modeTabs("workflows"), h("span", { class: "pg-spacer" }), h("a", { href: "options.html", class: "small" }, "Settings")),
+    h("div", { class: "row" }, modeTabs("workflows"), h("span", { class: "pg-spacer" }), h("a", { href: "options.html", class: "small panel-hide" }, "Settings")),
     h("h1", {}, "Workflows"),
     h("p", { class: "muted small" },
       "A workflow is a canvas of blocks. Each block has its own scripts, datasets, HTML and CSS, and can open tabs, use the browser tools and call the LLM; global components are shared by every block. Build them by chatting with the model, run them, and export them as one file to share."),

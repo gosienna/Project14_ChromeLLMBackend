@@ -31,7 +31,7 @@
   <text x="36" y="95" class="h">Workflows list</text>
   <text x="36" y="114" class="t">ui/workflows.html · workflows.ts</text>
   <text x="36" y="131" class="t">create, rename, delete, import,</text>
-  <text x="36" y="148" class="t">open a tab per workflow</text>
+  <text x="36" y="148" class="t">open in a tab, or in the Chrome side panel</text>
 
   <rect x="330" y="72" width="330" height="96" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
   <text x="346" y="95" class="h">store.ts</text>
@@ -54,8 +54,8 @@
 
   <!-- ============ Canvas tab ============ -->
   <rect x="20" y="200" width="880" height="610" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
-  <text x="36" y="223" class="h">Workflow tab</text>
-  <text x="142" y="223" class="hs">ui/workflow.html?id= · page.ts: owns the canvas and panel runs, the chat port and tab access</text>
+  <text x="36" y="223" class="h">Workflow page</text>
+  <text x="150" y="223" class="hs">ui/workflow.html?id= in a tab, window or Chrome side panel · page.ts: owns canvas and panel runs, chat port, tabs</text>
 
   <!-- Canvas graph -->
   <rect x="40" y="236" width="410" height="200" rx="6" class="inner"/>

@@ -13,6 +13,7 @@ import { showUsage } from "./chat/usage";
 import { h, send as uiSend } from "./dom";
 import { backendOptions, LlmClient, type Handlers, type Request } from "./llm-client";
 import { modeTabs } from "./modes";
+import "./embed";
 import { revokeImages } from "./remote-image";
 import type { Payload } from "./playground/payload";
 import { PendingRaw } from "./playground/raw";
@@ -307,7 +308,7 @@ async function main() {
       h("div", { class: "row" },
         modeTabs("playground"),
         h("span", { class: "pg-spacer" }),
-        h("a", { href: "options.html", class: "small" }, "Settings")),
+        h("a", { href: "options.html", class: "small panel-hide" }, "Settings")),
       h("h1", {}, "Playground"),
       h("div", { class: "row" }, backendSel, status),
       h("details", {},

@@ -165,9 +165,9 @@
   <text x="1000" y="98" class="hs">src/ui/</text>
 
   <rect x="880" y="110" width="175" height="62" rx="6" class="inner"/>
-  <text x="892" y="130" class="b">popup</text>
-  <text x="892" y="148" class="t">enable this site,</text>
-  <text x="892" y="164" class="t">pick backend</text>
+  <text x="892" y="130" class="b">Chrome side panel</text>
+  <text x="892" y="148" class="t">toolbar icon · Site view: enable</text>
+  <text x="892" y="164" class="t">this site; frames every page</text>
 
   <rect x="1065" y="110" width="175" height="62" rx="6" class="inner"/>
   <text x="1077" y="130" class="b">options</text>
@@ -191,8 +191,8 @@
   <text x="956" y="387" class="t">shared chat UI · llm-client.ts port client</text>
 
   <text x="880" y="425" class="lbl">llm-playground port: only from the playground and</text>
-  <text x="880" y="441" class="lbl">workflow pages; may name the backend, attach images,</text>
-  <text x="880" y="457" class="lbl">and receives trace + tool-input responses</text>
+  <text x="880" y="441" class="lbl">workflow pages (tab or side panel); may name the</text>
+  <text x="880" y="457" class="lbl">backend, attach images, gets trace + tool-input</text>
 
   <!-- extension pages -> router -->
   <path d="M860,331 L760,331" class="flow2"/>

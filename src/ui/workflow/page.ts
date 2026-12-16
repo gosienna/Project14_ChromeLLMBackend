@@ -9,6 +9,7 @@
 import { h, send as uiSend } from "../dom";
 import { backendOptions, LlmClient } from "../llm-client";
 import { modeTabs } from "../modes";
+import { inPanel, panelHref, unpanelledUrl } from "../embed";
 import { ToolsPanel } from "../playground/tools-panel";
 import { registryEvents, seedBuiltins } from "../tools/registry";
 import type { RunOptions } from "../tools/run";
@@ -222,6 +223,29 @@ const remote: RemoteBlocks = {
   stopAndWait: (blockId) => presence.stopAndWait(blockId),
   stopAll: () => presence.stopElsewhere(),
 };
+
+/** In the Chrome side panel: move this workflow to a screen-sized window (the panel can't be widened by the extension) or a tab. */
+async function moveOutOfPanel(to: "window" | "tab") {
+  // Stopped here first: the blocks' locks go now, so the new page can run them.
+  runtime.stop();
+  await sync.flush();
+  const url = unpanelledUrl();
+  if (to === "tab") {
+    await chrome.tabs.create({ url });
+  } else {
+    const scr = screen as Screen & { availLeft?: number; availTop?: number };
+    await chrome.windows.create({ url, type: "normal", left: scr.availLeft ?? 0, top: scr.availTop ?? 0, width: scr.availWidth, height: scr.availHeight, focused: true });
+  }
+  // Not open in two places: the panel goes back to the list.
+  location.href = panelHref("workflows.html");
+}
+const openInWindow = () => moveOutOfPanel("window");
+// The side panel shell's Open in tab.
+if (inPanel()) {
+  addEventListener("message", (e) => {
+    if (e.source === window.parent && e.origin === location.origin && (e.data as { type?: string })?.type === "panel:open-in-tab") void moveOutOfPanel("tab");
+  });
+}
 
 async function focusTab(blockId: string) {
   if (!(await presence.focus(blockId))) flash("The block's tab isn't open any more.", true);
@@ -708,7 +732,7 @@ async function start() {
   app.append(
     h("header", { class: "wf-head row" },
       modeTabs("workflows"),
-      h("a", { href: "workflows.html", class: "small" }, "All workflows"),
+      h("a", { href: panelHref("workflows.html"), class: "small" }, inPanel() ? "← Workflows" : "All workflows"),
       nameInput,
       saveState,
       h("span", { class: "pg-spacer" }),
@@ -717,7 +741,8 @@ async function start() {
       h("button", { type: "button", onclick: () => downloadWorkflow(wf) }, "Export"),
       runBtn,
       stopBtn,
-      h("a", { href: "options.html", class: "small" }, "Settings")),
+      inPanel() ? h("button", { type: "button", title: "The Chrome side panel can't be widened from here: move this workflow to a window the size of the screen. Running blocks start again there.", onclick: () => void openInWindow() }, "⤢ Open in window") : null,
+      h("a", { href: "options.html", class: "small panel-hide" }, "Settings")),
     main,
     layer.element,
   );

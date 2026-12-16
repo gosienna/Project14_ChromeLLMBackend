@@ -424,3 +424,13 @@ Plan: `docs/2026-12-10-2313-block-locations.md`. A block runs in one of three lo
   - a once UI block in its own tab feeding a block during Run workflow;
   - a live block moved tab → canvas → tab, with exactly one copy running, and closing its tab ending it;
   - an untrusted import starting nothing at the block-tab address.
+
+## Chrome side panel replaces the popup and the page tabs — done (e2e tested)
+
+- The toolbar icon opens the Chrome side panel (`sidePanel` permission, `side_panel.default_path`, `setPanelBehavior({ openPanelOnActionClick: true })` on every worker start). `action.default_popup` is gone; `options_ui` stays for chrome://extensions.
+- `ui/sidepanel.html` (`sidepanel.ts`): a nav over **Site**, **Playground**, **Workflows** and **Settings**. Each view is a frame of the page with `?panel=1`, made on first use and kept alive while hidden, so a chat or a running workflow survives switching views. **Open in tab ↗** opens the shown view's current address in a tab (a framed workflow then goes back to the list). The last view is kept for the panel's session.
+- `ui/embed.ts`: `inPanel()`, `panelHref()`, `unpanelledUrl()`, `showPanelView()`. A framed page hides its mode tabs and Settings/Playground/Workflows links (`.in-panel`).
+- Site view (`ui/site.html`, was the popup): follows the active tab of its window (`tabs.onActivated`/`onUpdated`) and re-renders in place instead of closing or reloading.
+- Workflows in the panel open in the same frame, with **← Workflows** and **⤢ Open in window**: it stops the canvas's blocks, flushes the save, opens a screen-sized window on the workflow and sends the frame back to the list. Blocks running there start again in the window (their locks go with the panel page). An extension can't set the side panel's width.
+- Router: the `llm-playground` port no longer needs `sender.tab` (side panel pages have none); it checks the extension origin and the `EXTENSION_UI_URLS` prefix, and uses tabId -1.
+- E2E: `e2e/sidepanel.spec.ts` (views framed, playground chat from the frame and kept across view switches, workflow opened in the frame and moved to a window). The playground-port rejection test now uses `ui/site.html`.

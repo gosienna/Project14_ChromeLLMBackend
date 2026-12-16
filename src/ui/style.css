@@ -67,8 +67,24 @@ progress { width: 200px; }
 .tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .tab-panel[hidden] { display: none; }
 
-/* Popup */
-.popup { width: 320px; padding: 14px; }
+/* Site view (Chrome side panel; the toolbar icon opens it) */
+.site-view { max-width: 520px; padding: 14px; }
+.site-view .actions a { color: var(--accent); }
+
+/* Chrome side panel shell: one nav over the views, each a kept-alive frame. */
+.sp-body { height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
+.sp-nav { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; padding: 4px 6px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.sp-tab { border: 0; background: none; padding: 4px 8px; font-size: 13px; color: var(--muted); border-radius: 6px; }
+.sp-tab:hover { color: var(--fg); }
+.sp-tab.active { color: var(--accent-fg); background: var(--accent); font-weight: 600; }
+.sp-views { position: relative; min-height: 0; }
+.sp-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+.sp-frame[hidden] { display: none; }
+/* Pages framed in the panel: the shell's nav replaces their own mode tabs and links. */
+.in-panel .mode-tabs, .in-panel .panel-hide { display: none; }
+.in-panel .options { padding: 12px 10px 48px; }
+.in-panel .options select { max-width: 100%; }
+.in-panel .playground { padding: 10px; }
 
 /* Consent */
 .consent { max-width: 420px; margin: 0 auto; padding: 20px 18px; }
@@ -119,7 +135,7 @@ textarea { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; bo
 .pg-thumb img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; }
 .pg-remove { position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; padding: 0; border-radius: 50%; line-height: 1; font-size: 14px; }
 .pg-note { color: var(--danger); }
-.popup .actions { display: grid; gap: 6px; margin-top: 12px; }
+.site-view .actions { margin-top: 12px; }
 
 /* Playground: raw views, tool calls, Tools panel */
 .warn-text { color: var(--danger); }
@@ -258,6 +274,8 @@ button.pg-link:hover { text-decoration: underline; }
 .wf-toolbar { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; }
 .wf-toolbar button { padding: 3px 9px; }
 .wf-hint { position: absolute; right: 12px; bottom: 8px; margin: 0; pointer-events: none; }
+/* Too narrow for the hint beside the zoom bar (the Chrome side panel). */
+@media (max-width: 700px) { .wf-hint { display: none; } }
 .wf-node { position: absolute; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08); padding: 8px 10px 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; user-select: none; }
 /* Nothing on a card may widen it: long names, descriptions and urls wrap or truncate. */
 .wf-node > * { min-width: 0; }

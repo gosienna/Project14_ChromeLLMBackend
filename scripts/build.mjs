@@ -62,7 +62,8 @@ const esm = {
     background: "src/background/router.ts",
     "offscreen/host": "src/offscreen/host.ts",
     "ui/options": "src/ui/options.ts",
-    "ui/popup": "src/ui/popup.ts",
+    "ui/site": "src/ui/site.ts",
+    "ui/sidepanel": "src/ui/sidepanel.ts",
     "ui/consent": "src/ui/consent.ts",
     "ui/playground": "src/ui/playground.ts",
     "ui/workflows": "src/ui/workflows.ts",
@@ -87,7 +88,7 @@ function copyStatic() {
   writeFileSync(join(out, "manifest.json"), JSON.stringify(m, null, 2));
   cpSync(join(root, "src/icons"), join(out, "icons"), { recursive: true });
   cpSync(join(root, "src/offscreen/host.html"), join(out, "offscreen/host.html"));
-  for (const page of ["options", "popup", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
+  for (const page of ["options", "site", "sidepanel", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
   cpSync(join(root, "docs/privacy.html"), join(out, "ui/privacy.html"));
   cpSync(join(root, "src/ui/style.css"), join(out, "ui/style.css"));
   // KaTeX for math in playground replies: its stylesheet (unminified) and the woff2 fonts it uses first.
