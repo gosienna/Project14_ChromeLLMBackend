@@ -1,0 +1,9 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>article</title></head>
+<body>
+  <h1>An article</h1>
+  <p id="p1">First paragraph.</p>
+  <p id="p2">Second paragraph.</p>
+  <form id="f"><input id="name" name="name"><input id="pw" type="password" name="pw" value="secret"><button>Send</button></form>
+  <script>document.getElementById("name").addEventListener("input", (e) => (document.body.dataset.typed = e.target.value));</script>
+</body></html>

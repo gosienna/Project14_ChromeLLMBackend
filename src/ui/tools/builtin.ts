@@ -4,9 +4,11 @@
 
 import * as browser from "./browser";
 import * as consoleTools from "./console";
+import type { Skill } from "../../shared/skills";
+import { SKILL_TOOLS } from "./skills";
 import { WORKFLOW_TOOLS, type WorkflowHost } from "./workflow";
 
-export type ToolGroup = "browser" | "web" | "registry" | "workflow" | "custom";
+export type ToolGroup = "browser" | "web" | "registry" | "workflow" | "skills" | "custom";
 
 type Args = Record<string, unknown>;
 
@@ -23,6 +25,11 @@ export interface ToolContext {
   };
   /** The open workflow (workflow canvas only). */
   workflow?: WorkflowHost;
+  /** The skills this chat has (playground: those switched on; workflow: the block's own), and their script runner. */
+  skills?: {
+    active(): Promise<Skill[]>;
+    runScript(code: string, args: Args, name: string): Promise<unknown>;
+  };
 }
 
 export interface BuiltinTool {
@@ -231,7 +238,7 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     confirm: true,
     needs: PAGES,
     description:
-      "Run a JavaScript function in the tab (MAIN world: DOM access yes, page JS globals visible). script is a function source string; args is an optional array passed to it. Return value must be JSON-serializable.",
+      "Run a JavaScript function in the tab (MAIN world: DOM access yes, page JS globals visible). script is a function source string; args is an optional array passed to it. Return value must be JSON-serializable. The page evaluates the string, so pages with Trusted Types or a CSP without 'unsafe-eval' refuse it (\"violates this document's Trusted Type assignment requirements\"); then use read_page, click, type_text and the other browser tools instead. Not for adding UI (panels, buttons, styles) to a page: in a workflow, a page block (location \"page\", api.page) does that and works on those pages.",
     inputSchema: obj(
       {
         tabId: TAB_ID,
@@ -363,6 +370,6 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
   },
 ];
 
-BUILTIN_TOOLS.push(...WORKFLOW_TOOLS);
+BUILTIN_TOOLS.push(...WORKFLOW_TOOLS, ...SKILL_TOOLS);
 
 export const findBuiltin = (name: string) => BUILTIN_TOOLS.find((t) => t.name === name);

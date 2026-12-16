@@ -8,7 +8,8 @@
 
 import { h } from "../dom";
 import type { BlockState } from "./runtime";
-import { blockEntry, blockLocation, blockMode, BLOCK_LOCATIONS, clampUiSize, DEFAULT_UI_SIZE, GLOBAL, hasUi, LOCATION_LABEL, previewValue, sequenceNumbers, type BlockLocation, type Component, type Scope, type Block, type UiSize, type Variable, type Workflow } from "./model";
+import { describeMatches } from "../../shared/page-blocks";
+import { blockEntry, blockLocation, blockMode, RUN_LOCATIONS, clampUiSize, DEFAULT_UI_SIZE, GLOBAL, hasUi, LOCATION_LABEL, previewValue, sequenceNumbers, type BlockLocation, type Component, type Scope, type Block, type UiSize, type Variable, type Workflow } from "./model";
 
 export interface CanvasEvents {
   select(scope: Scope): void;
@@ -133,7 +134,7 @@ export class Canvas {
     const home = blockLocation(this.wf, block);
     const where = info.at ?? home;
     const status =
-      (info.elsewhere ? "in its tab · " : "") +
+      (info.elsewhere ? (info.at === "page" ? "on a page · " : "in its tab · ") : "") +
       (state === "waiting" ? "waiting for you…" : state === "live" ? "live" : active ? "running…" : block.lastRun ? `${block.lastRun.status} · ${(block.lastRun.ms / 1000).toFixed(1)} s` : "not run");
     const runIn = (e: Event, at?: BlockLocation) => {
       e.stopPropagation();
@@ -148,9 +149,14 @@ export class Canvas {
     } },
       h("summary", { class: "small", title: "Run it somewhere else this time", "aria-label": "Run in…" }, "▾"),
       h("div", { class: "wf-run-menu-list" },
-        ...BLOCK_LOCATIONS.map((loc) =>
+        ...RUN_LOCATIONS.map((loc) =>
           h("button", { type: "button", class: "small", disabled: !entry || (active && loc === where), title: active && loc !== where && (loc === "tab" || info.elsewhere) ? "Restarts it there" : "", onclick: (e: Event) => runIn(e, loc) },
-            `${active ? "Move to" : live ? "Start in" : "Run in"} ${LOCATION_LABEL[loc].toLowerCase()}${loc === home ? " (default)" : ""}`))));
+            `${active ? "Move to" : live ? "Start in" : "Run in"} ${LOCATION_LABEL[loc].toLowerCase()}${loc === home ? " (default)" : ""}`)),
+        // A page block: on the web page in front (the active tab, if its patterns match), in a frame of its own.
+        home === "page"
+          ? h("button", { type: "button", class: "small", disabled: !entry, title: block.page?.enabled ? "Starts it on the tab you're looking at (or the matching tab you used last)" : "Switch it on first: its settings → Active on pages", onclick: (e: Event) => runIn(e, "page") },
+              `${live ? "Start" : "Run"} on the current web page (default)`)
+          : ""));
     const head = h("header", { class: "wf-node-head", title: "Drag to move" },
       step !== undefined ? h("span", { class: "wf-block-num", title: `Step ${step} of its sequence: runs after the blocks connected before it` }, String(step)) : "",
       h("strong", { class: "wf-block-title" }, block.title),
@@ -165,6 +171,10 @@ export class Canvas {
       head,
       block.instruction ? h("p", { class: "small wf-instruction" }, block.instruction) : "",
       block.startUrl ? h("p", { class: "small muted wf-url", title: block.startUrl }, "↗ ", block.startUrl) : "",
+      home === "page"
+        ? h("p", { class: "small muted wf-url", title: block.page?.enabled ? "Active: starts on these pages" : "Off: switch it on in its settings (Active on pages)" },
+            block.page?.enabled ? "⧉ " : "⧉ off · ", describeMatches(block.page?.matches ?? []))
+        : "",
       chips(block.components),
       varLines(block.vars),
       h("div", { class: "row wf-node-actions" },

@@ -6,6 +6,7 @@ import { findBuiltin, type ToolContext } from "./builtin";
 import { registryTools } from "./meta";
 import { getTool, type ToolRecord } from "./registry";
 import { Sandbox } from "../../shared/sandbox";
+import type { Skill } from "../../shared/skills";
 
 export { Sandbox, type SandboxRun } from "../../shared/sandbox";
 
@@ -21,6 +22,8 @@ export interface RunOptions {
   workflow?: ToolContext["workflow"];
   /** Refuse tools in these groups (step scripts can't run workflow tools). */
   denyGroups?: string[];
+  /** The skills this chat has; skill tools refuse others. Absent: none. */
+  skills?: () => Promise<Skill[]>;
 }
 
 /** Custom tools calling tools calling tools: stop before it loops. */
@@ -46,7 +49,12 @@ export async function runToolWithValue(name: string, args: Args, opts: RunOption
   if (rec.kind === "builtin") {
     const b = findBuiltin(name);
     if (!b) throw new Error(`Built-in tool "${name}" has no implementation`);
-    const ctx: ToolContext = { webSearch: opts.webSearch, registry: registryTools, ...(opts.workflow ? { workflow: opts.workflow } : {}) };
+    const skills: ToolContext["skills"] = {
+      active: opts.skills ?? (async () => []),
+      // Skill scripts run like custom tools: in the sandbox page, reaching other tools through api.callTool.
+      runScript: (code, a, scriptName) => runInSandbox(code, a, (n, a2) => runTool(n, a2, opts, depth + 1), scriptName),
+    };
+    const ctx: ToolContext = { webSearch: opts.webSearch, registry: registryTools, skills, ...(opts.workflow ? { workflow: opts.workflow } : {}) };
     value = await b.run(args, ctx);
   } else {
     value = await runInSandbox(rec.code ?? "", args, (n, a) => runTool(n, a, opts, depth + 1), rec.name);

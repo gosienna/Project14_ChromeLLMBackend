@@ -86,6 +86,15 @@ export interface BlockRunnerHost {
   resize?(blockId: string, size: Partial<UiSize>): void;
 }
 
+/**
+ * The block sandbox page's address. app-sandbox.html is web-accessible with a dynamic URL, because
+ * a page block's frame on a web page nests it, and there only the dynamic URL (chrome.runtime.getURL)
+ * loads. Extension pages can't load that one: they use the static address.
+ */
+export function appSandboxUrl(onWebPage = false): string {
+  return onWebPage ? chrome.runtime.getURL("ui/app-sandbox.html?transparent") : `chrome-extension://${chrome.runtime.id}/ui/app-sandbox.html`;
+}
+
 const abortError = (message: string) => Object.assign(new Error(message), { name: "AbortError" });
 
 export class BlockRunner {
@@ -98,6 +107,8 @@ export class BlockRunner {
     private host: BlockRunnerHost,
     /** Where frames live (FrameLayer.element). */
     private layer: HTMLElement,
+    /** A page block's frame on a web page: transparent block frames, the dynamic sandbox URL. */
+    private onWebPage = false,
   ) {
     window.addEventListener("message", (ev) => this.onMessage(ev));
     const seen = this.snapshot();
@@ -130,7 +141,8 @@ export class BlockRunner {
     if (!composed) throw new Error(`Block "${block.title}" has nothing to run: give it a private index.html (a UI) or main.js (code)`);
     const mode = blockMode(block);
     const frame = document.createElement("iframe");
-    frame.src = chrome.runtime.getURL("ui/app-sandbox.html");
+    frame.src = appSandboxUrl(this.onWebPage);
+    if (this.onWebPage) frame.setAttribute("allowtransparency", "true");
     frame.title = `Block: ${block.title}`;
     frame.className = "wf-block-frame";
     const box = document.createElement("div");
@@ -203,6 +215,11 @@ export class BlockRunner {
     b.box.classList.add("wf-frame-hidden", "wf-frame-ending");
     setTimeout(() => b.box.remove(), STOP_GRACE_MS);
     this.host.changed();
+  }
+
+  /** Push an event to a running block (api.page.on listeners: kind "page", name = the subscription). */
+  emit(id: string, kind: "page", name: string, value: unknown) {
+    this.blocks.get(id)?.frame.contentWindow?.postMessage({ type: "api-event", kind, name, value }, "*");
   }
 
   stopAll(reason = "Stopped") {

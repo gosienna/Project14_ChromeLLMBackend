@@ -434,3 +434,48 @@ Plan: `docs/2026-12-10-2313-block-locations.md`. A block runs in one of three lo
 - Workflows in the panel open in the same frame, with **← Workflows** and **⤢ Open in window**: it stops the canvas's blocks, flushes the save, opens a screen-sized window on the workflow and sends the frame back to the list. Blocks running there start again in the window (their locks go with the panel page). An extension can't set the side panel's width.
 - Router: the `llm-playground` port no longer needs `sender.tab` (side panel pages have none); it checks the extension origin and the `EXTENSION_UI_URLS` prefix, and uses tabId -1.
 - E2E: `e2e/sidepanel.spec.ts` (views framed, playground chat from the frame and kept across view switches, workflow opened in the frame and moved to a window). The playground-port rejection test now uses `ui/site.html`.
+
+## Skills — done (unit and e2e tested)
+
+Plan: `docs/2026-12-16-2124-skills.md`.
+
+- **Skill bank** (`shared/skills.ts` pure, `shared/skill-store.ts` IndexedDB `local-llm-skills`, BroadcastChannel `skills`). A skill has:
+  - a name, a description and a Markdown body (SKILL.md without its frontmatter);
+  - files: `.js` scripts and text references;
+  - a `playground` switch.
+  Limits: 64 KB body, 50 files, 256 KB per skill, 200 skills. A skill can't be renamed, because blocks refer to it by name.
+- **Skills view** (`ui/skills.html`, a side panel tab between Workflows and Settings, or a tab of its own):
+  - create, edit (Markdown preview), add, edit and remove files;
+  - import a SKILL.md, a skill folder (binary files skipped) or a `.skill.json`;
+  - export as `.skill.json` or SKILL.md;
+  - delete, with an inline confirm that names the workflow blocks using the skill.
+- **Tools** (group `skills`, on by default):
+  - `skill_read` (no prompt) and `skill_run_script` (asks first; runs in `ui/tool-sandbox.html` with `args` and `api.callTool`) act only on the chat's active skills, and are offered only when the chat has some (`declarations({ skills })`);
+  - `skill_create` and `skill_update` ask first.
+  - Blocks' `api.tool()` can't call the skill tools.
+- **Playground:** a Skills panel next to Tools, every skill on by default, with All on / All off and Edit skills. The skills that are on are listed (name and description) after the system prompt, and a change starts a new session with the conversation kept.
+- **Workflow mode:**
+  - `Block.skills` (names; none by default, merged per block); a canvas panel tab **Skills** where only the user ticks them.
+  - A block's chat gets their list in its system prompt and the skill tools. The global chat has no skills.
+  - A block's `api.llm()` calls get the skills' full text as a system message (`inlineSkills`, 32K cap).
+  - Exports carry skill names only, and the summary lists them.
+- **Tests:**
+  - `test/skills.test.ts`: validation, SKILL.md round trip, folder import, index and inline cap, store, tools gating and refusal, block merge and export round trip.
+  - `e2e/skills.spec.ts`: Skills view, playground list, `skill_read` and switching off, a block's Skills tab and Context, the side panel view.
+- **Not yet verified:**
+  - the `api.llm()` skill text end to end (the echo engine ignores the system prompt);
+  - importing a real skill folder in Chrome.
+
+## Page blocks: workflow blocks that run on web pages — done (unit + e2e tested)
+
+- Plan: `docs/2026-12-16-2301-page-blocks.md`. A block with location `"page"` runs in a frame on the web pages its URL patterns match (`Block.page`: `matches` (Chrome match patterns, http/https; empty, the default, means every website: `effectiveMatches` gives `https://*/*` and `http://*/*`, written into the index, so the worker and overlay treat it like any patterns; switching it on asks for access to all sites, and the chat's dialog says "every website"; changing the patterns either way switches it off), `start` `"button"` (a launcher, default) or `"auto"`, `surface` geometry, `enabled`). Browser-wide: it starts on its pages whether or not a workflow page is open. Page blocks don't take part in Run workflow. The canvas Run / Start (and `block_run`) on a switched-on page block starts it on the open tab its patterns match that the user used last (the overlay's `page-overlay:start`, as the Site view's Start) and brings that tab forward; switched off, or no matching tab, it says what to do. Run in canvas / panel still works, without `api.page`
+- Only the user switches a page block on (block settings → On web pages → **Active on pages**, which also asks for host access to those sites from the click). The workflow chat can ask with `page_block_activate`: the extension's own dialog (block title, patterns, the sites Chrome will ask about, the assistant's reason quoted) with **Allow and switch on** (requests the access from that click) / **Not now**; never skipped by auto-run; a decline stops repeat asks for a minute; the patterns must not have changed while the dialog was open. `block_create` / `block_update` set `pageMatches`, `pageStart`, `pageSurface`; new patterns from the tools switch the block off again. Exports carry the patterns, not the switch; imports stay `untrusted`
+- Index: after every workflow save the pages write `chrome.storage.local.pageBlocks` (titles, patterns, surfaces; never code; untrusted workflows and switched-off blocks left out). `background/page-blocks.ts` registers `page-overlay.js` (isolated world, `document_idle`, top frame) for the patterns with a host permission, and injects it into tabs already open on newly covered pages
+- Tokens: the overlay asks `page-blocks:query`; the worker matches the URL Chrome reports for the sender and returns a one-time token per block (`TokenBook`, in `storage.session`, 2 min, bound to the tab). `ui/page-block.html#<token>` redeems it (`page-blocks:redeem`, accepted only from that page, framed in the same tab) and then loads the workflow and runs the block with its own `Runtime` (like a block's own tab); its lock is per tab (`<block>@<tab>`), so a page block runs on several tabs at once
+- Overlay (`src/page-overlay/overlay.ts`): a closed shadow root on `<html>` (re-attached if the site removes it) with launchers and *surfaces*: transparent, borderless iframes placed by geometry only (`place` fixed to the window, `anchor` next to an element and following it, `drag`, `z`, `hidden`); the block's own index.html draws everything. The extension's badge (drag, minimize, stop) stays on top. SPA navigations re-match (Navigation API, plus polling)
+- `api.page` (block-doc shim → runtime handler → port to the overlay): `url`, `query` (refs like `@e3`; password values null), `text`, `html`, `table`, `selection`, `fill` / `fillForm` (native value setters + input/change events), `click`, `insert` / `update` / `remove` (sanitized HTML: tag and attribute allowlist, no scripts, `on*`, `javascript:`/`data:` URLs, forms or iframes), `css` (no `url()` / `@import`), `highlight`, `on` (click, input, change, submit, selection, mutation, navigate; `preventDefault` only on what the block inserted), `surface.move` / `fit` / `hide` / `show`, `close`; `data-page-drag` elements drag the frame. Everything a block added is removed when it stops. Browser tools (`api.tool`) default to the page's tab
+- Web-accessible: `ui/page-block.html` and `ui/app-sandbox.html` with `use_dynamic_url`; pages can't load or fetch their static URLs, so sites still can't detect the extension. Extension pages load the sandbox by its static URL (`appSandboxUrl`), a page block's frame by the dynamic one. No new permissions
+- Side panel Site view lists the page blocks on the active tab with Start / Stop; canvas nodes show the patterns and on/off
+- Tests: `test/page-blocks.test.ts` (patterns and matching, permission origins, geometry and config checks, the index, exports, tokens, strict messages, frame-page check, sanitizer and CSS rules, the LLM's fields and the off-on-new-patterns rule); `e2e/page-blocks.spec.ts` (auto start, api.page read/insert/fillForm with sanitizing, the page sees neither frame nor shadow root, stop removes inserted nodes, launcher start, strict-CSP page, forged token, untrusted workflow, the settings switch writes and clears the index, canvas Start runs it on the matching tab or explains the switch). Workflow tests fake `api.page`: reads need `t.mock.page(op, result)`, changes and listeners do nothing
+- Spike (before the build): an extension frame on an http page reads the extension's unpartitioned IndexedDB, shares BroadcastChannel and Web Locks with other extension pages, loads under `frame-src 'none'`, and reaches its tab with `chrome.tabs.connect`
+- Deferred: extra surfaces per block (`api.page.surface.open(component, geometry)`, a second frame for another HTML component); buttons beside page elements are done with sanitized `insert` plus `api.page.on("click", selector)`. A sandbox test fixture DOM (`t.page(html)`) was replaced by `t.mock.page`. Not yet verified: the permission prompt in a real profile (the test build has localhost access already), a page block's tool prompts (`confirmModal`) in a small frame

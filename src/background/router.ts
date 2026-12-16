@@ -53,6 +53,8 @@ import { findMergedCloudModel, getProviderModelLists } from "../shared/provider-
 import type { CloudModel } from "../shared/cloud-models";
 import { consentAvailability, deliversTo, gate } from "./policy";
 import { isPermitted, syncRegistrations } from "./registration";
+import { installPageBlocks, syncPageBlockScripts } from "./page-blocks";
+import { isExtensionPage } from "../shared/page-blocks";
 import { getModule, listModules } from "../shared/module-store";
 import { findModuleTool, MODULE_LIMITS, moduleToolDecls, sandboxLib, siteGrant, toolRunCode, type FoundTool, type ModuleToolDecl } from "../shared/modules";
 
@@ -167,7 +169,10 @@ function watchIdle(conn: PageConn, wait = idleCloseMs) {
 
 const PLAYGROUND_URL = chrome.runtime.getURL("ui/playground.html");
 const PLAYGROUND_ORIGIN = new URL(PLAYGROUND_URL).origin;
-/** Extension pages that may open the `llm-playground` port: the playground and the workflow canvas. */
+/**
+ * Extension pages that may open the `llm-playground` port: the playground, the workflow canvas, and
+ * a page block's frame (ui/page-block.html, framed by the overlay on a web page: it has that tab's id).
+ */
 const EXTENSION_UI_URLS = [PLAYGROUND_URL, chrome.runtime.getURL("ui/workflow.html")];
 const PLAYGROUND_KINDS = new Set<PageRequestKind>(["availability", "info", "models", "create", "prompt", "destroy", "abort", "tool-result", "tool-limit-reply"]);
 
@@ -192,7 +197,9 @@ chrome.runtime.onConnect.addListener((port) => {
     // These pages may run in a tab or framed in the Chrome side panel, which has no tab. A
     // playground connection's tabId only keys once-grants, which never apply to it, so -1 is fine.
     const url = sender?.url;
-    if (sender?.id !== chrome.runtime.id || sender.origin !== PLAYGROUND_ORIGIN || !url || !EXTENSION_UI_URLS.some((u) => url.startsWith(u))) {
+    // ui/page-block.html is web-accessible with a dynamic URL: matched by id and path, not prefix.
+    const pageBlock = sender?.id === chrome.runtime.id && isExtensionPage(url, "/ui/page-block.html", chrome.runtime.id);
+    if (sender?.id !== chrome.runtime.id || !url || (!pageBlock && (sender.origin !== PLAYGROUND_ORIGIN || !EXTENSION_UI_URLS.some((u) => url.startsWith(u))))) {
       port.disconnect();
       return;
     }
@@ -770,6 +777,8 @@ async function refreshModelsAtStartup(): Promise<void> {
 
 // ---- Lifecycle ------------------------------------------------------------
 
+installPageBlocks();
+
 // The toolbar icon opens the Chrome side panel (ui/sidepanel.html). Set on every worker start.
 void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
@@ -807,6 +816,7 @@ if (__TEST__) {
       return syncRegistrations();
     },
     revokeSite: (origin: string) => revokeSite(origin, false),
+    syncPageBlocks: () => syncPageBlockScripts(),
     /** The live-backend e2e (dist-live) stores a provider key from the environment in its throwaway profile. */
     setKey: (provider: string, value: string) => setKey(provider, value),
     /** Make the open extension UI ports dead without disconnecting them (what a stopped worker can leave behind). */

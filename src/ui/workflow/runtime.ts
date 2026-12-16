@@ -17,8 +17,11 @@ import type { ToolRecord } from "../tools/registry";
 import { runTool } from "../tools/run";
 import { BlockRunner, LlmGate, type RunningBlock } from "./blocks";
 import { ModuleToolRunner } from "./modules";
+import { getSkills } from "../../shared/skill-store";
+import { describeMatches, pageMatches } from "../../shared/page-blocks";
+import { inlineSkills } from "../../shared/skills";
 import { blobToDataUrl, bytesToBase64, deleteFile, describeFile, readFile, saveFile, sniffImageMime, toBlob } from "./data-files";
-import { blockEntry, blockLocation, blockMode, GLOBAL, predecessors, resolveBackend, resetVars, resolveComponent, resolveVar, runOrder, setVar, defineVar, deleteVar, visibleFiles, visibleVars, previewValue, varDefinition, type Block, type BlockLocation, type UiSize, writeComponent, type RunRecord, type Scope, type Workflow } from "./model";
+import { blockEntry, blockLocation, blockMode, blockSkills, GLOBAL, predecessors, resolveBackend, resetVars, resolveComponent, resolveVar, runOrder, setVar, defineVar, deleteVar, visibleFiles, visibleVars, previewValue, varDefinition, type Block, type BlockLocation, type UiSize, writeComponent, type RunRecord, type Scope, type Workflow } from "./model";
 
 type Args = Record<string, unknown>;
 
@@ -52,6 +55,8 @@ export interface RuntimeHost {
   place?(blockId: string, where: BlockLocation): void;
   /** Where this page shows a block it runs (canvas or side panel). */
   placement?(blockId: string): BlockLocation | undefined;
+  /** api.page: only a page block's frame on its page has one (page-block.ts → the page overlay). */
+  page?(blockId: string, op: string, args: Record<string, unknown>): Promise<unknown>;
 }
 
 /** A run as another page reports it: the record (a live block: its start) and a live block's report. */
@@ -221,6 +226,7 @@ export class Runtime {
     private host: RuntimeHost,
     /** Where block frames live (FrameLayer.element). */
     layer: HTMLElement,
+    opts: { onWebPage?: boolean } = {},
   ) {
     this.runner = new BlockRunner(
       {
@@ -232,6 +238,7 @@ export class Runtime {
         resize: (id, size) => this.host.resizeUi?.(id, size),
       },
       layer,
+      !!opts.onWebPage,
     );
   }
 
@@ -295,6 +302,12 @@ export class Runtime {
     for (const [i, refs] of Object.entries(parsed.imageRefs ?? {})) {
       const read = async (name: string) => (await readFile(this.host.get(), scope, name)).blob;
       all[Number(i)] = { ...all[Number(i)], images: await Promise.all(refs.map((r) => imageInput(r, read))) };
+    }
+    // The block's skills come first, as instructions (api.llm has no tools, so skill_read isn't there).
+    const skillText = scope === GLOBAL ? "" : inlineSkills(await getSkills(blockSkills(this.host.get().blocks.find((b) => b.id === scope))).catch(() => []));
+    if (skillText) {
+      if (all[0]?.role === "system") all[0] = { ...all[0], content: `${skillText}\n\n${all[0].content}` };
+      else all.unshift({ role: "system", content: skillText });
     }
     const last = all.pop()!;
     const history = all;
@@ -420,7 +433,7 @@ export class Runtime {
             confirm: (rec, args) => this.host.confirmTool(rec, args, opts.blockId ?? ""),
             webSearch: (args) => uiSend({ type: "tool:web_search", args }),
             defaultTabId: () => this.ctx.current,
-            denyGroups: ["workflow"],
+            denyGroups: ["workflow", "skills"],
           }).then((text) => {
             try {
               return JSON.parse(text);
@@ -451,6 +464,14 @@ export class Runtime {
           this.ctx.current = id;
           return id;
         }
+        default:
+          if (method.startsWith("page.")) {
+            if (!opts.running) throw new Error(`api.${method} works only while the block runs`);
+            if (!this.host.page || !opts.blockId) throw new Error(`api.${method} needs the block to run on a web page (location "page"); here it runs in the ${scope === GLOBAL ? "workflow" : "canvas or side panel"}`);
+            const arg = (a[0] && typeof a[0] === "object" ? a[0] : {}) as Record<string, unknown>;
+            return this.host.page(opts.blockId, method.slice(5), arg);
+          }
+          break;
         case "tabs.close": {
           const id = Number(a[0]);
           if (!this.ctx.tabs.has(id)) throw new Error("Only tabs this workflow opened can be closed");
@@ -506,7 +527,7 @@ export class Runtime {
     const remote = this.host.remote;
     if (remote) {
       // Running here: between the canvas and the side panel it only moves (it keeps running).
-      if (opts.in && opts.in !== "tab" && this.runner.get(blockId)?.running) {
+      if (opts.in && opts.in !== "tab" && opts.in !== "page" && this.runner.get(blockId)?.running) {
         this.host.place?.(blockId, opts.in);
         return { record: { status: "ok", startedAt: Date.now(), ms: 0, logs: [`moved to the ${opts.in === "canvas" ? "canvas" : "side panel"}`] }, report: "ok" };
       }
@@ -517,6 +538,7 @@ export class Runtime {
       // Run again where it runs here now, unless asked for another location.
       const here = this.runner.get(blockId)?.running ? this.host.placement?.(blockId) : undefined;
       const where = opts.in ?? here ?? blockLocation(wf, block);
+      if (where === "page") return this.remotely(block, () => startOnPage(wf, block));
       if (where === "tab") {
         if (this.runner.get(blockId)) this.runner.stop(blockId, "Moved to its own tab");
         return this.remotely(block, () => remote.runInNewTab(blockId, input, !!blockEntry(block) && (blockEntry(block)!.kind === "html" || blockMode(block) === "live")));
@@ -689,13 +711,15 @@ export class Runtime {
     this.stopped = false;
     const outputs = new Map<string, unknown>();
     try {
-      for (const block of order) {
+      // Page blocks start on their pages, not in a workflow run.
+      const runnable = order.filter((b) => blockLocation(this.host.get(), b) !== "page");
+      for (const block of runnable) {
         if (blockMode(block) !== "live" || !blockEntry(block)) continue;
         if (this.stopped) break;
         const r = await this.run(block.id);
         onBlock?.(block, r.record);
       }
-      for (const block of order) {
+      for (const block of runnable) {
         if (this.stopped) break;
         if (blockMode(block) === "live") continue;
         const r = await this.runBlock(block.id, outputs);
@@ -722,4 +746,39 @@ export class Runtime {
     this.runner.stopAll("Stopped");
     this.moduleTools.reset();
   }
+}
+
+/**
+ * Run on a page block: start it on the open tab its patterns match that the user used last, and
+ * bring that tab forward. The page overlay starts it (the same path as its launcher and the Site
+ * page's Start), so it runs on the page, in its own frame, not here.
+ */
+async function startOnPage(wf: Workflow, block: Block): Promise<RunResult> {
+  const startedAt = Date.now();
+  if (!block.page) throw new Error("This block has no page settings yet: open its settings (On web pages)");
+  const patterns = describeMatches(block.page.matches);
+  if (!block.page.enabled) {
+    throw new Error(`This block runs on web pages (${patterns}) and isn't switched on yet. Tick "Active on pages" in its settings (it asks for access to those sites), then press Run again with a matching page open, or just open one: it shows there by itself.`);
+  }
+  // Tab URLs are visible for sites the extension has access to, which an active page block has.
+  // The tab in front of the user first (the active tab of the window they used last: the one beside
+  // the Chrome side panel), else the matching tab they used last.
+  const matching = (t: chrome.tabs.Tab) => t.id !== undefined && !!t.url && pageMatches(block.page, t.url);
+  const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const tabs = (await chrome.tabs.query({})).filter(matching);
+  tabs.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
+  const tab = front && matching(front) ? front : tabs[0];
+  if (!tab) throw new Error(`No open tab matches this block's patterns (${patterns}). Open a matching page: the block shows there by itself (or as a launcher button), or press Run again.`);
+  // Right after switching it on, the overlay may still be being added to the page: try a few times.
+  let reply: { ok?: boolean } | undefined;
+  for (let i = 0; i < 5 && !reply; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 500));
+    reply = (await chrome.tabs.sendMessage(tab.id!, { type: "page-overlay:start", wf: wf.id, block: block.id }).catch(() => undefined)) as { ok?: boolean } | undefined;
+  }
+  const where = tab.title || tab.url!;
+  if (!reply) throw new Error(`Couldn't reach "${where}": reload that page and press Run again.`);
+  if (!reply.ok) throw new Error(`"${where}" doesn't list this block yet (its settings may still be saving, or the site's access was removed). Reload the page or check "Active on pages", then press Run again.`);
+  await chrome.tabs.update(tab.id!, { active: true }).catch(() => {});
+  if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  return { record: { status: "ok", startedAt, ms: Date.now() - startedAt, logs: [`started on the page "${where}"`] }, report: "ok" };
 }

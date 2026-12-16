@@ -17,8 +17,11 @@ import "./embed";
 import { revokeImages } from "./remote-image";
 import type { Payload } from "./playground/payload";
 import { PendingRaw } from "./playground/raw";
+import { SkillsPanel } from "./playground/skills-panel";
 import { ToolsPanel } from "./playground/tools-panel";
 import { declarations, listTools, registryEvents, seedBuiltins } from "./tools/registry";
+import { listSkills, onSkillsChange } from "../shared/skill-store";
+import { skillIndex, skillScripts, type Skill } from "../shared/skills";
 import { runToolWithValue } from "./tools/run";
 
 const app = document.getElementById("app")!;
@@ -46,8 +49,10 @@ let generating: string | null = null;
 let urls: string[] = [];
 /** The conversation's text turns, for the raw preview and for continuing in a new session. */
 let transcript: ChatMessage[] = [];
-/** The tool registry changed since the session was created. */
+/** The tool registry or the skills changed since the session was created. */
 let toolsStale = false;
+/** Skills switched on for the playground (kept current by onSkillsChange). */
+let skills: Skill[] = [];
 
 // ---- Elements -----------------------------------------------------------------
 
@@ -80,6 +85,7 @@ const attachments = new Attachments((message) => flash(message));
 const usage = h("span", { class: "small muted" });
 const toolsPanel = new ToolsPanel();
 const toolsBox = h("details", { class: "pg-tools-box" }, h("summary", {}, "Tools"), toolsPanel.element);
+const skillsPanel = new SkillsPanel();
 const pendingRaw = new PendingRaw(pendingPayload, async () => new Set((await listTools()).map((t) => t.name)));
 const note = h("span", { class: "small pg-note", role: "status" });
 const composer = new Composer({
@@ -157,11 +163,19 @@ function dropSession() {
   session = null;
 }
 
-const systemPrompt = (): ChatMessage[] => (systemInput.value.trim() ? [{ role: "system", content: systemInput.value.trim() }] : []);
+/** The user's system prompt, then the list of skills that are on. */
+const systemPrompt = (): ChatMessage[] => {
+  const text = [systemInput.value.trim(), skillIndex(skills)].filter(Boolean).join("\n\n");
+  return text ? [{ role: "system", content: text }] : [];
+};
+
+async function loadSkills() {
+  skills = (await listSkills().catch(() => [] as Skill[])).filter((s) => s.playground);
+}
 
 /** Declarations of the enabled tools, as a session is created with them. */
 async function enabledTools(): Promise<ToolDecl[]> {
-  return declarations(await listTools());
+  return declarations(await listTools(), { skills: { any: skills.length > 0, scripts: skills.some((s) => skillScripts(s).length > 0) } });
 }
 
 /** What the next Send passes to the backend (shown and editable in the composer's raw panel). */
@@ -204,7 +218,7 @@ async function webSearch(args: Record<string, unknown>) {
 
 /** Run a tool the model called; the reply shows it in `card` and sends the result back. */
 async function runTool(call: ToolCallEvent, card: ToolCard) {
-  const out = await runToolWithValue(call.name, call.arguments, { confirm: (rec) => card.ask(rec), webSearch });
+  const out = await runToolWithValue(call.name, call.arguments, { confirm: (rec) => card.ask(rec), webSearch, skills: async () => skills });
   return { text: capResult(out.text), isError: false, value: out.value };
 }
 
@@ -229,7 +243,10 @@ async function submit() {
     chatLog.element.replaceChildren();
     const history = edited.messages.slice(0, -1);
     const system = history[0]?.role === "system" ? history.shift()! : null;
-    systemInput.value = system?.content ?? "";
+    // The skill list is added back from the Skills panel; keep only the user's own prompt.
+    const index = skillIndex(skills);
+    const own = system?.content ?? "";
+    systemInput.value = index && own.endsWith(index) ? own.slice(0, -index.length).trimEnd() : own;
     transcript = history;
     chatLog.notice("Sent an edited request: the conversation below starts from it.");
     for (const m of history) {
@@ -239,9 +256,9 @@ async function submit() {
       chatLog.bubble(m.role as "user" | "assistant", el);
     }
   } else if (toolsStale && session) {
-    // Tools are fixed per session; continue the conversation in one with the new tools.
+    // Tools and the system prompt are fixed per session; continue the conversation in a new one.
     dropSession();
-    chatLog.notice("Tools changed: continuing in a new session with the updated tools.");
+    chatLog.notice("Tools or skills changed: continuing in a new session with the updated ones.");
   }
 
   urls.push(...images.map((i) => i.url));
@@ -286,7 +303,14 @@ async function main() {
     void toolsPanel.render();
     void pendingRaw.refresh();
   });
-  await Promise.all([loadBackends(), seedBuiltins()]);
+  onSkillsChange(() => {
+    void loadSkills().then(() => {
+      toolsStale = true;
+      void skillsPanel.render();
+      void pendingRaw.refresh();
+    });
+  });
+  await Promise.all([loadBackends(), seedBuiltins(), loadSkills()]);
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
   input.addEventListener("input", () => {
     clearTimeout(previewTimer);
@@ -318,7 +342,8 @@ async function main() {
           h("label", { class: "small" }, "Temperature ", tempInput),
           h("label", { class: "small" }, markdownToggle, " Render Markdown and math in replies"),
           h("p", { class: "small muted" }, "Changing these starts a new chat. Conversations here are not tied to any website and are not saved."))),
-      toolsBox),
+      toolsBox,
+      skillsPanel.box),
     chatLog.element,
     composer.element,
   );

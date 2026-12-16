@@ -85,6 +85,8 @@ export class TestSession {
   private llmQueue: string[] = [];
   private llmRules: LlmRule[] = [];
   private toolMocks = new Map<string, unknown>();
+  /** t.mock.page(op, result): what api.page.<op> returns in a test (a page block's page is a real tab). */
+  private pageMocks = new Map<string, unknown>();
   private data = new Map<string, Slot<unknown>>();
   private vars = new Map<string, Slot<unknown>>();
   private files = new Map<string, Slot<Blob>>();
@@ -115,7 +117,13 @@ export class TestSession {
       this.toolMocks.set(o.name, o.result === undefined ? null : o.result);
       return null;
     }
-    throw new Error(`Nothing to mock called "${kind}" (llm or tool)`);
+    if (kind === "page") {
+      const o = (spec ?? {}) as { op?: unknown; result?: unknown };
+      if (typeof o.op !== "string" || !o.op) throw new Error('t.mock.page(op, result) needs an operation, e.g. t.mock.page("query", [{ ref: "@e1", text: "Hello" }])');
+      this.pageMocks.set(o.op.replace(/^page\./, ""), o.result === undefined ? null : o.result);
+      return null;
+    }
+    throw new Error(`Nothing to mock called "${kind}" (llm, tool or page)`);
   }
 
   /** t.real(...kinds): later calls of these kinds are real. Asks the user for kinds not yet allowed. */
@@ -249,6 +257,14 @@ export class TestSession {
         return [];
       case "tabs.current":
         return null;
+    }
+    if (method.startsWith("page.")) {
+      const op = method.slice(5);
+      if (this.pageMocks.has(op)) return clone(this.pageMocks.get(op));
+      // Changes and listeners do nothing in a test; reads need a mock.
+      if (["fill", "fillForm", "click", "insert", "update", "remove", "css", "highlight", "off", "surface.move", "drag", "close"].includes(op)) return op === "insert" || op === "highlight" ? ["@test"] : op === "css" ? "@test" : { ok: true };
+      if (op === "on") return `test-${op}-${this.calls.length}`;
+      throw new Error(`api.${method} reads a web page, which a test doesn't have. Add t.mock.page("${op}", result) before it`);
     }
     if (method.startsWith("tabs.")) throw new Error(`api.${method} can't run in a test: tabs are real browser tabs. Use t.real("tabs") to allow it`);
     throw new Error(`api.${method} is not available in tests`);

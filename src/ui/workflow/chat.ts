@@ -12,7 +12,7 @@ import { showUsage } from "../chat/usage";
 import { h } from "../dom";
 import { collectDiagnostics, type LlmClient } from "../llm-client";
 import type { TraceEntry } from "../playground/raw";
-import { declarations, listTools } from "../tools/registry";
+import { declarations, listTools, type SkillOffer } from "../tools/registry";
 import { runToolWithValue, type RunOptions } from "../tools/run";
 import { ChatContext, type SentContext } from "./context";
 import { GLOBAL, type Scope } from "./model";
@@ -39,7 +39,9 @@ export interface ChatDeps {
   label(scope: Scope): string;
   backend(scope: Scope): string;
   systemPrompt(scope: Scope): string;
-  toolOptions(confirm: RunOptions["confirm"]): RunOptions;
+  toolOptions(confirm: RunOptions["confirm"], scope: Scope): RunOptions;
+  /** Which skill tools the scope's chat is offered (it has skills; some have scripts). */
+  skillOffer(scope: Scope): SkillOffer;
   /** Tools of the workflow's active modules. */
   moduleTools(): Promise<ModuleToolDecl[]>;
   /** Run one; undefined when `name` isn't a tool of an active module. */
@@ -76,7 +78,7 @@ export class WorkflowChat {
         backend: this.deps.backend(scope),
         sent: s.session ? s.sent : null,
         lastTrace: s.lastTrace,
-        current: async () => ({ system: this.deps.systemPrompt(scope), tools: await this.tools() }),
+        current: async () => ({ system: this.deps.systemPrompt(scope), tools: await this.tools(scope) }),
         renew: () => this.drop(s),
       };
     });
@@ -214,7 +216,7 @@ export class WorkflowChat {
     if (s.session) return s.session;
     this.toolsStale = false;
     s.backend = backend;
-    const tools = await this.tools();
+    const tools = await this.tools(scope);
     const system = this.deps.systemPrompt(scope);
     s.session = await this.deps.client.request<SessionInfo>(
       {
@@ -262,7 +264,7 @@ export class WorkflowChat {
         s.sent = null;
       },
       input: { role: "user", content: text, ...(images.length ? { images: imageInputs(images) } : {}) },
-      runTool: (call, card) => this.runTool(call, card, backend),
+      runTool: (call, card) => this.runTool(call, card, backend, scope),
       onStart: (id) => (this.generating = id),
       onTrace: (t) => {
         s.lastTrace = t;
@@ -283,9 +285,9 @@ export class WorkflowChat {
   }
 
   /** Every enabled tool: the workflow tools first, then active modules' tools, then the others. */
-  private async tools(): Promise<ToolDecl[]> {
+  private async tools(scope: Scope): Promise<ToolDecl[]> {
     const all = await listTools();
-    const reg = declarations(all, { workflow: true });
+    const reg = declarations(all, { workflow: true, skills: this.deps.skillOffer(scope) });
     const mods = (await this.deps.moduleTools().catch(() => [])).map(({ module: _m, ...d }) => d);
     const modNames = new Set(mods.map((t) => t.name));
     const wfNames = new Set(all.filter((t) => t.group === "workflow").map((t) => t.name));
@@ -293,11 +295,11 @@ export class WorkflowChat {
     return [...rest.filter((t) => wfNames.has(t.name)), ...mods, ...rest.filter((t) => !wfNames.has(t.name))];
   }
 
-  private async runTool(call: ToolCallEvent, card: ToolCard, backend: string) {
+  private async runTool(call: ToolCallEvent, card: ToolCard, backend: string, scope: Scope) {
     const mod = await this.deps.runModuleTool(call.name, call.arguments);
     const out = mod
       ? { value: mod.value, text: typeof mod.value === "string" ? mod.value : (JSON.stringify(mod.value) ?? "null") }
-      : await runToolWithValue(call.name, call.arguments, this.deps.toolOptions((rec) => card.ask(rec)));
+      : await runToolWithValue(call.name, call.arguments, this.deps.toolOptions((rec) => card.ask(rec), scope));
     const limit = backend === "local" || backend.startsWith("local:") ? LOCAL_RESULT_LIMIT : RESULT_LIMIT;
     const text = out.text.length > limit ? `${out.text.slice(0, limit)}\n...[truncated, ${out.text.length} chars total]` : out.text;
     return { text, isError: false, value: out.value };

@@ -42,6 +42,13 @@ export function locateAppError(err: AppErrorReport, sources: ReadonlyMap<string,
   return frame ? `${head}\n${frame}` : head;
 }
 
+/** api.page operations (a page block on its page: runtime.handler → the page overlay). */
+export const PAGE_METHODS = [
+  "page.url", "page.query", "page.text", "page.html", "page.table", "page.selection",
+  "page.fill", "page.fillForm", "page.click", "page.insert", "page.update", "page.remove", "page.css", "page.highlight",
+  "page.on", "page.off", "page.surface.move", "page.drag", "page.close",
+] as const;
+
 /** Methods the block's api calls on the canvas page (runtime.handler). */
 export const BLOCK_METHODS = [
   "llm", "read", "log",
@@ -49,6 +56,7 @@ export const BLOCK_METHODS = [
   "vars.get", "vars.set", "vars.list", "vars.define", "vars.delete",
   "files.list", "files.get", "files.dataUrl", "files.save", "files.delete",
   "tool", "tabs.open", "tabs.list", "tabs.close", "tabs.use", "tabs.current",
+  ...PAGE_METHODS,
 ] as const;
 
 /** How the block runs, as its api sees it. */
@@ -84,7 +92,7 @@ const shim = (run: BlockRunInfo, modules: Record<string, string | null>) => `(()
   const moduleGlobals = ${scriptJson(modules)};
   let ended = !run.running;
   let lastError = null;
-  const watchers = { vars: new Map(), data: new Map() };
+  const watchers = { vars: new Map(), data: new Map(), page: new Map() };
   const stopHandlers = [];
   const bin = (v) => v instanceof Blob || v instanceof ArrayBuffer || ArrayBuffer.isView(v);
   const clone = (v) => {
@@ -161,6 +169,30 @@ const shim = (run: BlockRunInfo, modules: Record<string, string | null>) => `(()
     };
   }
   addEventListener("load", () => parent.postMessage({ type: "app-loaded" }, "*"));
+  // On a web page, an element marked data-page-drag drags the block's frame (api.page).
+  addEventListener("pointerdown", (e) => {
+    const h = e.target && e.target.closest && e.target.closest("[data-page-drag]");
+    if (!h || !run.running || e.button !== 0) return;
+    e.preventDefault();
+    try { h.setPointerCapture(e.pointerId); } catch {}
+    const x0 = e.screenX, y0 = e.screenY;
+    let pending = null;
+    call("page.drag", { phase: "start" }).catch(() => {});
+    const move = (ev) => {
+      const d = { phase: "move", dx: ev.screenX - x0, dy: ev.screenY - y0 };
+      if (!pending) requestAnimationFrame(() => { call("page.drag", pending).catch(() => {}); pending = null; });
+      pending = d;
+    };
+    const up = () => {
+      h.removeEventListener("pointermove", move);
+      h.removeEventListener("pointerup", up);
+      h.removeEventListener("pointercancel", up);
+      call("page.drag", { phase: "end" }).catch(() => {});
+    };
+    h.addEventListener("pointermove", move);
+    h.addEventListener("pointerup", up);
+    h.addEventListener("pointercancel", up);
+  });
   const watch = (kind, getter) => (name, cb, opts) => {
     if (typeof cb !== "function") throw new Error("api." + kind + ".watch(name, callback)");
     const key = String(name);
@@ -217,6 +249,54 @@ const shim = (run: BlockRunInfo, modules: Record<string, string | null>) => `(()
       delete: running("files.delete"),
     },
     tool: running("tool"),
+    page: (() => {
+      const op = (name) => (args) => (run.running ? call("page." + name, args || {}) : Promise.reject(notRunning("api.page." + name)));
+      const t = (name, extra) => (target, opts) => op(name)({ ...(opts && typeof opts === "object" ? opts : {}), ...(extra ? extra(opts) : {}), target: target == null ? undefined : target });
+      return {
+        url: () => op("url")(),
+        query: t("query"),
+        text: (target) => op("text")({ target }),
+        html: (target) => op("html")({ target }),
+        table: (target) => op("table")({ target }),
+        selection: () => op("selection")(),
+        fill: (target, value) => op("fill")({ target, value }),
+        fillForm: (fields) => op("fillForm")({ fields }),
+        click: (target) => op("click")({ target }),
+        insert: (target, html, opts) => op("insert")({ ...(opts && typeof opts === "object" ? opts : {}), target, html: String(html == null ? "" : html) }),
+        update: (ref, html) => op("update")({ target: ref, html: String(html == null ? "" : html) }),
+        remove: (target) => op("remove")({ target: target == null ? undefined : target }),
+        css: (css) => op("css")({ css: String(css == null ? "" : css) }),
+        highlight: t("highlight"),
+        on: async (event, a, b, c) => {
+          const selector = typeof a === "string" ? a : undefined;
+          const cb = typeof a === "function" ? a : b;
+          const opts = (typeof a === "function" ? b : c) || {};
+          if (typeof cb !== "function") throw new Error("api.page.on(event, [selector], callback, [{ preventDefault }])");
+          const sub = await op("on")({ event: String(event), selector, preventDefault: !!opts.preventDefault });
+          watchers.page.set(sub, [cb]);
+          return () => { watchers.page.delete(sub); op("off")({ sub }).catch(() => {}); };
+        },
+        surface: {
+          move: (geometry) => op("surface.move")({ geometry }),
+          hide: () => op("surface.move")({ geometry: { hidden: true } }),
+          show: () => op("surface.move")({ geometry: { hidden: false } }),
+          // Size the frame to the block's content (its body, shrink-wrapped).
+          fit: () => {
+            const b = document.body;
+            const saved = b.getAttribute("style");
+            b.style.width = "max-content";
+            b.style.display = "inline-block";
+            const r = b.getBoundingClientRect();
+            const m = getComputedStyle(b);
+            if (saved === null) b.removeAttribute("style"); else b.setAttribute("style", saved);
+            const w = Math.ceil(r.width + parseFloat(m.marginLeft) + parseFloat(m.marginRight));
+            const h = Math.ceil(r.height + parseFloat(m.marginTop) + parseFloat(m.marginBottom));
+            return op("surface.move")({ geometry: { place: { width: w + "px", height: h + "px" } } });
+          },
+        },
+        close: () => op("close")(),
+      };
+    })(),
     tabs: {
       open: running("tabs.open"),
       list: running("tabs.list"),

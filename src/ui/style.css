@@ -185,8 +185,8 @@ button.pg-link:hover { text-decoration: underline; }
 }
 .pg-toolcall { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; display: grid; gap: 6px; }
 .pg-toolcall summary { cursor: pointer; }
-.pg-tools-box > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
-.pg-tools { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; max-height: 30vh; overflow: auto; }
+.pg-tools-box > summary, .pg-skills-box > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.pg-tools, .pg-skills { margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; max-height: 30vh; overflow: auto; }
 .pg-tool-group h3 { font-size: 13px; margin: 0; }
 .pg-tool-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .pg-tool { border-top: 1px solid var(--line); padding-top: 6px; }
@@ -458,3 +458,20 @@ body:has(.wf-app-full) .wf-frame-layer { z-index: 11; }
 .app-tab { display: flex; flex-direction: column; height: 100vh; }
 .app-tab-head { padding: 6px 12px; border-bottom: 1px solid var(--line); }
 .app-tab-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+
+/* Skills view and the playground's Skills panel */
+.skills h2 { font-size: 15px; margin: 0; }
+.skill-editor textarea.pg-code { width: 100%; }
+.skill-file > summary { cursor: pointer; }
+.skill-preview { max-height: 480px; overflow: auto; }
+
+/* A page block's frame on a web page (ui/page-block.html): transparent, the block draws everything. */
+html.pb, body.pb { background: transparent; height: 100%; overflow: hidden; color-scheme: normal; }
+.pb-app { position: fixed; inset: 0; }
+.pb-slot { position: absolute; inset: 0; }
+.pb-card { position: absolute; inset: 0; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18); }
+.pb-status { position: absolute; left: 6px; right: 6px; bottom: 6px; margin: 0; padding: 6px 8px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-size: 12px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15); white-space: pre-wrap; max-height: 60%; overflow: auto; }
+.pb-status:empty { display: none; }
+.pb .wf-block-frame { background: transparent; border: 0; border-radius: 0; }
+.wf-page-settings { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0; }
+.wf-page-settings legend { padding: 0 4px; }

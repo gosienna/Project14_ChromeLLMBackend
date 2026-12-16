@@ -9,6 +9,8 @@ function hostFor(wf: Workflow, scope: { current: Scope }) {
   const commits: number[] = [];
   const stopped: string[] = [];
   const runs: Array<{ id: string; where?: string }> = [];
+  const asked: Array<{ id: string; reason: string }> = [];
+  const answers: Array<"enabled" | "declined" | "no-access"> = [];
   const host: WorkflowHost = {
     get: () => wf,
     scope: () => scope.current,
@@ -23,10 +25,16 @@ function hostFor(wf: Workflow, scope: { current: Scope }) {
     backends: async () => ["local", "anthropic"],
     fileBlob: async () => undefined,
     deleteFile: async () => {},
+    askPageAccess: async (id, reason) => {
+      asked.push({ id, reason });
+      const a = answers.shift() ?? "declined";
+      if (a === "enabled") wf.blocks.find((b) => b.id === id)!.page!.enabled = true;
+      return a;
+    },
   };
   const ctx = { webSearch: async () => null, registry: {} as ToolContext["registry"], workflow: host } as ToolContext;
   const run = (name: string, args: Record<string, unknown> = {}) => WORKFLOW_TOOLS.find((t) => t.name === name)!.run(args, ctx);
-  return { run, commits, stopped, runs };
+  return { run, commits, stopped, runs, asked, answers };
 }
 
 describe("workflow tools", () => {
@@ -82,7 +90,7 @@ describe("workflow tools", () => {
     const { run } = hostFor(wf, { current: s.id });
     await expect(run("block_update", { backend: "nope" })).rejects.toThrow(/not set up/);
     await expect(run("block_update", { mode: "forever" })).rejects.toThrow(/once or live/);
-    await expect(run("block_update", { location: "moon" })).rejects.toThrow(/canvas, panel or tab/);
+    await expect(run("block_update", { location: "moon" })).rejects.toThrow(/canvas, panel, tab or page/);
     await run("block_update", { mode: "live", ui: "card", location: "tab" });
     expect(s).toMatchObject({ mode: "live", ui: "card", location: "tab" });
     await run("block_update", { mode: "once", location: "" });
@@ -181,5 +189,39 @@ describe("api.llm input", () => {
     expect(() => llmInput({ messages: [{ role: "assistant", content: "x" }] })).toThrow(/last message/);
     expect(() => llmInput({ messages: [{ role: "tool", content: "x" }] })).toThrow(/role/);
     expect(() => llmInput(3)).toThrow();
+  });
+
+  it("page_block_activate asks the user through the host, and only their answer switches a block on", async () => {
+    const wf = emptyWorkflow("w");
+    const scope = { current: GLOBAL as Scope };
+    const { run, asked, answers } = hostFor(wf, scope);
+    const b = (await run("block_create", { title: "Panel", location: "page" })) as { id: string };
+    // No patterns: every website (asked like any other).
+    expect(wf.blocks[0].page).toEqual({ matches: [] });
+    await run("block_update", { block: "Panel", pageMatches: ["https://quiz.example.com/*"] });
+    await expect(run("page_block_activate", { block: "Panel" })).rejects.toThrow(/nothing to run/);
+    writeComponent(wf, b.id, "index.html", "html", "<p>hi</p>");
+    // Declined: stays off, and asking again right away is refused without a dialog.
+    answers.push("declined");
+    expect(await run("page_block_activate", { block: "Panel", reason: "Shows the questions" })).toMatchObject({ ok: false, activeOnPages: false });
+    expect(wf.blocks[0].page!.enabled).toBeUndefined();
+    await expect(run("page_block_activate", { block: "Panel" })).rejects.toThrow(/just declined/);
+    expect(asked).toEqual([{ id: b.id, reason: "Shows the questions" }]);
+    // Untrusted workflows and blocks not on pages are refused before any dialog.
+    wf.untrusted = true;
+    await expect(run("page_block_activate", { block: "Panel" })).rejects.toThrow(/Allow scripts/);
+    delete wf.untrusted;
+    const c = (await run("block_create", { title: "Canvas one" })) as { id: string };
+    writeComponent(wf, c.id, "main.js", "script", "return 1");
+    await expect(run("page_block_activate", { block: "Canvas one" })).rejects.toThrow(/location to "page"/);
+    expect(asked).toHaveLength(1);
+    // Allowed: the host switches it on; new patterns from the tools switch it off again.
+    const d = (await run("block_create", { title: "Panel 2", location: "page", pageMatches: ["https://a.example.com/*"] })) as { id: string };
+    writeComponent(wf, d.id, "index.html", "html", "<p>hi</p>");
+    answers.push("enabled");
+    expect(await run("page_block_activate", { block: "Panel 2" })).toMatchObject({ ok: true, activeOnPages: true, matches: ["https://a.example.com/*"] });
+    expect(wf.blocks.find((x) => x.id === d.id)!.page!.enabled).toBe(true);
+    await run("block_update", { block: "Panel 2", pageMatches: ["https://b.example.com/*"] });
+    expect(wf.blocks.find((x) => x.id === d.id)!.page!.enabled).toBeUndefined();
   });
 });

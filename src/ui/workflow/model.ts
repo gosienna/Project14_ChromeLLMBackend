@@ -11,6 +11,8 @@
 // Blocks are stored flat. `parentId` is reserved for sub-blocks (not built yet): lookups already walk
 // a scope chain, so a parent only makes the chain longer. Schema 1 (steps) converts with migrate().
 
+import { effectiveMatches, type PageBlockEntry } from "../../shared/page-blocks";
+
 export const COMPONENT_KINDS = ["script", "html", "css", "dataset", "text"] as const;
 export type ComponentKind = (typeof COMPONENT_KINDS)[number];
 
@@ -71,12 +73,45 @@ export const BLOCK_UIS = ["card", "custom"] as const;
 export type BlockUi = (typeof BLOCK_UIS)[number];
 /**
  * Where a block runs and shows its UI: under its node on the canvas, in the side panel's App tab,
- * or in a browser tab of its own. A running block is in one location only.
+ * in a browser tab of its own, or on the web pages its URL patterns match (`Block.page`: it starts
+ * there by itself, in a frame on the page). A running block is in one location only, except a page
+ * block, which runs once on each matching tab.
  */
-export const BLOCK_LOCATIONS = ["canvas", "panel", "tab"] as const;
+export const BLOCK_LOCATIONS = ["canvas", "panel", "tab", "page"] as const;
 export type BlockLocation = (typeof BLOCK_LOCATIONS)[number];
 export const isBlockLocation = (v: unknown): v is BlockLocation => (BLOCK_LOCATIONS as readonly unknown[]).includes(v);
-export const LOCATION_LABEL: Record<BlockLocation, string> = { canvas: "Canvas", panel: "Side panel", tab: "Its own tab" };
+export const LOCATION_LABEL: Record<BlockLocation, string> = { canvas: "Canvas", panel: "Side panel", tab: "Its own tab", page: "On web pages" };
+/** Locations the workflow page can run a block in when asked (a page block starts on its pages). */
+export const RUN_LOCATIONS = ["canvas", "panel", "tab"] as const;
+export type RunLocation = (typeof RUN_LOCATIONS)[number];
+export const isRunLocation = (v: unknown): v is RunLocation => (RUN_LOCATIONS as readonly unknown[]).includes(v);
+
+/**
+ * Where a page block's surface (its frame on the page) sits. Lengths are CSS lengths: px, %, vh, vw.
+ * `place`: fixed to the window; `anchor`: next to the first element a selector finds, following it.
+ */
+export interface SurfaceGeometry {
+  place?: { top?: string; right?: string; bottom?: string; left?: string; width?: string; height?: string };
+  anchor?: { selector: string; side?: "after" | "before" | "inline" | "overlay"; offset?: number };
+  /** false: the user can't drag it (the extension's handle stays). */
+  drag?: boolean;
+  z?: number;
+  hidden?: boolean;
+}
+
+/** A page block's trigger and surface. */
+export interface PageConfig {
+  /** Chrome match patterns (http/https) of the pages it starts on. */
+  matches: string[];
+  /** "auto": starts when the page loads; "button" (default): a small launcher until clicked. */
+  start?: "auto" | "button";
+  surface?: SurfaceGeometry;
+  /**
+   * Switched on by the user in the block's settings, never by the LLM's tools or an import: until
+   * then the block doesn't start anywhere. Changing its patterns through the tools turns it off.
+   */
+  enabled?: boolean;
+}
 
 export interface RunRecord {
   status: "ok" | "error" | "stopped";
@@ -108,6 +143,10 @@ export interface Block {
   startUrl?: string;
   /** Close the tabs this block opened when it finishes. */
   closeTabsAfter?: boolean;
+  /** Skill-bank skills this block uses (its chat and its api.llm() calls), by name. Only the user sets them. */
+  skills?: string[];
+  /** Location "page": the pages it runs on and where its frame sits there. */
+  page?: PageConfig;
   /** Reserved for sub-blocks. */
   parentId?: string;
   components: Component[];
@@ -181,6 +220,16 @@ export interface Workflow {
 
 /** Whether tool prompts are skipped for this workflow: auto-run is on and its scripts are allowed. */
 export const autoRuns = (wf: Workflow): boolean => !!wf.autoRun && !wf.untrusted;
+
+/** Skills a block uses, by name (none unless the user added them). */
+export const blockSkills = (block: Block | undefined): string[] => block?.skills ?? [];
+
+/** Add or remove a skill on a block. */
+export function setBlockSkill(block: Block, name: string, on: boolean): void {
+  const rest = (block.skills ?? []).filter((n) => n !== name);
+  block.skills = on ? [...rest, name] : rest;
+  if (!block.skills.length) delete block.skills;
+}
 
 /** Names of the modules active in a workflow. */
 export const activeModules = (wf: Workflow): string[] => (wf.modules ?? []).map((m) => m.name);
@@ -304,6 +353,27 @@ export const blockMode = (block: Block): BlockMode => block.mode ?? "once";
 export const blockUi = (block: Block): BlockUi => (hasUi(block) && block.ui !== "card" ? "custom" : "card");
 /** Where the block runs: its own location, else the workflow's, else the side panel. */
 export const blockLocation = (wf: Workflow, block: Block): BlockLocation => block.location ?? wf.blockLocation ?? "panel";
+
+/** A page block: location "page" with at least one URL pattern. */
+/** A block that runs on web pages (no URL patterns: every website). */
+export const isPageBlock = (wf: Workflow, block: Block): boolean => blockLocation(wf, block) === "page" && !!block.page;
+
+/**
+ * The page blocks the service worker registers and matches (shared/page-blocks.ts): titles,
+ * patterns and surfaces only. Imported workflows whose scripts aren't allowed have none, and
+ * neither do blocks with nothing to run.
+ */
+export function pageBlockIndex(workflows: readonly Workflow[]): PageBlockEntry[] {
+  const out: PageBlockEntry[] = [];
+  for (const wf of workflows) {
+    if (wf.untrusted) continue;
+    for (const b of wf.blocks) {
+      if (!isPageBlock(wf, b) || !b.page!.enabled || !blockEntry(b)) continue;
+      out.push({ wf: wf.id, block: b.id, title: b.title, matches: effectiveMatches(b.page!.matches), start: b.page!.start ?? "button", ...(b.page!.surface ? { surface: b.page!.surface } : {}) });
+    }
+  }
+  return out;
+}
 
 /** Every component visible from `scope`, nearer scopes shadowing farther ones. */
 export function visibleComponents(wf: Workflow, scope: Scope): Array<{ component: Component; scope: Scope }> {
@@ -997,7 +1067,7 @@ export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow)
   out.blocks =
     mergeList(base.blocks, local.blocks, stored.blocks, (b) => b.id, (b, l, s) => {
       const m: Block = { ...l };
-      for (const k of ["title", "instruction", "position", "backend", "mode", "ui", "location", "uiSize", "startUrl", "closeTabsAfter", "lastRun"] as const) {
+      for (const k of ["title", "instruction", "position", "backend", "mode", "ui", "location", "uiSize", "startUrl", "closeTabsAfter", "skills", "page", "lastRun"] as const) {
         const v = pick(b?.[k], l[k], s[k]);
         if (v === undefined) delete m[k];
         else (m as unknown as Record<string, unknown>)[k] = v;

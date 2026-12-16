@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1060" width="1280" height="1060" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1200" width="1280" height="1200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <defs>
     <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
@@ -22,9 +22,9 @@
     </style>
   </defs>
 
-  <rect width="1280" height="1060" fill="#f8fafc"/>
+  <rect width="1280" height="1200" fill="#f8fafc"/>
   <text x="20" y="34" class="title">Workflow mode: design</text>
-  <text x="20" y="54" class="sub">A workflow is one canvas of blocks: code with an optional UI, run once or live, on the canvas, in the side panel or in a tab of its own. Blocks run only in sandbox frames.</text>
+  <text x="20" y="54" class="sub">A workflow is one canvas of blocks: code with an optional UI, run once or live, on the canvas, in the side panel, in a tab of its own or on web pages. Blocks run only in sandbox frames.</text>
 
   <!-- ============ Top row ============ -->
   <rect x="20" y="72" width="270" height="96" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
@@ -93,7 +93,7 @@
   <text x="490" y="351" class="m">defaultBackend · blockLocation? · untrusted? · autoRun?</text>
   <text x="476" y="373" class="m">Block</text>
   <text x="490" y="389" class="m">title, instruction, backend?, mode?</text>
-  <text x="490" y="404" class="m">ui?, location?, uiSize?, startUrl?</text>
+  <text x="490" y="404" class="m">ui?, location?, uiSize?, startUrl?, skills?, page?</text>
   <text x="490" y="419" class="m">components, files, vars, lastRun</text>
 
   <!-- Side panel tabs -->
@@ -102,9 +102,10 @@
   <rect x="392" y="448" width="104" height="24" rx="12" class="tab"/><text x="444" y="465" class="tabt" text-anchor="middle">Components</text>
   <rect x="502" y="448" width="62" height="24" rx="12" class="tab"/><text x="533" y="465" class="tabt" text-anchor="middle">Data</text>
   <rect x="570" y="448" width="84" height="24" rx="12" class="tab"/><text x="612" y="465" class="tabt" text-anchor="middle">Modules</text>
-  <rect x="660" y="448" width="60" height="24" rx="12" class="tab"/><text x="690" y="465" class="tabt" text-anchor="middle">Run</text>
-  <rect x="726" y="448" width="60" height="24" rx="12" class="tab"/><text x="756" y="465" class="tabt" text-anchor="middle">App</text>
-  <rect x="792" y="448" width="66" height="24" rx="12" class="tab"/><text x="825" y="465" class="tabt" text-anchor="middle">Tools</text>
+  <rect x="660" y="448" width="62" height="24" rx="12" class="tab"/><text x="691" y="465" class="tabt" text-anchor="middle">Skills</text>
+  <rect x="728" y="448" width="50" height="24" rx="12" class="tab"/><text x="753" y="465" class="tabt" text-anchor="middle">Run</text>
+  <rect x="784" y="448" width="50" height="24" rx="12" class="tab"/><text x="809" y="465" class="tabt" text-anchor="middle">App</text>
+  <rect x="840" y="448" width="54" height="24" rx="12" class="tab"/><text x="867" y="465" class="tabt" text-anchor="middle">Tools</text>
 
   <!-- Four engines -->
   <rect x="40" y="486" width="202" height="310" rx="6" class="inner"/>
@@ -119,10 +120,11 @@
   <text x="60" y="625" class="m">block_run block_stop</text>
   <text x="60" y="640" class="m">block_preview run_tests</text>
   <text x="52" y="662" class="t">+ enabled extension tools</text>
-  <text x="52" y="678" class="t">+ active modules' tools</text>
-  <text x="52" y="700" class="t">Context panel: system prompt,</text>
-  <text x="52" y="716" class="t">tools and last request the</text>
-  <text x="52" y="732" class="t">model got; flags it outdated</text>
+  <text x="52" y="678" class="t">+ active modules' tools; a block</text>
+  <text x="52" y="692" class="t">chat: its skills + skill_read</text>
+  <text x="52" y="710" class="t">Context panel: system prompt,</text>
+  <text x="52" y="724" class="t">tools and last request the</text>
+  <text x="52" y="738" class="t">model got; flags it outdated</text>
   <text x="52" y="754" class="t">deletes and module_add ask</text>
   <text x="52" y="770" class="t">first unless auto-run is on</text>
 
@@ -154,7 +156,7 @@
   <text x="476" y="592" class="t">tab: ui/workflow.html?…&amp;block=,</text>
   <text x="476" y="608" class="t">its own Runtime and frame</text>
   <text x="476" y="630" class="t">block.location → workflow's →</text>
-  <text x="476" y="646" class="t">panel; Run ▾ runs it elsewhere</text>
+  <text x="476" y="646" class="t">panel; page: see Page blocks</text>
   <text x="476" y="668" class="t">one place at a time: a Web Lock</text>
   <text x="476" y="684" class="t">per running block; pages say</text>
   <text x="476" y="700" class="t">what they run, run / stop on</text>
@@ -195,10 +197,11 @@
   <text x="956" y="370" class="t">api.tabs.* and browser tools, run from the</text>
   <text x="956" y="387" class="t">canvas page (chrome.tabs / scripting)</text>
 
-  <rect x="940" y="418" width="320" height="76" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
-  <text x="956" y="441" class="h">Module bank</text>
+  <rect x="940" y="418" width="320" height="92" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
+  <text x="956" y="441" class="h">Module bank · skill bank</text>
   <text x="956" y="462" class="t">shared libraries (IndexedDB); a workflow</text>
   <text x="956" y="479" class="t">activates them (modules.ts, Modules tab)</text>
+  <text x="956" y="496" class="t">skills: the user adds them per block (Skills tab)</text>
 
   <rect x="940" y="520" width="320" height="290" rx="10" fill="#e2e8f0" stroke="#475569" stroke-width="1.5"/>
   <text x="956" y="543" class="h">Sandbox pages</text>
@@ -225,7 +228,7 @@
 
   <!-- ============ Run sequence ============ -->
   <text x="20" y="848" class="h">Run workflow</text>
-  <text x="128" y="848" class="hs">what happens on Run workflow (header or Run tab); a block that lives in its tab runs there</text>
+  <text x="128" y="848" class="hs">what happens on Run workflow (header or Run tab); a block that lives in its tab runs there; page blocks are skipped</text>
 
   <rect x="20" y="862" width="190" height="112" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
   <text x="32" y="882" class="b">1. Reset globals</text>
@@ -273,10 +276,46 @@
   <path d="M1165,974 L1165,994 L545,994 L545,974" class="dash"/>
   <text x="700" y="1010" class="lbl">for each once block in order</text>
 
+  <!-- ============ Page blocks ============ -->
+  <text x="20" y="1046" class="h">Page blocks</text>
+  <text x="122" y="1046" class="hs">location "page": block.page = { matches ([] = every website), start, surface, enabled }; starts by itself on matching pages, outside Run workflow</text>
+
+  <rect x="20" y="1058" width="290" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="32" y="1078" class="b">1. Switch on (user only)</text>
+  <text x="32" y="1096" class="t">"Active on pages" in its settings, or Allow in</text>
+  <text x="32" y="1112" class="t">the dialog the chat's page_block_activate opens;</text>
+  <text x="32" y="1128" class="t">asks host access from that click; new patterns off</text>
+  <text x="32" y="1144" class="t">store.ts → chrome.storage pageBlocks index</text>
+
+  <rect x="330" y="1058" width="290" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="342" y="1078" class="b">2. Worker</text>
+  <text x="342" y="1096" class="t">background/page-blocks.ts reads the index</text>
+  <text x="342" y="1112" class="t">(no code; untrusted left out), registers the</text>
+  <text x="342" y="1128" class="t">overlay for granted patterns, matches the</text>
+  <text x="342" y="1144" class="t">tab's URL, issues a one-time token</text>
+
+  <rect x="640" y="1058" width="290" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="652" y="1078" class="b">3. Overlay (content script)</text>
+  <text x="652" y="1096" class="t">closed shadow root; launcher or auto start;</text>
+  <text x="652" y="1112" class="t">surface = iframe ui/page-block.html#token,</text>
+  <text x="652" y="1128" class="t">placed by geometry, ✕ / minimize badge;</text>
+  <text x="652" y="1144" class="t">serves api.page ops, undoes them on stop</text>
+
+  <rect x="950" y="1058" width="310" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="962" y="1078" class="b">4. Frame (page-block.ts)</text>
+  <text x="962" y="1096" class="t">redeems the token; own Runtime, lock block@tab;</text>
+  <text x="962" y="1112" class="t">refuses untrusted / not switched on; runs the</text>
+  <text x="962" y="1128" class="t">block in app-sandbox.html; api.page → port to</text>
+  <text x="962" y="1144" class="t">the overlay; the block draws its own look</text>
+
+  <path d="M310,1106 L330,1106" class="flow"/>
+  <path d="M620,1106 L640,1106" class="flow"/>
+  <path d="M930,1106 L950,1106" class="dash2"/>
+
   <!-- Legend -->
-  <path d="M24,1040 L64,1040" class="flow2"/>
-  <text x="72" y="1044" class="t">calls / data</text>
-  <path d="M170,1040 L210,1040" class="dash2"/>
-  <text x="218" y="1044" class="t">sandboxed iframe (postMessage)</text>
-  <text x="440" y="1044" class="t">Workflow tools exist only on the canvas; blocks can't call them. Auto-run is set only by the user and ignored while untrusted.</text>
+  <path d="M24,1180 L64,1180" class="flow2"/>
+  <text x="72" y="1184" class="t">calls / data</text>
+  <path d="M170,1180 L210,1180" class="dash2"/>
+  <text x="218" y="1184" class="t">sandboxed iframe (postMessage)</text>
+  <text x="440" y="1184" class="t">Workflow tools exist only on the canvas; blocks can't call them. Auto-run is set only by the user and ignored while untrusted.</text>
 </svg>

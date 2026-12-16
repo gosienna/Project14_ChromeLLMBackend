@@ -137,13 +137,23 @@ export async function resetTool(name: string): Promise<ToolRecord> {
   return rec;
 }
 
+/** Which skill tools a chat is offered: reading needs a skill that's on, running one with scripts. */
+export interface SkillOffer {
+  any: boolean;
+  scripts: boolean;
+}
+
+const offered = (t: ToolRecord, skills: SkillOffer) =>
+  t.name === "skill_read" ? skills.any : t.name === "skill_run_script" ? skills.scripts : true;
+
 /**
  * What a session is created with: every enabled tool's declaration. Workflow tools are offered
- * only on the workflow canvas.
+ * only on the workflow canvas; skill_read and skill_run_script only when the chat has skills.
  */
-export function declarations(tools: ToolRecord[], opts: { workflow?: boolean } = {}): ToolDecl[] {
+export function declarations(tools: ToolRecord[], opts: { workflow?: boolean; skills?: SkillOffer } = {}): ToolDecl[] {
+  const skills = opts.skills ?? { any: false, scripts: false };
   return tools
-    .filter((t) => t.enabled && (opts.workflow || t.group !== "workflow"))
+    .filter((t) => t.enabled && (opts.workflow || t.group !== "workflow") && offered(t, skills))
     // On the canvas the workflow tools come first.
     .sort((a, b) => Number(b.group === "workflow") - Number(a.group === "workflow"))
     .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));

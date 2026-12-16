@@ -5,6 +5,11 @@
 // through the same relay: test commands go down, their results and the block's console warnings come up.
 
 const inner = document.getElementById("app") as HTMLIFrameElement;
+// A page block's frame on a web page: no background of its own, the block draws everything.
+if (new URLSearchParams(location.search).has("transparent")) {
+  for (const el of [document.documentElement, document.body, inner]) el.style.background = "transparent";
+  inner.setAttribute("allowtransparency", "true");
+}
 /** What the block may send up: api calls, load/error reports, its end, its tile size, test results. */
 const UP = new Set(["app-api", "app-error", "app-console", "app-loaded", "block-done", "block-fail", "api-ui", "test-result"]);
 const DOWN = new Set(["app-api-result", "api-event", "block-stop", "test-cmd"]);

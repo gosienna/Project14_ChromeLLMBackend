@@ -2,7 +2,8 @@
 // file, keyed `${workflow id}:${file id}`). Writes are announced on a BroadcastChannel so the
 // workflows list and open canvas tabs stay in sync.
 
-import { allFiles, checkSize, mergeWorkflow, migrate, newId, type Workflow } from "./model";
+import { PAGE_INDEX_KEY } from "../../shared/page-blocks";
+import { allFiles, checkSize, mergeWorkflow, migrate, newId, pageBlockIndex, type Workflow } from "./model";
 
 const DB_NAME = "local-llm-workflows";
 const STORE = "workflows";
@@ -22,7 +23,37 @@ export function onWorkflowChange(listener: (c: WorkflowChange) => void): void {
   channel?.addEventListener("message", (ev: MessageEvent<WorkflowChange>) => listener(ev.data));
 }
 
-const announce = (c: Omit<WorkflowChange, "source">) => channel?.postMessage({ ...c, source: TAB_ID } satisfies WorkflowChange);
+const announce = (c: Omit<WorkflowChange, "source">) => {
+  channel?.postMessage({ ...c, source: TAB_ID } satisfies WorkflowChange);
+  void syncPageIndex();
+};
+
+let indexing: Promise<void> | null = null;
+let reindex = false;
+
+/**
+ * Write the page-block index (titles, URL patterns, surfaces; never code) to chrome.storage.local,
+ * where the service worker reads it to register the page overlay and match pages. Runs after every
+ * write; writes in flight coalesce.
+ */
+export function syncPageIndex(): Promise<void> {
+  if (typeof chrome === "undefined" || !chrome.storage?.local) return Promise.resolve();
+  if (indexing) {
+    reindex = true;
+    return indexing;
+  }
+  indexing = (async () => {
+    do {
+      reindex = false;
+      const index = pageBlockIndex(await listWorkflows());
+      const stored = (await chrome.storage.local.get(PAGE_INDEX_KEY))[PAGE_INDEX_KEY];
+      if (JSON.stringify(stored ?? []) !== JSON.stringify(index)) await chrome.storage.local.set({ [PAGE_INDEX_KEY]: index });
+    } while (reindex);
+  })()
+    .catch((e) => console.warn("page-block index not written", e))
+    .finally(() => (indexing = null));
+  return indexing;
+}
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 

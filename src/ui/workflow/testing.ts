@@ -8,6 +8,7 @@
 
 import { Sandbox } from "../../shared/sandbox";
 import type { BankModule, SandboxLib } from "../../shared/modules";
+import { appSandboxUrl } from "./blocks";
 import { BLOCK_METHODS, composeBlock, locateAppError, type AppErrorReport } from "./block-doc";
 import { blobToDataUrl, toBlob } from "./data-files";
 import { activeModuleLib } from "./modules";
@@ -270,7 +271,7 @@ export class TestRunner {
     const session = this.current();
     if (composed.missing.length) session.log(`[warn] not found as components: ${composed.missing.join(", ")}`);
     const frame = document.createElement("iframe");
-    frame.src = chrome.runtime.getURL("ui/app-sandbox.html");
+    frame.src = appSandboxUrl();
     frame.title = "Workflow test block";
     // Off-screen but laid out, so sizes and visibility mean what they do for the user.
     frame.style.cssText = "position:fixed;left:-12000px;top:0;width:1024px;height:768px;border:0;visibility:visible";

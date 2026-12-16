@@ -204,7 +204,7 @@ describe("workflow file", () => {
     expect(bad((f) => (f.workflow.blocks[0].startUrl = "javascript:alert(1)"))).toThrow(/http/);
     expect(bad((f) => (f.workflow.blocks[0].entry = "main.js"))).toThrow(/Unknown field/);
     expect(bad((f) => (f.workflow.blocks[0].mode = "forever"))).toThrow(/mode/);
-    expect(bad((f) => (f.workflow.blocks[0].location = "moon" as never))).toThrow(/canvas, panel or tab/);
+    expect(bad((f) => (f.workflow.blocks[0].location = "moon" as never))).toThrow(/canvas, panel, tab or page/);
     expect(bad((f) => (f.workflow.edges = [{ from: "x", to: "y" }]))).toThrow(/isn't in the file/);
     expect(bad((f) => f.workflow.edges.push({ from: f.workflow.blocks[1].id, to: f.workflow.blocks[0].id }))).toThrow(/loop/);
     expect(bad((f) => (f.workflow.globals[1].content = "{bad"))).toThrow(/JSON/);
@@ -331,7 +331,7 @@ describe("blocks", () => {
     expect(back.blocks[0].uiSize).toEqual({ width: DEFAULT_UI_SIZE.width, height: 300 });
     const bad = exportWorkflow(wf);
     Object.assign(bad.workflow.blocks[0], { location: "moon" });
-    expect(() => importWorkflow(JSON.stringify(bad))).toThrow(/canvas, panel or tab/);
+    expect(() => importWorkflow(JSON.stringify(bad))).toThrow(/canvas, panel, tab or page/);
   });
 
   it("migrates stored Work-mode fields away", () => {

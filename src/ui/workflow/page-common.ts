@@ -59,3 +59,38 @@ export function confirmModal(name: string, args: Record<string, unknown>, who: s
     document.body.append(overlay);
   });
 }
+
+/**
+ * The extension's own question when the workflow chat asks to switch a page block on. Everything it
+ * states comes from the block (title, patterns, the sites Chrome will ask about); the assistant's
+ * reason is shown as its words. "Allow" asks Chrome for access from that click.
+ */
+export function pageAccessModal(o: { title: string; matches: string[]; origins: string[]; reason: string }): Promise<"granted" | "no-access" | "declined"> {
+  return new Promise((resolve) => {
+    const answer = (r: "granted" | "no-access" | "declined") => {
+      overlay.remove();
+      resolve(r);
+    };
+    const allow = () => {
+      allowBtn.disabled = true;
+      // Called straight from the click: Chrome shows its permission prompt only for a user gesture.
+      chrome.permissions.request({ origins: o.origins }).then((ok) => answer(ok ? "granted" : "no-access"), () => answer("no-access"));
+    };
+    const allowBtn = h("button", { type: "button", class: "primary", onclick: allow }, "Allow and switch on");
+    const overlay = h("div", { class: "wf-modal", role: "dialog", "aria-modal": "true", "aria-label": "Switch on a page block" },
+      h("div", { class: "card stack wf-modal-box" },
+        h("p", {}, h("strong", {}, "Switch on a page block?")),
+        o.matches.length
+          ? h("p", {}, "The workflow chat asks to switch on ", h("strong", {}, `“${o.title}”`), ". It would start by itself on pages matching:")
+          : h("p", {}, "The workflow chat asks to switch on ", h("strong", {}, `“${o.title}”`), " on ", h("strong", { class: "warn-text" }, "every website"), " you visit (it has no URL patterns)."),
+        o.matches.length ? h("ul", { class: "small" }, ...o.matches.map((m) => h("li", {}, h("code", {}, m)))) : "",
+        o.reason ? h("p", { class: "small muted" }, "The assistant says: ", h("em", {}, `“${o.reason}”`)) : "",
+        h("p", { class: "small" }, "On those pages it can read the content (never password fields), fill in and click, and show its own panel; what it adds goes when it stops. ", o.matches.length ? `Chrome will ask you for access to: ${o.origins.join(", ")}.` : "Chrome will ask you for access to all websites."),
+        h("p", { class: "small muted" }, "You can switch it off any time in the block's settings (Active on pages)."),
+        h("div", { class: "row" },
+          allowBtn,
+          h("button", { type: "button", onclick: () => answer("declined") }, "Not now"))));
+    document.body.append(overlay);
+    allowBtn.focus();
+  });
+}
