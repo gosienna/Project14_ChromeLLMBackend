@@ -65,6 +65,12 @@ export interface Settings {
   ollama: OllamaSettings;
   idleUnloadMinutes: number;
   limits: Limits;
+  /**
+   * Page blocks the user sets up by hand (in a block's settings: Runs in → Web pages, or new URL
+   * patterns) start switched on, when Chrome already grants their sites. Set only from the options
+   * page, which asks for access to all websites from the click. Absent: off.
+   */
+  autoActivatePageBlocks?: boolean;
 }
 
 export interface SiteConfig {

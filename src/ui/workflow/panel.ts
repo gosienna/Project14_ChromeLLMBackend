@@ -6,7 +6,8 @@
 // its I/O card, a preview, or where it runs instead) and Tools (the
 // registry, same panel as the playground's). Its scope follows the canvas selection.
 
-import { checkGeometry, effectiveMatches, MAX_PATTERNS, patternError, permissionOrigins } from "../../shared/page-blocks";
+import { autoActivates, checkGeometry, effectiveMatches, MAX_PATTERNS, patternError, permissionOrigins } from "../../shared/page-blocks";
+import { getSettings } from "../../shared/settings";
 import { h } from "../dom";
 import type { BackendOption } from "../llm-client";
 import { backendSelect, rolePicker, rolesButton, type RolePickerDeps } from "./llm-roles";
@@ -112,6 +113,8 @@ export interface PanelApi {
 }
 
 const WIDTH_KEY = "workflow.panelWidth";
+/** Said when the user's Settings switched on a page block they set up. */
+const AUTO_ON = "Active on pages: switched on, as your Settings say (Page blocks → Switch on page blocks I set up myself)";
 const WIDE_KEY = "workflow.panelWide";
 const MIN_PANEL = 320;
 /** Canvas left beside a dragged panel. */
@@ -409,6 +412,8 @@ export class SidePanel {
       else delete block.location;
       if (v === "page" && !block.page) block.page = { matches: [] };
       this.api.commit();
+      // The user made it a page block by hand: on at once if their Settings say so.
+      if (v === "page") void this.autoActivate(block.id);
     }, true);
     const url = h("input", { type: "url", value: block.startUrl ?? "", placeholder: "https://… (optional)", "aria-label": "Start URL", onchange: () => {
       const v = url.value.trim();
@@ -462,16 +467,22 @@ export class SidePanel {
    */
   private pageSettings(block: Block) {
     const page = (block.page ??= { matches: [] });
-    const patterns = h("textarea", { rows: 3, placeholder: "Empty: every website\nor patterns such as https://example.com/*", "aria-label": "Page URL patterns", onchange: () => {
+    const patterns = h("textarea", { rows: 3, placeholder: "Empty: every website\nor patterns such as https://example.com/*", "aria-label": "Page URL patterns", onchange: async () => {
       const list = patterns.value.split("\n").map((s) => s.trim()).filter(Boolean);
       const bad = list.map(patternError).find((e) => e);
       if (bad) return this.flash(bad, true);
       if (list.length > MAX_PATTERNS) return this.flash(`At most ${MAX_PATTERNS} patterns`, true);
       const next = [...new Set(list)];
-      // Other pages than the ones the user switched it on for: off again until they say so.
-      if (next.join("\n") !== page.matches.join("\n")) delete page.enabled;
+      if (next.join("\n") === page.matches.join("\n")) return;
+      // Other pages than the ones the user switched it on for: off again until they say so, unless
+      // their Settings switch on the page blocks they set up themselves (decided before the commit,
+      // so a block that stays on doesn't stop on its pages in between).
+      const on = await this.autoActivation(next);
+      if (on) page.enabled = true;
+      else delete page.enabled;
       page.matches = next;
       this.api.commit();
+      if (on) this.flash(AUTO_ON);
     } });
     patterns.value = page.matches.join("\n");
     const start = h("select", { "aria-label": "Starts", onchange: () => {
@@ -526,6 +537,28 @@ export class SidePanel {
       h("label", { class: "small" }, active, " Active on pages (only you can switch this on; the chat can't)"),
       h("div", { class: "row" }, access, grantBtn),
       h("p", { class: "small muted" }, "It runs in a transparent frame on the page: its index.html draws everything, api.page reads and changes the page. The extension's small badge (drag, minimize, stop) stays on top."));
+  }
+
+  /** Whether a page block with these patterns, set up by the user here, starts switched on (shared/page-blocks.ts autoActivates). */
+  private async autoActivation(matches: readonly string[]): Promise<boolean> {
+    const [settings, granted] = await Promise.all([
+      getSettings().catch(() => null),
+      chrome.permissions.contains({ origins: permissionOrigins(effectiveMatches(matches)) }).catch(() => false),
+    ]);
+    return autoActivates({ setting: !!settings?.autoActivatePageBlocks, untrusted: !!this.api.wf().untrusted, granted });
+  }
+
+  /** After the user made a block a page block: switch it on if their Settings say so. */
+  private async autoActivate(blockId: string) {
+    const find = () => this.api.wf().blocks.find((b) => b.id === blockId);
+    const first = find();
+    if (!first?.page || first.page.enabled || !(await this.autoActivation(first.page.matches))) return;
+    // Read again: the workflow may have been replaced (another page's save) while we asked.
+    const block = find();
+    if (!block?.page || block.location !== "page" || block.page.matches.join("\n") !== first.page.matches.join("\n")) return;
+    block.page.enabled = true;
+    this.api.commit();
+    this.flash(AUTO_ON);
   }
 
   private edit(name: string | null) {

@@ -1006,18 +1006,61 @@ async function usageSection(): Promise<HTMLElement> {
   );
 }
 
+// ---- Page blocks ------------------------------------------------------------------
+
+/**
+ * The user's default for page blocks they set up themselves. Ticking it asks Chrome for access to
+ * all websites from the click; the block's settings then switch such blocks on without asking.
+ * Blocks the workflow chat sets up or changes, and imports, still wait for the user's Allow.
+ */
+async function pageBlocksSection(): Promise<HTMLElement> {
+  const granted = await chrome.permissions.contains({ origins: ["<all_urls>"] }).catch(() => false);
+  const on = !!settings.autoActivatePageBlocks;
+  const msg = h("span", { class: "small muted" });
+  const grant = async () => {
+    // Asked while handling this click: Chrome shows its prompt only for a user gesture.
+    const ok = granted || (await chrome.permissions.request({ origins: ["<all_urls>"] }).catch(() => false));
+    if (!ok) toast(msg, "Access to all websites not granted");
+    return ok;
+  };
+  const box = h("input", { type: "checkbox", checked: on, "aria-label": "Switch on page blocks I set up myself", onchange: async () => {
+    if (box.checked) {
+      if (!(await grant())) {
+        box.checked = false;
+        return;
+      }
+      await save((s) => { s.autoActivatePageBlocks = true; });
+    } else await save((s) => { delete s.autoActivatePageBlocks; });
+    render();
+  } });
+  return section("page-blocks", "Page blocks",
+    h("p", { class: "small muted" },
+      "Page blocks are workflow blocks that run on web pages (a block's settings → Runs in → Web pages). ",
+      "Each one starts only once it is switched on (Active on pages in its settings)."),
+    h("label", {}, box, " Switch on page blocks I set up myself"),
+    h("p", { class: "small muted" },
+      "When you make a block a page block, or change its URL patterns, in its settings, it is switched on at once. ",
+      "This needs access to all websites, asked for once when you tick it. ",
+      "Blocks the workflow chat sets up or changes, and imported workflows, still wait for your Allow."),
+    on && !granted
+      ? h("p", { class: "small warn-text" }, "Access to all websites was removed in Chrome, so page blocks aren't switched on by themselves. ",
+          h("button", { onclick: async () => { if (await grant()) render(); } }, "Grant access to all websites"))
+      : null,
+    msg);
+}
+
 // ---- Page -----------------------------------------------------------------------
 
 async function render() {
   settings = await getSettings();
   modelLists = await getProviderModelLists();
-  const parts = await Promise.all([sitesSection(), backendsSection(), toolsSection(), Promise.resolve(limitsSection()), usageSection()]);
+  const parts = await Promise.all([sitesSection(), backendsSection(), toolsSection(), pageBlocksSection(), Promise.resolve(limitsSection()), usageSection()]);
   app.replaceChildren(
     h("header", {},
       h("h1", {}, "Chrome LLM platform"),
       h("p", { class: "muted" }, "Serves a language model to the websites you approve through the standard window.LanguageModel API."),
       h("nav", {},
-        ...[["sites", "Sites"], ["backends", "Backends"], ["tools", "Tools"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
+        ...[["sites", "Sites"], ["backends", "Backends"], ["tools", "Tools"], ["page-blocks", "Page blocks"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
         h("a", { href: "playground.html", class: "panel-hide" }, "Playground →"),
         h("a", { href: "workflows.html", class: "panel-hide" }, "Workflows →"),
         h("a", { href: "privacy.html" }, "Privacy"))),

@@ -518,3 +518,10 @@ Plan: `docs/2026-12-16-2124-skills.md`.
 - Scripts (custom tools' `api.callTool`, blocks' `api.tool`) get the full value, data URL included.
 - Tests: `test/tool-images.test.ts`; `e2e/page-images.spec.ts` (list, dom same-origin and canvas, tainted cross-origin, fetch, CSS background, auto, url, screenshot without `<all_urls>`, a custom tool's `api.callTool`, and screenshot crop / viewport / tab restore in a build copy holding `<all_urls>`).
 - Not yet verified: a real vision model describing the attached image (`npm run test:live`); iframes (top frame only); `blob:` image fetch in the page.
+
+## Page blocks: the user's default to switch on their own page blocks — done (unit + e2e tested)
+
+- Settings → Page blocks → "Switch on page blocks I set up myself" (`Settings.autoActivatePageBlocks`, absent: off). Ticking it asks Chrome for `<all_urls>` from the click; unticking leaves the permission. If the permission is later removed, the section says so and offers Grant.
+- With it on, a block the user makes a page block (Runs in → Web pages) or gives new URL patterns in its settings is switched on at once (`page.enabled`), only when Chrome already grants every site its patterns reach and the workflow isn't untrusted (`autoActivates` in `shared/page-blocks.ts`). New patterns decide before the commit, so a block that stays on doesn't stop in between. The chat's tools (`block_create`, `block_update`) and imports never switch a block on; `page_block_activate` still asks.
+- Tests: `test/page-blocks.test.ts` (`autoActivates`); `e2e/page-blocks.spec.ts` (setting off / on through Runs in and pattern edits, the block running on its page, no access → stays off, the options section and its missing-access warning).
+- Not yet verified: Chrome's `<all_urls>` prompt from the options checkbox (Playwright can't drive permission prompts).

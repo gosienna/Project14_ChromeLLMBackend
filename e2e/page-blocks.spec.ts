@@ -220,6 +220,75 @@ test("the user switches a page block on in its settings; the index follows", asy
   await expect.poll(() => sw.evaluate(async () => (((await chrome.storage.local.get("pageBlocks")).pageBlocks as unknown[] | undefined) ?? []).length), { timeout: 10_000 }).toBe(0);
 });
 
+test("with the user's setting on, a page block they set up by hand is switched on at once", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const indexSize = () => sw.evaluate(async () => (((await chrome.storage.local.get("pageBlocks")).pageBlocks as unknown[] | undefined) ?? []).length);
+  const setSetting = (on: boolean) => sw.evaluate(async (on) => {
+    const { settings } = await chrome.storage.local.get("settings");
+    await chrome.storage.local.set({ settings: { ...(settings ?? {}), autoActivatePageBlocks: on } });
+  }, on);
+  // Seeded off, for localhost (the test build has access there).
+  await seed(context, sw, [{ id: "wfU", matches: ["http://localhost:*/article.html"], enabled: false }], []);
+  const canvas = await context.newPage();
+  await canvas.setViewportSize({ width: 1400, height: 900 });
+  await canvas.goto(`chrome-extension://${extId}/ui/workflow.html?id=wfU`);
+  await canvas.locator(".wf-block .wf-block-title").click();
+  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Components" }).click();
+  const active = canvas.getByLabel("Active on pages", { exact: false });
+  const runsIn = canvas.locator(".wf-settings").getByLabel("Runs in");
+
+  // Setting off: making it a page block leaves it off, as before.
+  await setSetting(false);
+  await runsIn.selectOption("panel");
+  await runsIn.selectOption("page");
+  await canvas.waitForTimeout(500);
+  await expect(active).not.toBeChecked();
+
+  // Setting on: making it a page block switches it on; the index follows and it runs on its page.
+  await setSetting(true);
+  await runsIn.selectOption("panel");
+  await runsIn.selectOption("page");
+  await expect(active).toBeChecked({ timeout: 10_000 });
+  await expect(canvas.locator("body")).toContainText("switched on, as your Settings say");
+  await expect.poll(indexSize, { timeout: 10_000 }).toBe(1);
+  await sw.evaluate(() => (globalThis as any).__test.syncPageBlocks());
+  const page = await context.newPage();
+  await page.goto(ARTICLE);
+  await blockDoc(page);
+
+  // New patterns by hand keep it on (access granted); with the setting off they switch it off.
+  await canvas.getByLabel("Page URL patterns").fill("http://localhost:*/article.html\nhttp://localhost:*/strict.html");
+  await canvas.getByLabel("Page URL patterns").blur();
+  await canvas.waitForTimeout(500);
+  await expect(active).toBeChecked();
+  await setSetting(false);
+  await canvas.getByLabel("Page URL patterns").fill("http://localhost:*/strict.html");
+  await canvas.getByLabel("Page URL patterns").blur();
+  await expect(active).not.toBeChecked({ timeout: 10_000 });
+  await expect.poll(indexSize, { timeout: 10_000 }).toBe(0);
+});
+
+test("with the setting on, a page block for sites Chrome hasn't granted stays off", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  await sw.evaluate(async () => {
+    const { settings } = await chrome.storage.local.get("settings");
+    await chrome.storage.local.set({ settings: { ...(settings ?? {}), autoActivatePageBlocks: true } });
+  });
+  // No patterns: every website, which the test build has no access to.
+  await seed(context, sw, [{ id: "wfV", matches: [], enabled: false }], []);
+  const canvas = await context.newPage();
+  await canvas.setViewportSize({ width: 1400, height: 900 });
+  await canvas.goto(`chrome-extension://${extId}/ui/workflow.html?id=wfV`);
+  await canvas.locator(".wf-block .wf-block-title").click();
+  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Components" }).click();
+  const runsIn = canvas.locator(".wf-settings").getByLabel("Runs in");
+  await runsIn.selectOption("panel");
+  await runsIn.selectOption("page");
+  await canvas.waitForTimeout(1000);
+  await expect(canvas.getByLabel("Active on pages", { exact: false })).not.toBeChecked();
+  await expect(canvas.locator(".wf-page-settings")).toContainText("No access yet to: every website");
+});
+
 test("Start on the canvas starts a page block on the matching tab, or says how to switch it on", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   await seed(context, sw, [
@@ -312,4 +381,21 @@ test("a page block without URL patterns is for every website, and needs access t
   await page.goto(ARTICLE);
   await page.waitForTimeout(1000);
   expect(page.frames().some((f) => f.url().includes("page-block.html"))).toBe(false);
+});
+
+test("Settings → Page blocks shows the switch, and says when access to all websites is missing", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  await sw.evaluate(async () => {
+    const { settings } = await chrome.storage.local.get("settings");
+    await chrome.storage.local.set({ settings: { ...(settings ?? {}), autoActivatePageBlocks: true } });
+  });
+  const options = await context.newPage();
+  await options.goto(`chrome-extension://${extId}/ui/options.html`);
+  const section = options.locator("#page-blocks");
+  await expect(section.getByLabel("Switch on page blocks I set up myself")).toBeChecked();
+  // The test build has no access to all websites.
+  await expect(section).toContainText("Access to all websites was removed in Chrome");
+  await section.getByLabel("Switch on page blocks I set up myself").uncheck();
+  await expect.poll(() => sw.evaluate(async () => ((await chrome.storage.local.get("settings")).settings as { autoActivatePageBlocks?: boolean } | undefined)?.autoActivatePageBlocks ?? false)).toBe(false);
+  await expect(section).not.toContainText("was removed in Chrome");
 });

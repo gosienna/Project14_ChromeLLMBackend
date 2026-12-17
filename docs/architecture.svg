@@ -191,7 +191,7 @@
   <rect x="1065" y="110" width="175" height="62" rx="6" class="inner"/>
   <text x="1077" y="130" class="b">options</text>
   <text x="1077" y="148" class="t">sites, backends, keys,</text>
-  <text x="1077" y="164" class="t">Tools · Modules bank</text>
+  <text x="1077" y="164" class="t">tools, modules, page blocks</text>
 
   <rect x="880" y="182" width="360" height="62" rx="6" class="inner"/>
   <text x="892" y="202" class="b">playground</text>
@@ -223,7 +223,7 @@
   <text x="892" y="544" class="t">with a dynamic URL, so sites can't probe it</text>
   <text x="892" y="560" class="t">redeems its one-time token, runs the block (own</text>
   <text x="892" y="576" class="t">Runtime, lock per tab); api.page → the overlay</text>
-  <text x="892" y="592" class="t">only for allowed workflows, switched on by the user</text>
+  <text x="892" y="592" class="t">allowed workflows; switched on by the user or their default</text>
 
   <!-- extension pages -> router -->
   <path d="M860,411 L760,411" class="flow2"/>

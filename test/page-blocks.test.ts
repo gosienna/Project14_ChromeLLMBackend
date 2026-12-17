@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  autoActivates,
   checkGeometry,
   checkPageConfig,
   cleanAttr,
@@ -46,6 +47,13 @@ describe("page patterns", () => {
   it("derives host permissions and content-script matches", () => {
     expect(permissionOrigins(["*://Shop.example.com/a/*", "https://x.org/*"])).toEqual(["http://shop.example.com/*", "https://shop.example.com/*", "https://x.org/*"]);
     expect(scriptMatches(["http://localhost:8790/a.html", "https://x.org/b/*"])).toEqual(["http://localhost/a.html", "https://x.org/b/*"]);
+  });
+
+  it("switches on a page block the user set up only with their setting, a trusted workflow and access already granted", () => {
+    expect(autoActivates({ setting: true, untrusted: false, granted: true })).toBe(true);
+    expect(autoActivates({ setting: false, untrusted: false, granted: true })).toBe(false);
+    expect(autoActivates({ setting: true, untrusted: true, granted: true })).toBe(false);
+    expect(autoActivates({ setting: true, untrusted: false, granted: false })).toBe(false);
   });
 });
 

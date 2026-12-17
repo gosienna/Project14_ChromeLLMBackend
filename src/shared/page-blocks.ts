@@ -63,6 +63,16 @@ export const describeMatches = (matches: readonly string[]): string => (matches.
 
 export const pageMatches = (cfg: PageConfig | undefined, url: string): boolean => !!cfg && effectiveMatches(cfg.matches).some((p) => matchPattern(p, url));
 
+/**
+ * Whether a page block the user just set up by hand (Runs in → Web pages, or new URL patterns, in its
+ * settings) starts switched on: the user's setting says so, the workflow isn't an unreviewed import,
+ * and Chrome already grants every site its patterns reach (nothing to ask outside a click). The
+ * chat's tools and imports never come here.
+ */
+export function autoActivates(o: { setting: boolean; untrusted: boolean; granted: boolean }): boolean {
+  return o.setting && !o.untrusted && o.granted;
+}
+
 /** The host permissions a set of patterns needs (scheme and host; the path doesn't count). */
 export function permissionOrigins(patterns: readonly string[]): string[] {
   const out = new Set<string>();
