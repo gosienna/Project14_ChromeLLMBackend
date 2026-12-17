@@ -39,7 +39,7 @@ export async function resolveTabId(args: Args): Promise<number> {
   return tab.id;
 }
 
-async function assertRunnable(tabId: number): Promise<void> {
+export async function assertRunnable(tabId: number): Promise<void> {
   let tab: chrome.tabs.Tab;
   try {
     tab = await chrome.tabs.get(tabId);

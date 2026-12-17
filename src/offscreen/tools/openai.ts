@@ -18,6 +18,30 @@ export function openAIToolFields(m: ChatMessage): Record<string, unknown> {
   return {};
 }
 
+/**
+ * OpenAI-style tool messages take text only. Images a tool returned (get_page_image) move to one
+ * user message right after that round's tool messages.
+ */
+export function toolImagesAsUser(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  let pending: NonNullable<ChatMessage["images"]> = [];
+  const flush = () => {
+    if (!pending.length) return;
+    out.push({ role: "user", content: "Images from the tool results above:", images: pending });
+    pending = [];
+  };
+  for (const m of messages) {
+    if (m.role !== "tool") flush();
+    if (m.role === "tool" && m.images?.length) {
+      pending = [...pending, ...m.images];
+      const { images: _images, ...rest } = m;
+      out.push(rest);
+    } else out.push(m);
+  }
+  flush();
+  return out;
+}
+
 interface ToolCallDelta {
   index?: number;
   id?: string;

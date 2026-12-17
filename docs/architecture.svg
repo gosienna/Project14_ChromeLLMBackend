@@ -196,7 +196,7 @@
   <rect x="880" y="182" width="360" height="62" rx="6" class="inner"/>
   <text x="892" y="202" class="b">playground</text>
   <text x="892" y="220" class="t">chat + images, raw I/O views, extension-only tools</text>
-  <text x="892" y="236" class="t">(browser, web search, custom code, registry) · skills</text>
+  <text x="892" y="236" class="t">(browser, page images, web search, custom, registry) · skills</text>
 
   <rect x="880" y="254" width="360" height="98" rx="6" class="inner"/>
   <text x="892" y="274" class="b">Workflow mode</text>
@@ -214,8 +214,8 @@
 
   <text x="880" y="421" class="lbl">llm-playground port: only from the playground, the</text>
   <text x="880" y="436" class="lbl">workflow pages and page-block frames; may name the</text>
-  <text x="880" y="451" class="lbl">backend, attach images, gets trace + tool-input;</text>
-  <text x="880" y="466" class="lbl">chats answer tool-limit (continue / answer now)</text>
+  <text x="880" y="451" class="lbl">backend, attach images to prompts and tool results,</text>
+  <text x="880" y="466" class="lbl">gets trace + tool-input; chats answer tool-limit</text>
 
   <rect x="880" y="490" width="360" height="110" rx="6" class="inner"/>
   <text x="892" y="510" class="b">page-block.html</text>

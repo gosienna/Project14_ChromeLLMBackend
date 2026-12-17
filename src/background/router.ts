@@ -11,6 +11,7 @@ import { getKey, keystoreStatus, setKey } from "../shared/keystore";
 import {
   estimateMessageTokens,
   estimateTokens,
+  IMAGE_TOKEN_ESTIMATE,
   MAX_SEARCH_RESULTS,
   parsePageRequest,
   type ModelInfo,
@@ -326,7 +327,7 @@ async function abort(conn: PageConn, req: Extract<PageRequest, { kind: "abort" }
 /** A tool result for one of this page's own prompts: the target is scoped to the connection like abort's. */
 async function toolResult(conn: PageConn, req: Extract<PageRequest, { kind: "tool-result" }>, base: HostBase) {
   // The result becomes model input; count it against the site's per-minute budget.
-  limiter.record(conn.origin, estimateTokens(req.result));
+  limiter.record(conn.origin, estimateTokens(req.result) + (req.images?.length ?? 0) * IMAGE_TOKEN_ESTIMATE);
   await sendToHost({ ...base, rid: rid(conn, req.id), req: { ...req, target: rid(conn, req.target) } });
 }
 

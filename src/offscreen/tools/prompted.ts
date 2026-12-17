@@ -33,8 +33,11 @@ export function promptedMessages(messages: ChatMessage[], tools?: ToolDecl[]): C
       const response = `<tool_response name="${m.name ?? ""}">\n${m.content}\n</tool_response>`;
       const prev = out.at(-1);
       // Results of one round share a user turn, so templates that require alternating roles accept them.
-      if (prev?.role === "user" && prev.content.startsWith("<tool_response")) out[out.length - 1] = { ...prev, content: `${prev.content}\n${response}` };
-      else out.push({ role: "user", content: response });
+      // Images a tool returned (get_page_image) ride on that user turn, for engines that take images.
+      const images = [...(prev?.role === "user" && prev.content.startsWith("<tool_response") ? (prev.images ?? []) : []), ...(m.images ?? [])];
+      const withImages = images.length ? { images } : {};
+      if (prev?.role === "user" && prev.content.startsWith("<tool_response")) out[out.length - 1] = { ...prev, content: `${prev.content}\n${response}`, ...withImages };
+      else out.push({ role: "user", content: response, ...withImages });
     } else if (m.toolCalls?.length) {
       out.push({ role: m.role, content: [m.content, ...m.toolCalls.map(callText)].filter(Boolean).join("\n") });
     } else {

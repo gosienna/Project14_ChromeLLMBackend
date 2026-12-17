@@ -7,6 +7,8 @@ import { registryTools } from "./meta";
 import { getTool, type ToolRecord } from "./registry";
 import { Sandbox } from "../../shared/sandbox";
 import type { Skill } from "../../shared/skills";
+import type { ImageInput } from "../../shared/protocol";
+import { splitToolImages } from "./tool-images";
 
 export { Sandbox, type SandboxRun } from "../../shared/sandbox";
 
@@ -31,11 +33,21 @@ const MAX_DEPTH = 4;
 
 /** Run a tool and return its result as text for the model. Throws if it can't or mustn't run. */
 export async function runTool(name: string, args: Args, opts: RunOptions, depth = 0): Promise<string> {
-  return (await runToolWithValue(name, args, opts, depth)).text;
+  return (await runToolValue(name, args, opts, depth)).text;
 }
 
-/** runTool, also returning the tool's value before it became text (the playground shows images from it). */
-export async function runToolWithValue(name: string, args: Args, opts: RunOptions, depth = 0): Promise<{ text: string; value: unknown }> {
+/**
+ * runTool for a chat: `text` is what the model reads, with images (data: URLs in the value, e.g.
+ * get_page_image) replaced by placeholders and returned in `images` to send with the result;
+ * `value` is the tool's value before it became text (the chat shows images from it).
+ */
+export async function runToolWithValue(name: string, args: Args, opts: RunOptions, depth = 0): Promise<{ text: string; value: unknown; images: ImageInput[] }> {
+  const { value } = await runToolValue(name, args, opts, depth);
+  return { ...splitToolImages(value), value };
+}
+
+/** Run a tool; `text` is its full value as text (scripts get image data URLs whole). */
+async function runToolValue(name: string, args: Args, opts: RunOptions, depth = 0): Promise<{ text: string; value: unknown }> {
   if (depth > MAX_DEPTH) throw new Error("Too many nested tool calls");
   const rec = await getTool(name);
   if (!rec?.enabled) throw new Error(`Tool "${name}" is not enabled`);

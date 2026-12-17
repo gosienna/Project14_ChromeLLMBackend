@@ -9,7 +9,7 @@ import { CATALOG, type CatalogModel, type DeviceCaps } from "../../shared/catalo
 import { estimateMessageTokens, type ChatMessage, type ImageInput, type Usage } from "../../shared/protocol";
 import type { GenerateOptions, GenerateResult } from "../backend";
 import { ModelStore } from "../model-store";
-import { openAIToolFields, openAITools, ToolCallAccumulator } from "../tools/openai";
+import { openAIToolFields, openAITools, toolImagesAsUser, ToolCallAccumulator } from "../tools/openai";
 import { ThinkSplitter } from "./think-splitter";
 import { vendorUrl, type LocalEngine } from "./types";
 
@@ -58,7 +58,7 @@ async function toJpeg(image: ImageInput): Promise<ArrayBuffer> {
 /** wllama messages: images become `{ type: "image", data }` parts ahead of the text; tool turns use OpenAI's shape. */
 async function toWllama(messages: ChatMessage[]) {
   return Promise.all(
-    messages.map(async (m) => {
+    toolImagesAsUser(messages).map(async (m) => {
       if (!m.images?.length) return { role: m.role, content: m.content, ...openAIToolFields(m) };
       const images = await Promise.all(m.images.map(async (i) => ({ type: "image" as const, data: await toJpeg(i) })));
       return { role: m.role, content: [...images, { type: "text" as const, text: m.content || "Describe this image." }] };

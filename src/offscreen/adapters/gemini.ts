@@ -17,8 +17,15 @@ function geminiContents(messages: ChatMessage[]): Array<{ role: string; parts: P
     if (m.role === "tool") {
       const part = { functionResponse: { name: m.name, response: { result: m.content } } };
       const prev = out.at(-1);
-      if (prev?.role === "user" && prev.parts[0]?.functionResponse) prev.parts.push(part);
-      else out.push({ role: "user", parts: [part] });
+      const turn = prev?.role === "user" && prev.parts[0]?.functionResponse ? prev : undefined;
+      if (turn) {
+        // Responses first, images after them, so every functionResponse of the round stays together.
+        const firstImage = turn.parts.findIndex((p) => !p.functionResponse);
+        if (firstImage < 0) turn.parts.push(part);
+        else turn.parts.splice(firstImage, 0, part);
+      } else out.push({ role: "user", parts: [part] });
+      // Images a tool returned (get_page_image) go in the same user turn as inline data.
+      if (m.images?.length) out.at(-1)!.parts.push(...m.images.map((i) => ({ inlineData: { mimeType: i.mimeType, data: i.data } })));
     } else if (m.toolCalls?.length) {
       out.push({
         role: "model",

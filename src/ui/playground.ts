@@ -220,7 +220,7 @@ async function webSearch(args: Record<string, unknown>) {
 /** Run a tool the model called; the reply shows it in `card` and sends the result back. */
 async function runTool(call: ToolCallEvent, card: ToolCard) {
   const out = await runToolWithValue(call.name, call.arguments, { confirm: (rec) => card.ask(rec), webSearch, skills: async () => skills });
-  return { text: capResult(out.text), isError: false, value: out.value };
+  return { text: capResult(out.text), isError: false, value: out.value, images: out.images };
 }
 
 // ---- Sending ------------------------------------------------------------------

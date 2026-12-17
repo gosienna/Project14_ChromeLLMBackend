@@ -5,7 +5,7 @@ import { cappedOutputTokens } from "../../shared/cloud-models";
 import { LLMError } from "../../shared/errors";
 import { estimateMessageTokens, estimateTokens, type Usage } from "../../shared/protocol";
 import type { GenerateResult } from "../backend";
-import { openAIToolFields, openAITools, ToolCallAccumulator } from "../tools/openai";
+import { openAIToolFields, openAITools, toolImagesAsUser, ToolCallAccumulator } from "../tools/openai";
 import { parseSSE } from "./sse";
 import { dataUrl, guard, post, type Adapter } from "./types";
 
@@ -59,7 +59,7 @@ export const openAICompatAdapter: Adapter = (cfg, messages, opts, signal, fetchI
         ...openAIParams(cfg.provider.id, cfg.model, opts.temperature, opts.maxTokens),
         // toolChoice "none": leave the tools out; OpenAI-style APIs accept tool turns without them.
         ...(opts.tools?.length && opts.toolChoice !== "none" ? { tools: openAITools(opts.tools) } : {}),
-        messages: messages.map((m) => ({
+        messages: toolImagesAsUser(messages).map((m) => ({
           role: m.role,
           content: m.images?.length
             ? [

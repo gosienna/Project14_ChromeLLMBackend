@@ -36,7 +36,17 @@ function anthropicMessages(messages: ChatMessage[]): Array<{ role: string; conte
   const out: Array<{ role: string; content: string | Block[] }> = [];
   for (const m of messages) {
     if (m.role === "tool") {
-      const block = { type: "tool_result", tool_use_id: m.toolCallId, content: m.content };
+      // A tool result may carry images (get_page_image): tool_result content takes image blocks.
+      const block = {
+        type: "tool_result",
+        tool_use_id: m.toolCallId,
+        content: m.images?.length
+          ? [
+              ...(m.content ? [{ type: "text", text: m.content }] : []),
+              ...m.images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mimeType, data: i.data } })),
+            ]
+          : m.content,
+      };
       const prev = out.at(-1);
       if (prev?.role === "user" && Array.isArray(prev.content) && prev.content[0]?.type === "tool_result") prev.content.push(block);
       else out.push({ role: "user", content: [block] });

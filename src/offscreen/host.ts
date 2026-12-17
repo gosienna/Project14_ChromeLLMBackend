@@ -4,7 +4,7 @@
 
 import { toWireError, LLMError } from "../shared/errors";
 import type { AdminOp, BackendSpec, FromHost, HostRequest, HostStatus, ToHost } from "../shared/host-protocol";
-import { estimateTokens, MAX_TOOL_ROUNDS, randomId, type ChatMessage, type DistributiveOmit, type PageResponse, type SessionInfo, type ToolCall, type ToolDecl, type Usage } from "../shared/protocol";
+import { estimateTokens, IMAGE_TOKEN_ESTIMATE, MAX_TOOL_ROUNDS, randomId, type ChatMessage, type ImageInput, type DistributiveOmit, type PageResponse, type SessionInfo, type ToolCall, type ToolDecl, type Usage } from "../shared/protocol";
 import type { Backend } from "./backend";
 import { CloudBackend } from "./cloud-backend";
 import { nanoSupported } from "./engines/nano";
@@ -16,6 +16,7 @@ import { fetchProviderModels } from "../shared/provider-models";
 import type { TavilyOutcome } from "../shared/search";
 import { receivedCap, toolRoundLimit } from "../shared/settings";
 import { roundNote, withNote } from "./tool-rounds";
+import { toolTurn, type ToolAnswer } from "./tool-turn";
 import { disposeModuleSandbox, moduleToolsRunning, runModuleTool } from "./module-tools";
 import { DiagLog, errInfo } from "../shared/diag";
 
@@ -55,7 +56,7 @@ const runtime = new LocalRuntime();
 const capsReady = runtime.migrateStorage().catch(() => {}).then(() => runtime.probe());
 const sessions = new Map<string, Session>();
 /** Tool calls waiting for the page's result, keyed `${prompt rid}:${callId}`. */
-const toolWaiters = new Map<string, { origin: string; resolve: (r: { result: string; isError: boolean }) => void }>();
+const toolWaiters = new Map<string, { origin: string; resolve: (r: { result: string; isError: boolean; images?: ImageInput[] }) => void }>();
 /** Prompts at their tool-round limit waiting for the user's choice (extension chats), by prompt rid. */
 const limitWaiters = new Map<string, { origin: string; resolve: (more: number) => void }>();
 /** At most one live token-count update per this long while a reply streams. */
@@ -248,7 +249,7 @@ function askToolLimit(rid: string, origin: string, limit: number, signal: AbortS
 }
 
 /** Ask the page to run a tool and wait for its result, or for the prompt to be aborted. */
-function callTool(rid: string, origin: string, call: ToolCall, signal: AbortSignal): Promise<string> {
+function callTool(rid: string, origin: string, call: ToolCall, signal: AbortSignal): Promise<ToolAnswer> {
   // The page sees a host-made id: provider ids vary in format, and the page never needs them.
   const callId = randomId();
   const key = `${rid}:${callId}`;
@@ -261,11 +262,11 @@ function callTool(rid: string, origin: string, call: ToolCall, signal: AbortSign
     signal.addEventListener("abort", onAbort, { once: true });
     toolWaiters.set(key, {
       origin,
-      resolve: ({ result, isError }) => {
-        diag.add("tool-result matched", rid, `${callId}${isError ? " · error" : ""}`);
+      resolve: ({ result, isError, images }) => {
+        diag.add("tool-result matched", rid, `${callId}${isError ? " · error" : ""}${images?.length ? ` · ${images.length} images` : ""}`);
         signal.removeEventListener("abort", onAbort);
         toolWaiters.delete(key);
-        resolve(isError ? `Error: ${result}` : result);
+        resolve({ text: isError ? `Error: ${result}` : result, ...(images?.length && !isError ? { images } : {}) });
       },
     });
     respond(rid, { kind: "tool-call", callId, name: call.name, arguments: call.arguments });
@@ -485,8 +486,8 @@ async function handle(req: HostRequest): Promise<void> {
           if (!calls.length) break;
           const results = await Promise.all(calls.map((c) => callTool(rid, s.origin, c, controller.signal)));
           diag.add(`round ${round}: all tool results in`, rid);
-          working.push(...calls.map((c, i): ChatMessage => ({ role: "tool", toolCallId: c.id, name: c.name, content: results[i] })));
-          reportUsage(used + estimateTokens(results.join("")));
+          working.push(...calls.map((c, i) => toolTurn(c, results[i], s.backend.acceptsImages())));
+          reportUsage(used + estimateTokens(results.map((r) => r.text).join("")) + results.reduce((n, r) => n + (r.images?.length ?? 0), 0) * IMAGE_TOKEN_ESTIMATE);
         }
         s.history = working;
         s.usage = used;

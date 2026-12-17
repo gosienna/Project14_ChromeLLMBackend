@@ -3,6 +3,7 @@
 // Definitions are seeded into IndexedDB (registry.ts); the implementations live here, by name.
 
 import * as browser from "./browser";
+import * as pageImage from "./page-image";
 import * as consoleTools from "./console";
 import type { Skill } from "../../shared/skills";
 import { SKILL_TOOLS } from "./skills";
@@ -256,6 +257,43 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     description: "Pause for a number of milliseconds (max 15000).",
     inputSchema: obj({ ms: { type: "integer", description: "Milliseconds to wait" } }),
     run: browser.wait,
+  },
+  {
+    name: "list_page_images",
+    group: "browser",
+    confirm: false,
+    needs: PAGES,
+    description:
+      "List the images on a web page: <img>, <canvas>, <video>, inline <svg> and CSS background images, numbered for get_page_image. Each entry has kind, src, alt, natural size, on-screen box, inViewport, sameOrigin and `suggested`, the get_page_image method most likely to work for it.",
+    inputSchema: obj({
+      tabId: TAB_ID,
+      visibleOnly: { type: "boolean", description: "Only images currently in the viewport" },
+      limit: { type: "integer", description: "Max images to list (default 50, max 200)" },
+    }),
+    run: pageImage.list_page_images,
+  },
+  {
+    name: "get_page_image",
+    group: "browser",
+    confirm: false,
+    needs: PAGES,
+    description:
+      "Get an image from a web page so you can look at it: the image is attached to this tool result (scripts get it as a data: URL in `image`). Pick the element by index (from list_page_images), ref (from browser_snapshot) or CSS selector, or give a url. Methods: " +
+      "\"dom\" draws the element on a canvas in the page — exact pixels, works for same-origin images, canvases and video frames, but fails (tainted canvas) on cross-origin images served without CORS; " +
+      "\"fetch\" downloads the image URL again from the extension — works for most cross-origin images and CSS backgrounds, but sends no cookies (login-only or hotlink-protected images fail) and canvas/video/svg have no URL; " +
+      "\"screenshot\" captures the visible tab cropped to the element — exactly what is shown, works for anything visible (canvas, video, svg), but briefly brings the tab to the front, scrolls the element into view, and includes anything drawn over it; with no element it returns the whole visible page. " +
+      "\"auto\" (default) tries them in the order most likely to work and reports what it tried.",
+    inputSchema: obj({
+      tabId: TAB_ID,
+      index: { type: "integer", description: "Image number from list_page_images" },
+      ref: { type: "string", description: "Element ref from browser_snapshot (e.g. e5)" },
+      selector: { type: "string", description: "CSS selector of the image element" },
+      url: { type: "string", description: "Image URL (fetch only), when there is no element to point at" },
+      method: { type: "string", enum: ["auto", "dom", "fetch", "screenshot"], description: "How to get it (default auto)" },
+      maxSize: { type: "integer", description: "Longest side in px of the returned image (default 1024, max 2048)" },
+      format: { type: "string", enum: ["png", "jpeg", "webp"], description: "Encoding (default: PNG for PNG/GIF sources and screenshots when small, else JPEG)" },
+    }),
+    run: pageImage.get_page_image,
   },
   {
     name: "fetch_url",

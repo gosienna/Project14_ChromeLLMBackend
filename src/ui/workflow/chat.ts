@@ -14,6 +14,7 @@ import { backendLabel, collectDiagnostics, type LlmClient } from "../llm-client"
 import type { TraceEntry } from "../playground/raw";
 import { declarations, listTools, type SkillOffer } from "../tools/registry";
 import { runToolWithValue, type RunOptions } from "../tools/run";
+import { splitToolImages } from "../tools/tool-images";
 import { ChatContext, type SentContext } from "./context";
 import { CHAT_ROLE, findBlock, GLOBAL, setLlmRoles, type Scope } from "./model";
 import { backendSelect, inheritedLlm, type RolePickerDeps } from "./llm-roles";
@@ -320,10 +321,10 @@ export class WorkflowChat {
   private async runTool(call: ToolCallEvent, card: ToolCard, backend: string, scope: Scope) {
     const mod = await this.deps.runModuleTool(call.name, call.arguments);
     const out = mod
-      ? { value: mod.value, text: typeof mod.value === "string" ? mod.value : (JSON.stringify(mod.value) ?? "null") }
+      ? { value: mod.value, ...splitToolImages(mod.value) }
       : await runToolWithValue(call.name, call.arguments, this.deps.toolOptions((rec) => card.ask(rec), scope));
     const limit = backend === "local" || backend.startsWith("local:") ? LOCAL_RESULT_LIMIT : RESULT_LIMIT;
     const text = out.text.length > limit ? `${out.text.slice(0, limit)}\n...[truncated, ${out.text.length} chars total]` : out.text;
-    return { text, isError: false, value: out.value };
+    return { text, isError: false, value: out.value, images: out.images };
   }
 }

@@ -157,6 +157,8 @@ Then **LLM roles** (plan: `docs/2026-12-17-0109-llm-roles.md`): a block can use 
 
 Then the **import backend check** (plan: `docs/2026-12-17-0200-import-backend-check.md`): importing a workflow opens it, and if it names backends or models that can't run here, a dialog lists each one with what is missing and where it is used. The user turns it on there (permission, the provider's switch, a key) or uses a default, which rewrites the workflow. A banner on the canvas reports backends that stop working later.
 
+Then **page images** (plan: `docs/2026-12-17-0224-page-images-for-llm.md`): the playground and workflow LLMs can look at images on a web page. `list_page_images` finds them; `get_page_image` gets one by reading it on a canvas in the page (`dom`), downloading its URL again from the extension (`fetch`), or capturing the visible tab cropped to it (`screenshot`); the model picks one, or `auto` tries them in turn. The image goes to the model with the tool result, for backends that take images; scripts get a data URL. Pages can't send tool-result images; nothing new for sites.
+
 ## Chrome Web Store readiness
 
 Design for a standard review from day one: no broad required host permissions, all code bundled, plain disclosures. Broad host patterns like `<all_urls>` are a documented cause of longer reviews ([Chrome Web Store review process](https://developer.chrome.com/docs/webstore/review-process)).

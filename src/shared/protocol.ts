@@ -18,7 +18,10 @@ export interface ImageInput {
 export interface ChatMessage {
   role: Role | "tool";
   content: string;
-  /** User turns only. Pages never send images; parsePageRequest rejects them by default. */
+  /**
+   * User turns, and tool turns (images a playground/workflow tool returned, e.g. get_page_image).
+   * Pages never send images; parsePageRequest rejects them by default.
+   */
   images?: ImageInput[];
   /** Assistant turns: tools the model asked for. Host history only; pages never send these. */
   toolCalls?: ToolCall[];
@@ -139,7 +142,7 @@ export type PageRequest =
   | { kind: "destroy"; id: string; sessionId: string }
   | { kind: "abort"; id: string; target: string }
   /** The page ran a tool the model called during prompt `target`. */
-  | { kind: "tool-result"; id: string; target: string; callId: string; result: string; isError: boolean }
+  | { kind: "tool-result"; id: string; target: string; callId: string; result: string; isError: boolean; images?: ImageInput[] }
   /** Web search (Tavily, falling back to a Google results tab). Only for sites with web search on. */
   | { kind: "search"; id: string; query: string; maxResults: number; includeImages: boolean }
   /** Download an image this origin's own search returned. Same switch as search. */
@@ -323,14 +326,14 @@ const FIELDS: Record<PageRequestKind, string[]> = {
 /**
  * Strictly validate a page request. Unknown kinds or extra fields are rejected. `ui` is set only for
  * the extension's own playground and workflow pages: it allows image attachments on
- * prompt/append/measure input, lifts the MAX_TOOLS cap (web pages keep it) and allows
- * `tool-limit-reply`.
+ * prompt/append/measure input and on tool-result (images a tool returned), lifts the MAX_TOOLS cap
+ * (web pages keep it) and allows `tool-limit-reply`.
  */
 export function parsePageRequest(v: unknown, { ui = false }: { ui?: boolean } = {}): PageRequest | null {
   const images = ui;
   if (!isObj(v) || typeof v.kind !== "string" || !(v.kind in FIELDS) || !isId(v.id)) return null;
   const kind = v.kind as PageRequestKind;
-  const allowed = new Set(["kind", "id", ...FIELDS[kind]]);
+  const allowed = new Set(["kind", "id", ...FIELDS[kind], ...(images && kind === "tool-result" ? ["images"] : [])]);
   if (Object.keys(v).some((k) => !allowed.has(k))) return null;
   for (const f of FIELDS[kind]) if (!(f in v)) return null;
 
@@ -358,7 +361,8 @@ export function parsePageRequest(v: unknown, { ui = false }: { ui?: boolean } = 
     case "abort":
       return isId(v.target) ? (v as PageRequest) : null;
     case "tool-result":
-      return isId(v.target) && isId(v.callId) && typeof v.result === "string" && v.result.length <= MAX_TEXT && typeof v.isError === "boolean"
+      return isId(v.target) && isId(v.callId) && typeof v.result === "string" && v.result.length <= MAX_TEXT && typeof v.isError === "boolean" &&
+        (v.images === undefined || (Array.isArray(v.images) && v.images.length <= MAX_IMAGES_PER_MESSAGE && v.images.every(isImage)))
         ? (v as PageRequest)
         : null;
     case "search":

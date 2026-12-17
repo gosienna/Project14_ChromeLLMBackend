@@ -4,6 +4,15 @@
 import { h } from "../dom";
 import { hydrateImages } from "../remote-image";
 import type { ToolRecord } from "../tools/registry";
+import type { ImageInput } from "../../shared/protocol";
+import { imageDataUrl } from "../tools/tool-images";
+
+/** Thumbnails of images sent to the model with a result. data: URLs load under COEP. */
+function attachedImages(images: ImageInput[] | undefined): HTMLElement | null {
+  if (!images?.length) return null;
+  return h("div", { class: "pg-tool-images", title: "Sent to the model with this result" },
+    ...images.map((img) => h("img", { class: "pg-tool-img", src: imageDataUrl(img), alt: "Image from the tool" })));
+}
 
 export interface ToolCard {
   el: HTMLDetailsElement;
@@ -12,7 +21,8 @@ export interface ToolCard {
   /** The call is complete: show its name and parsed arguments. */
   start(name: string, args: Record<string, unknown>): void;
   ask(rec: ToolRecord): Promise<boolean>;
-  done(text: string, isError: boolean, value?: unknown): void;
+  /** `images`: what the tool returned for the model to see (get_page_image), shown as thumbnails. */
+  done(text: string, isError: boolean, value?: unknown, images?: ImageInput[]): void;
 }
 
 /** Thumbnails for a result with an images list (web_search with include_images); null otherwise. */
@@ -72,12 +82,12 @@ export function toolCard(name: string, args?: Record<string, unknown>): ToolCard
         actions.hidden = false;
       });
     },
-    done(text, isError, value) {
+    done(text, isError, value, images) {
       status.textContent = isError ? "failed" : "done";
       result.textContent = text;
       result.hidden = false;
       result.classList.toggle("warn-text", isError);
-      const grid = isError ? null : imageGrid(value);
+      const grid = isError ? null : (attachedImages(images) ?? imageGrid(value));
       if (grid) result.before(grid);
       // Stay open when there are pictures to look at.
       el.open = !!grid;

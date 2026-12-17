@@ -3,7 +3,7 @@
 // their results. A status row under the reply says what is happening until it finishes, with the
 // tool-round countdown; at the tool-round limit a card asks whether to continue.
 
-import type { ChatMessage, PageResponse, SessionInfo } from "../../shared/protocol";
+import type { ChatMessage, ImageInput, PageResponse, SessionInfo } from "../../shared/protocol";
 import { MAX_TOOL_ROUNDS } from "../../shared/protocol";
 import { h } from "../dom";
 import type { LlmClient } from "../llm-client";
@@ -19,6 +19,8 @@ export interface ToolOutcome {
   text: string;
   isError: boolean;
   value?: unknown;
+  /** Images the tool returned (get_page_image); sent to the model with the result. */
+  images?: ImageInput[];
 }
 
 export interface ReplyOptions {
@@ -262,8 +264,11 @@ export async function streamReply(o: ReplyOptions): Promise<ReplyResult> {
             void o.runTool(call, card)
               .catch((e: Error): ToolOutcome => ({ text: e.message, isError: true }))
               .then((out) => {
-                card.done(out.text, out.isError, out.value);
-                if (o.client.isPending(req.id)) o.client.send({ kind: "tool-result", target: req.id, callId: call.callId, result: out.text, isError: out.isError }, o.backend);
+                const images = out.isError ? [] : (out.images ?? []);
+                card.done(out.text, out.isError, out.value, images);
+                if (o.client.isPending(req.id)) {
+                  o.client.send({ kind: "tool-result", target: req.id, callId: call.callId, result: out.text, isError: out.isError, ...(images.length ? { images } : {}) }, o.backend);
+                }
               })
               .finally(() => {
                 toolsRunning--;
