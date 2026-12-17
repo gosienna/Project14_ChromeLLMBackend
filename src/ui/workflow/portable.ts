@@ -170,6 +170,15 @@ export function exportWorkflow(wf: Workflow): WorkflowFile {
   return { format: FORMAT, version: VERSION, exportedAt: new Date().toISOString(), summary: summarize(wf), requires: { backends: backendsUsed(wf), tools: toolsUsed(wf) }, workflow };
 }
 
+/**
+ * What a workflow's file says about it, as one string: the exported workflow without its canvas
+ * view (panning isn't an edit). Equal strings mean nothing a file carries changed.
+ */
+export function contentKey(wf: Workflow): string {
+  const { view: _view, ...rest } = exportWorkflow(wf).workflow;
+  return JSON.stringify(rest);
+}
+
 /** One block, plus the workflow's global components and variables (the block's scripts may use them). */
 export function exportBlock(wf: Workflow, blockId: string): BlockFile {
   const block = wf.blocks.find((s) => s.id === blockId);

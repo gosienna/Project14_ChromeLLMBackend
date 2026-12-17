@@ -1,0 +1,16 @@
+{
+  "//": "Google Drive sign-in. OAuth client ids of type \"Chrome Extension\" are public (they ship in the manifest); never put a client secret, key file or token here. store: the Web Store item's client. dev: the unpacked build's client and the public \"key\" that fixes its extension id. hosts: host repos every install lists (public folder ids; only accounts the folder is shared with can read it). Warning: setting dev.key changes the unpacked extension id, and Chrome keeps each id's data (workflows, settings, keys) apart, so an existing install starts empty. Export workflows first.",
+  "store": {
+    "clientId": ""
+  },
+  "dev": {
+    "clientId": "28810281151-q8ffcksgl0bn1528mla76r6n1sk6ql6r.apps.googleusercontent.com",
+    "key": ""
+  },
+  "hosts": [
+    {
+      "folderId": "1fIh-SR5CIMZ5v0vUNb7ACJOJHtTkWtYA",
+      "name": "Shared workflows"
+    }
+  ]
+}

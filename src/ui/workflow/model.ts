@@ -222,6 +222,23 @@ export interface Workflow {
   untrusted?: boolean;
   /** Auto-run mode: tools its blocks call, and every tool its chat calls, run without asking. Never exported or imported. */
   autoRun?: boolean;
+  /** The Google Drive file this workflow was last uploaded to or pulled from. This browser only: never exported. */
+  drive?: DriveLink;
+}
+
+/** Where a workflow lives in Google Drive: the file, and its checksum when this browser last pushed or pulled it. */
+export interface DriveLink {
+  fileId: string;
+  md5: string;
+  /** The user's private folder, or a host repo. */
+  where: "private" | "host";
+  /** The folder it was uploaded to. */
+  folderId?: string;
+  /** Pulled from a host repo: its name, and the file's owner (the workflow's tag in the list). */
+  repo?: string;
+  owner?: string;
+  /** Fingerprint of its content when last pulled or uploaded (library.contentHash): a mismatch means it was edited here. */
+  localHash?: string;
 }
 
 /** Whether tool prompts are skipped for this workflow: auto-run is on and its scripts are allowed. */
@@ -1183,7 +1200,7 @@ const mergeFile = (b: FileMeta | undefined, l: FileMeta, s: FileMeta): FileMeta 
  */
 export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow): Workflow {
   const out: Workflow = { ...local };
-  for (const k of ["name", "description", "defaultBackend", "llms", "backendsReviewed", "blockLocation", "modules", "untrusted", "autoRun", "edges"] as const) {
+  for (const k of ["name", "description", "defaultBackend", "llms", "backendsReviewed", "blockLocation", "modules", "untrusted", "autoRun", "drive", "edges"] as const) {
     const v = pick(base[k], local[k], stored[k]);
     if (v === undefined) delete out[k];
     else (out as unknown as Record<string, unknown>)[k] = v;

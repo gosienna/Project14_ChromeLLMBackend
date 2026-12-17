@@ -7,6 +7,7 @@
 //   The block's frame (ui/page-block.html, framed by the overlay) redeems the token from the same
 //   tab. A site that frames ui/page-block.html itself has no token and gets nothing.
 
+import { getWorkflow, saveMerged, syncPageIndex } from "../ui/workflow/store";
 import { indexPatterns, isExtensionPage, PAGE_INDEX_KEY, pageMatches, parseIndex, parsePageBlockMessage, permissionOrigins, scriptMatches, TokenBook, type PageBlockEntry, type QueryReply, type RedeemReply, type TokenGrant } from "../shared/page-blocks";
 
 const SCRIPT_ID = "pb-overlay";
@@ -99,6 +100,33 @@ async function redeem(sender: chrome.runtime.MessageSender, token: string): Prom
   return { ok: true, wf: grant.wf, block: grant.block, tabId: grant.tabId, url: grant.url };
 }
 
+/**
+ * Switch a page block off (the user's ✕ on its badge, or Turn off in the side panel), so it no
+ * longer starts on reloads or new URLs anywhere until they switch it on again in its settings.
+ * Off is the safe direction; still, the overlay may only switch off a block that runs on the page
+ * it is on (matched against the URL Chrome reports), and extension pages any block.
+ */
+async function switchOff(sender: chrome.runtime.MessageSender, wf: string, block: string): Promise<{ ok: boolean; error?: string }> {
+  const fromExtension = !!sender.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`);
+  const fromOverlay = !fromExtension && sender.tab?.id !== undefined && sender.frameId === 0 && !!sender.url && /^https?:/i.test(sender.url);
+  if (!fromExtension && !fromOverlay) return { ok: false, error: "Not allowed" };
+  if (fromOverlay) {
+    const entry = (await readIndex()).find((e) => e.wf === wf && e.block === block);
+    if (!entry || !pageMatches({ matches: entry.matches }, sender.url!)) return { ok: false, error: "That block doesn't run on this page" };
+  }
+  const base = await getWorkflow(wf);
+  const b = base?.blocks.find((x) => x.id === block);
+  if (!base || !b) return { ok: false, error: "No such block" };
+  if (b.page?.enabled) {
+    const local = structuredClone(base);
+    delete local.blocks.find((x) => x.id === block)!.page!.enabled;
+    await saveMerged(base, local);
+  }
+  // The index (and so the overlay's registration and matching) drops it before we answer.
+  await syncPageIndex();
+  return { ok: true };
+}
+
 // ---- Wiring ---------------------------------------------------------------------------
 
 export function installPageBlocks() {
@@ -106,7 +134,7 @@ export function installPageBlocks() {
     if (sender.id !== chrome.runtime.id) return;
     const msg = parsePageBlockMessage(raw);
     if (!msg) return;
-    const p = msg.type === "page-blocks:query" ? query(sender) : redeem(sender, msg.token);
+    const p = msg.type === "page-blocks:query" ? query(sender) : msg.type === "page-blocks:off" ? switchOff(sender, msg.wf, msg.block) : redeem(sender, msg.token);
     p.then(sendResponse, (e) => sendResponse(msg.type === "page-blocks:query" ? { blocks: [] } : { ok: false, error: String(e?.message ?? e) }));
     return true;
   });

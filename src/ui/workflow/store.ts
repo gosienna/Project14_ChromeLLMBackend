@@ -160,6 +160,8 @@ export async function duplicateWorkflow(id: string): Promise<Workflow> {
   if (!wf) throw new Error("That workflow no longer exists");
   const now = Date.now();
   const copy: Workflow = { ...structuredClone(wf), id: newId("wf_"), name: `${wf.name} (copy)`, createdAt: now, updatedAt: now };
+  // The copy is a new workflow: it isn't the Drive file the original was uploaded to.
+  delete copy.drive;
   // The copy's files keep their ids under the new workflow id.
   for (const { file } of allFiles(wf)) {
     const blob = await getFileBlob(wf.id, file.id);

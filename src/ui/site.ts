@@ -104,6 +104,11 @@ async function pageBlocks(tabId: number): Promise<HTMLElement | null> {
     await chrome.tabs.sendMessage(tabId, { type, wf: b.wf, block: b.block }).catch(() => {});
     setTimeout(() => void refresh(), 300);
   };
+  const off = (b: ListedBlock) => async () => {
+    await chrome.tabs.sendMessage(tabId, { type: "page-overlay:stop", wf: b.wf, block: b.block }).catch(() => {});
+    await chrome.runtime.sendMessage({ type: "page-blocks:off", wf: b.wf, block: b.block }).catch(() => {});
+    setTimeout(() => void refresh(), 300);
+  };
   return h("div", { class: "card stack" },
     h("p", {}, h("strong", {}, "Workflow blocks on this page")),
     ...list.map((b) =>
@@ -112,8 +117,9 @@ async function pageBlocks(tabId: number): Promise<HTMLElement | null> {
         h("span", { class: "small muted" }, b.running ? "running" : "not started"),
         h("span", { class: "pg-spacer" }),
         b.running
-          ? h("button", { class: "danger small", onclick: act("page-overlay:stop", b) }, "Stop")
-          : h("button", { class: "primary small", onclick: act("page-overlay:start", b) }, "Start"))));
+          ? h("button", { class: "small", title: "Stop it on this tab; it starts again when the page reloads", onclick: act("page-overlay:stop", b) }, "Stop")
+          : h("button", { class: "primary small", onclick: act("page-overlay:start", b) }, "Start"),
+        h("button", { class: "danger small", title: "Stop it and switch it off for every page, so reloads and new URLs don't start it; switch it on again in its settings (Active on pages)", onclick: off(b) }, "Turn off"))));
 }
 
 // Follow the active tab of this window: switching tabs, or the tab going to another address.

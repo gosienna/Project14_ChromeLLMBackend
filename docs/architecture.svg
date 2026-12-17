@@ -205,17 +205,21 @@
   <text x="892" y="324" class="t">modules, block skills, tests, export / import</text>
   <text x="892" y="340" class="t">blocks run on the canvas, panel, own tab or web pages</text>
 
-  <rect x="880" y="362" width="175" height="40" rx="6" class="inner"/>
-  <text x="892" y="387" class="b">ui/chat/</text>
-  <text x="952" y="387" class="t">shared chat UI</text>
-  <rect x="1065" y="362" width="175" height="40" rx="6" class="inner"/>
-  <text x="1077" y="387" class="b">skills.html</text>
-  <text x="1155" y="387" class="t">skill bank</text>
+  <rect x="880" y="360" width="114" height="44" rx="6" class="inner"/>
+  <text x="890" y="378" class="b">ui/chat/</text>
+  <text x="890" y="395" class="t">shared chat UI</text>
+  <rect x="1003" y="360" width="114" height="44" rx="6" class="inner"/>
+  <text x="1013" y="378" class="b">skills.html</text>
+  <text x="1013" y="395" class="t">skill bank</text>
+  <rect x="1126" y="360" width="114" height="44" rx="6" class="inner"/>
+  <text x="1136" y="378" class="b">drive.html</text>
+  <text x="1136" y="395" class="t">workflow library</text>
 
   <text x="880" y="421" class="lbl">llm-playground port: only from the playground, the</text>
   <text x="880" y="436" class="lbl">workflow pages and page-block frames; may name the</text>
   <text x="880" y="451" class="lbl">backend, attach images, gets trace + tool-input;</text>
   <text x="880" y="466" class="lbl">chats answer tool-limit (continue / answer now)</text>
+  <text x="880" y="482" class="lbl">drive.html → Google Drive API with the user's own token</text>
 
   <rect x="880" y="490" width="360" height="110" rx="6" class="inner"/>
   <text x="892" y="510" class="b">page-block.html</text>

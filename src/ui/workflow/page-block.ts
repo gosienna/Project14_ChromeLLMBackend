@@ -143,6 +143,13 @@ async function start() {
   sync = new WorkflowSync(wf, {
     status: (text, error) => error && status(text),
     adopted: () => {
+      // Switched off (its ✕ on another tab, its settings, new patterns) or made untrusted: stop here too.
+      const now = block();
+      if (!now || wf.untrusted || !isPageBlock(wf, now) || !now.page?.enabled) {
+        runtime.stop();
+        void pageOp("close", {}).catch(() => {});
+        return;
+      }
       runtime.runner.changed();
       render();
     },

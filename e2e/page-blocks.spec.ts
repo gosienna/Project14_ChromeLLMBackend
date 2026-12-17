@@ -313,3 +313,40 @@ test("a page block without URL patterns is for every website, and needs access t
   await page.waitForTimeout(1000);
   expect(page.frames().some((f) => f.url().includes("page-block.html"))).toBe(false);
 });
+
+test("✕ on a page block's badge stops it and switches it off, so reloads don't start it again", async ({ context, sw }) => {
+  const PLACED = `<!doctype html><html><body style="margin:0;background:#ffe">
+<button id="go">Inside the block</button>
+<script>api.page.surface.move({ place: { top: "120px", left: "200px", width: "220px", height: "80px" } });</script></body></html>`;
+  await seed(context, sw, [{ id: "wfOff", matches: ["http://localhost:*/article.html"], html: PLACED }]);
+  const page = await context.newPage();
+  await page.setViewportSize({ width: 700, height: 400 });
+  await page.goto(ARTICLE);
+  await blockDoc(page);
+  await page.waitForTimeout(500);
+  // The badge sits on the block's top-right corner (closed shadow root: real pointer input only).
+  await page.mouse.move(300, 160);
+  await page.mouse.move(419, 121);
+  await page.mouse.click(419, 121);
+  await expect.poll(() => page.frames().some((f) => f.url().includes("ui/page-block.html")), { timeout: 5000 }).toBe(false);
+
+  // Switched off in the workflow, and gone from the index the worker matches pages with.
+  await expect.poll(async () => ((await sw.evaluate(() => chrome.storage.local.get("pageBlocks"))) as any).pageBlocks?.length ?? 0, { timeout: 5000 }).toBe(0);
+  const extId = new URL(sw.url()).host;
+  const ext = context.pages().find((p) => p.url().startsWith(`chrome-extension://${extId}`))!;
+  const enabled = await ext.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((res) => {
+      const r = indexedDB.open("local-llm-workflows", 2);
+      r.onsuccess = () => res(r.result);
+    });
+    const wf = await new Promise<any>((res) => (db.transaction("workflows").objectStore("workflows").get("wfOff").onsuccess = (e) => res((e.target as IDBRequest).result)));
+    db.close();
+    return wf.blocks[0].page.enabled ?? false;
+  });
+  expect(enabled).toBe(false);
+
+  // A reload doesn't start it again.
+  await page.reload();
+  await page.waitForTimeout(2000);
+  expect(page.frames().some((f) => f.url().includes("ui/page-block.html"))).toBe(false);
+});

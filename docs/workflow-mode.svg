@@ -27,11 +27,13 @@
   <text x="20" y="54" class="sub">A workflow is one canvas of blocks: code with an optional UI, run once or live, on the canvas, in the side panel, in a tab of its own or on web pages. Blocks run only in sandbox frames.</text>
 
   <!-- ============ Top row ============ -->
-  <rect x="20" y="72" width="270" height="96" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
+  <rect x="20" y="72" width="270" height="114" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
   <text x="36" y="95" class="h">Workflows list</text>
   <text x="36" y="114" class="t">ui/workflows.html · workflows.ts</text>
   <text x="36" y="131" class="t">create, rename, delete, import,</text>
   <text x="36" y="148" class="t">open in a tab, or in the Chrome side panel</text>
+  <text x="36" y="165" class="t">Upload to Drive · Drive tab (drive.ts):</text>
+  <text x="36" y="180" class="t">host repos, my Drive folder</text>
 
   <rect x="330" y="72" width="330" height="96" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
   <text x="346" y="95" class="h">store.ts</text>
@@ -45,7 +47,7 @@
   <text x="806" y="95" class="hs">export / import</text>
   <text x="716" y="114" class="t">.workflow.json: the whole workflow · .block.json: one block plus globals · v1 files converted</text>
   <text x="716" y="131" class="t">carries module references (name, version, https URLs), never code, keys, settings or file bytes</text>
-  <text x="716" y="148" class="t">imports stay untrusted (no block runs) until the user clicks Allow scripts; autoRun never travels</text>
+  <text x="716" y="148" class="t">imports and Drive pulls stay untrusted until the user clicks Allow scripts; autoRun never travels</text>
   <text x="716" y="165" class="t">backend check (backend-check.ts): turn on the backend · model ids it names, or use defaults</text>
 
   <path d="M290,120 L330,120" class="flow2"/>
@@ -90,7 +92,7 @@
   <text x="490" y="291" class="m">globals: Component[]  script|html|css|dataset|text</text>
   <text x="490" y="306" class="m">files: FileMeta[]     metadata; bytes in store</text>
   <text x="490" y="321" class="m">vars: Variable[]  kind, io?, type?, options?</text>
-  <text x="490" y="336" class="m">modules: ModuleRef[]  blocks: Block[]  edges</text>
+  <text x="490" y="336" class="m">modules: ModuleRef[]  blocks: Block[]  edges  drive?</text>
   <text x="490" y="351" class="m">defaultBackend? llms? blockLocation? untrusted? autoRun?</text>
   <text x="476" y="373" class="m">Block</text>
   <text x="490" y="389" class="m">title, instruction, backend?, llms?, mode?</text>
@@ -300,7 +302,7 @@
   <text x="652" y="1078" class="b">3. Overlay (content script)</text>
   <text x="652" y="1096" class="t">closed shadow root; launcher or auto start;</text>
   <text x="652" y="1112" class="t">surface = iframe ui/page-block.html#token,</text>
-  <text x="652" y="1128" class="t">placed by geometry, ✕ / minimize badge;</text>
+  <text x="652" y="1128" class="t">hover badge: ✕ stops it, switches it off;</text>
   <text x="652" y="1144" class="t">serves api.page ops, undoes them on stop</text>
 
   <rect x="950" y="1058" width="310" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>

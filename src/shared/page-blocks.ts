@@ -251,7 +251,11 @@ export class TokenBook {
 
 // ---- Messages ----------------------------------------------------------------------------------
 
-export type PageBlockMessage = { type: "page-blocks:query" } | { type: "page-blocks:redeem"; token: string };
+export type PageBlockMessage =
+  | { type: "page-blocks:query" }
+  | { type: "page-blocks:redeem"; token: string }
+  /** The user's ✕ on a block's badge (or Turn off in the side panel): switch it off for every page. */
+  | { type: "page-blocks:off"; wf: string; block: string };
 
 export interface QueryReply {
   blocks: Array<PageBlockEntry & { token: string }>;
@@ -273,6 +277,8 @@ export function parsePageBlockMessage(x: unknown): PageBlockMessage | null {
   const keys = Object.keys(m).sort().join(",");
   if (m.type === "page-blocks:query" && keys === "type") return { type: "page-blocks:query" };
   if (m.type === "page-blocks:redeem" && keys === "token,type" && typeof m.token === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(m.token)) return { type: "page-blocks:redeem", token: m.token };
+  const id = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(v);
+  if (m.type === "page-blocks:off" && keys === "block,type,wf" && id(m.wf) && id(m.block)) return { type: "page-blocks:off", wf: m.wf, block: m.block };
   return null;
 }
 

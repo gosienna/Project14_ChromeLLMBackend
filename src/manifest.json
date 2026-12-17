@@ -9,7 +9,7 @@
     "type": "module"
   },
   "permissions": ["offscreen", "storage", "scripting", "unlimitedStorage", "sidePanel"],
-  "optional_permissions": ["downloads"],
+  "optional_permissions": ["downloads", "identity"],
   "host_permissions": [],
   "optional_host_permissions": [
     "<all_urls>",

@@ -158,6 +158,10 @@ describe("messages and extension pages", () => {
     expect(parsePageBlockMessage({ type: "page-blocks:redeem", token: "abcdefghijklmnop" })).toEqual({ type: "page-blocks:redeem", token: "abcdefghijklmnop" });
     expect(parsePageBlockMessage({ type: "page-blocks:redeem", token: "short" })).toBeNull();
     expect(parsePageBlockMessage({ type: "page-blocks:redeem", token: "abcdefghijklmnop", tabId: 3 })).toBeNull();
+    expect(parsePageBlockMessage({ type: "page-blocks:off", wf: "wf_1", block: "s_2" })).toEqual({ type: "page-blocks:off", wf: "wf_1", block: "s_2" });
+    expect(parsePageBlockMessage({ type: "page-blocks:off", wf: "wf_1" })).toBeNull();
+    expect(parsePageBlockMessage({ type: "page-blocks:off", wf: "wf 1", block: "b" })).toBeNull();
+    expect(parsePageBlockMessage({ type: "page-blocks:off", wf: "wf_1", block: "b", url: "https://x/" })).toBeNull();
   });
 
   it("recognizes the frame page by id and path, static or dynamic", () => {

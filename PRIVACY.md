@@ -21,6 +21,8 @@ Chrome LLM platform ("the extension") is a Chrome extension that gives websites 
 | Usage log: site origin, time, backend, token counts (no prompt or output text) | `chrome.storage.local` | No. You can clear it at any time |
 | Downloaded model weights | Extension storage on your device | No (downloaded from Hugging Face) |
 | Playground chats and custom tools | On your device (extension storage / IndexedDB) | Only to the model backend you select |
+| Workflows you upload to Google Drive | Your own Google Drive | Only to your Drive, when you click Upload or Publish |
+| Google Drive sign-in token | Chrome's identity cache (not stored by the extension) | Only to Google's Drive API; Disconnect revokes it |
 
 ## Third-party services
 
@@ -29,12 +31,13 @@ The extension contacts these services only when you enable them:
 - **Hugging Face** (`huggingface.co` and its CDN hosts): model weight downloads, started by you. Hugging Face receives a normal download request (IP address, user agent).
 - **Cloud AI providers** (Anthropic, OpenAI, Google Gemini, xAI, DeepSeek, OpenRouter, or a local server on `localhost`): only if you add your own API key and allow a site to use that provider. That site's prompts are sent directly from your browser to the provider, under the provider's own terms and privacy policy.
 - **Web search** (Tavily with your key, or Google Search): only if you turn web search on for a site or in the playground. The search query is sent to that service.
+- **Google Drive**: only if you connect it in Workflows → Drive, with your own Google account. With the `drive.file` scope the extension reads and writes only the folders and workflow files it created in your Drive. If you add a host repo by its link, Google asks you to also grant `drive.readonly`, used only to list and download the `.workflow.json` files in the folders you added. Uploads carry what an export carries: no keys, settings, auto-run or binary files. The extension's use and transfer of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
 
 Websites never receive your API keys, settings, other sites' data or your browsing history. They receive model output only (and search results where you enabled web search).
 
 ## Optional permissions
 
-Browser-automation tools in the extension's own Playground (reading pages, capturing console output via `debugger`, saving files via `downloads`) are optional permissions that you grant on the click that enables them. They run only when you use the Playground, and their results go only to the model backend you selected.
+Browser-automation tools in the extension's own Playground (reading pages, capturing console output, saving files via `downloads`) are optional permissions that you grant on the click that enables them. The `identity` permission, for signing in to Google Drive, is requested from the Connect Google Drive button. They run only when you use the Playground, and their results go only to the model backend you selected.
 
 ## Your choices
 

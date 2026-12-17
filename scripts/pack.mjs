@@ -28,7 +28,35 @@ if (!wasm.length) {
   process.exit(1);
 }
 
-const built = spawnSync(process.execPath, ["scripts/build.mjs"], { cwd: root, stdio: "inherit" });
+// Google Drive sign-in config: OAuth client ids and the dev build's public key only. Anything that
+// looks like a secret must never be in it (a "Chrome Extension" OAuth client has no secret).
+const driveConfig = join(root, "drive.config.json");
+if (existsSync(driveConfig)) {
+  const cfg = JSON.parse(readFileSync(driveConfig, "utf8"));
+  const bad = [];
+  for (const [k, v] of Object.entries(cfg)) {
+    if (k === "//") continue;
+    if (k === "hosts") {
+      // Public folder ids and names: reading a folder still takes the Drive sharing its owner set.
+      for (const [i, h] of (Array.isArray(v) ? v : [v]).entries()) {
+        if (!h || typeof h !== "object" || Object.keys(h).some((f) => f !== "folderId" && f !== "name") || !/^[A-Za-z0-9_-]{10,200}$/.test(h.folderId ?? "")) bad.push(`hosts[${i}]`);
+      }
+      continue;
+    }
+    if (k !== "store" && k !== "dev") bad.push(k);
+    else for (const [f, x] of Object.entries(v ?? {})) {
+      if (f === "clientId" && (x === "" || /^[\w-]+\.apps\.googleusercontent\.com$/.test(x))) continue;
+      if (f === "key" && k === "dev" && (x === "" || /^[A-Za-z0-9+/=]+$/.test(x))) continue;
+      bad.push(`${k}.${f}`);
+    }
+  }
+  if (bad.length) {
+    console.error(`refusing to pack: drive.config.json may hold only store.clientId, dev.clientId and dev.key (an OAuth client id, a public key); found ${bad.join(", ")}. Never put a client secret, key file or token there.`);
+    process.exit(1);
+  }
+}
+
+const built = spawnSync(process.execPath, ["scripts/build.mjs", "--store"], { cwd: root, stdio: "inherit" });
 if (built.status !== 0) process.exit(built.status ?? 1);
 
 const dist = join(root, "dist");

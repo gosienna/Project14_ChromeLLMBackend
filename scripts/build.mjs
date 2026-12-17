@@ -15,11 +15,18 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const live = process.argv.includes("--live");
 const test = live || process.argv.includes("--test");
 const watch = process.argv.includes("--watch");
+const store = process.argv.includes("--store");
 const out = join(root, live ? "dist-live" : test ? "dist-test" : "dist");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const manifest = JSON.parse(readFileSync(join(root, "src/manifest.json"), "utf8"));
 
+// Google Drive config (drive.config.json): public values only (pack.mjs checks).
+const driveConfig = existsSync(join(root, "drive.config.json")) ? JSON.parse(readFileSync(join(root, "drive.config.json"), "utf8")) : {};
+// Host repos every install lists. Test builds list none, so the e2e tests start from a clean Drive view.
+const driveHosts = test ? [] : (driveConfig.hosts ?? []).filter((h) => /^[A-Za-z0-9_-]{10,200}$/.test(h?.folderId ?? "")).map((h) => ({ folderId: h.folderId, name: String(h.name ?? "Host repo").slice(0, 200) }));
+
 const define = {
+  __DRIVE_HOSTS__: JSON.stringify(JSON.stringify(driveHosts)),
   __TEST__: String(test),
   __LIVE__: String(live),
   __VERSION__: JSON.stringify(manifest.version),
@@ -70,6 +77,7 @@ const esm = {
     "ui/consent": "src/ui/consent.ts",
     "ui/playground": "src/ui/playground.ts",
     "ui/workflows": "src/ui/workflows.ts",
+    "ui/drive": "src/ui/drive.ts",
     "ui/workflow": "src/ui/workflow/entry.ts",
     "ui/page-block": "src/ui/workflow/page-block.ts",
   },
@@ -85,6 +93,14 @@ const esm = {
 function copyStatic() {
   const m = structuredClone(manifest);
   m.version = manifest.version;
+  // Google Drive sign-in: the OAuth client ids are public (they ship in every manifest); the
+  // unpacked dev build also gets the public "key" that fixes its extension id. Test builds use a
+  // fake Drive and get neither. The store package (pack.mjs) builds with --store: no "key".
+  const client = store ? driveConfig.store : driveConfig.dev ?? driveConfig.store;
+  if (!test && client?.clientId) {
+    m.oauth2 = { client_id: client.clientId, scopes: ["https://www.googleapis.com/auth/drive.file"] };
+    if (!store && client.key) m.key = client.key;
+  }
   if (test) {
     m.name += " (test)";
     m.host_permissions = ["http://localhost/*", "http://127.0.0.1/*", ...(live ? ["https://api.anthropic.com/*"] : [])];
@@ -92,7 +108,7 @@ function copyStatic() {
   writeFileSync(join(out, "manifest.json"), JSON.stringify(m, null, 2));
   cpSync(join(root, "src/icons"), join(out, "icons"), { recursive: true });
   cpSync(join(root, "src/offscreen/host.html"), join(out, "offscreen/host.html"));
-  for (const page of ["options", "site", "sidepanel", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox", "skills", "page-block"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
+  for (const page of ["options", "site", "sidepanel", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox", "skills", "page-block", "drive"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
   cpSync(join(root, "docs/privacy.html"), join(out, "ui/privacy.html"));
   cpSync(join(root, "src/ui/style.css"), join(out, "ui/style.css"));
   // KaTeX for math in playground replies: its stylesheet (unminified) and the woff2 fonts it uses first.

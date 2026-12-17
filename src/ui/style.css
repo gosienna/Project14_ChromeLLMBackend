@@ -228,7 +228,7 @@ button.pg-link:hover { text-decoration: underline; }
 .pg-md-math-error { color: var(--danger); }
 
 /* ---- Modes (Playground | Workflows) ---- */
-.mode-tabs { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.mode-tabs, .wf-subtabs { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .mode-tab { padding: 4px 12px; font-size: 13px; color: var(--fg); text-decoration: none; }
 .mode-tab + .mode-tab { border-left: 1px solid var(--line); }
 .mode-tab.active { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
@@ -498,3 +498,14 @@ html.pb, body.pb { background: transparent; height: 100%; overflow: hidden; colo
 .pb .wf-block-frame { background: transparent; border: 0; border-radius: 0; }
 .wf-page-settings { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0; }
 .wf-page-settings legend { padding: 0 4px; }
+
+/* Drive view: host repos and the private folder. */
+.drive .drive-account { align-items: center; }
+.drive .drive-link { flex: 1; min-width: 12em; }
+.drive select { max-width: 60%; }
+.drive-entries { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.drive-entry { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 4px; }
+.drive-entry .row { flex-wrap: wrap; align-items: baseline; }
+.drive-summary { white-space: pre-wrap; background: var(--panel); border-left: 3px solid var(--line); padding: 4px 8px; max-height: 16em; overflow: auto; }
+.wf-tag { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted, inherit); white-space: nowrap; }
+.wf-tag-shared { border-color: var(--accent); color: var(--accent); }

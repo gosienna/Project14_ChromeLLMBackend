@@ -5,7 +5,8 @@
 // - holds each running block's *surface*: a transparent, borderless iframe of ui/page-block.html
 //   (the block runs there, in its own sandbox frame) inside a closed shadow root, placed by
 //   geometry only (fixed, anchored to an element, dragged). The block's own HTML draws everything
-//   inside it; the extension's small badge (drag, minimize, stop) always stays on top of it;
+//   inside it; the extension's small badge (drag, minimize, stop) always stays on top of it, shown
+//   while the pointer is over the block or the badge has focus;
 // - serves the frame's DOM operations on a port the frame opens to this tab (api.page): read, fill,
 //   click, insert sanitized HTML, add CSS, highlight, listen to events. Everything a block added is
 //   removed when it stops. Block code never runs in the page.
@@ -86,7 +87,12 @@ function start() {
       surfaces.delete(key(e));
       void refresh();
     }, (why) => {
-      if (why === "user") dismissed.add(key(e));
+      if (why === "user" || why === "off") dismissed.add(key(e));
+      // Off: switched off for every page, so reloads and new URLs don't start it again.
+      if (why === "off") {
+        entries = entries.filter((x) => key(x) !== key(e));
+        void chrome.runtime.sendMessage({ type: "page-blocks:off", wf: e.wf, block: e.block }).catch(() => {}).finally(() => void refresh());
+      }
     });
     surfaces.set(key(e), s);
     renderLaunchers();
@@ -165,7 +171,7 @@ class Surface {
     readonly entry: Entry,
     root: ShadowRoot,
     private onClosed: () => void,
-    private onUserClose: (why: "user" | "done") => void,
+    private onUserClose: (why: "user" | "off" | "done") => void,
   ) {
     this.geom = entry.surface ?? {};
     this.box.className = "surface";
@@ -176,9 +182,11 @@ class Surface {
     badge.className = "badge";
     const grip = button("⠿", "Drag to move", "grip");
     const min = button("–", "Minimize to a launcher (the block keeps running)", "");
-    const close = button("✕", `Stop "${entry.title}"`, "");
+    const close = button("✕", `Stop "${entry.title}" and switch it off: it won't start again on reloads or other pages until you switch it on in its settings (Active on pages)`, "");
     badge.append(grip, min, close);
-    close.onclick = () => this.close("user");
+    close.onclick = (ev) => {
+      if (ev.isTrusted) this.close("off");
+    };
     min.onclick = () => this.box.classList.toggle("minimized");
     grip.addEventListener("pointerdown", (ev) => this.gripDrag(ev, grip));
     const mini = button(`▶ ${entry.title}`, "Show the block again", "mini");
@@ -214,7 +222,7 @@ class Surface {
     });
   }
 
-  close(why: "user" | "done" = "done") {
+  close(why: "user" | "off" | "done" = "done") {
     if (this.closed) return;
     this.closed = true;
     this.onUserClose(why);
@@ -719,9 +727,12 @@ const OVERLAY_CSS = `
 .surface iframe { width: 100%; height: 100%; border: 0; background: transparent; color-scheme: normal; display: block; }
 .badge {
   position: absolute; top: -10px; right: -10px; display: flex; gap: 2px; padding: 2px; border-radius: 999px;
-  background: rgba(30,30,40,.82); opacity: .35; transition: opacity .15s; z-index: 1;
+  background: rgba(30,30,40,.82); opacity: 0; transition: opacity .15s; z-index: 1;
 }
-.surface:hover .badge, .badge:focus-within { opacity: 1; }
+/* Hidden until the pointer is over the block (or a badge button has keyboard focus, or it is being
+   dragged): it stays in place, so moving onto the block always brings back Stop. Not on focus inside
+   the block's frame, which stays focused after a click and would keep the badge up. */
+.surface:hover .badge, .badge:focus-within, .badge:active { opacity: 1; }
 .badge button {
   all: unset; width: 18px; height: 18px; border-radius: 50%; color: #fff; font: 12px/18px system-ui, sans-serif;
   text-align: center; cursor: pointer;
