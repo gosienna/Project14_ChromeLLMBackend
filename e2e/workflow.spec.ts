@@ -234,6 +234,30 @@ test("the chat scrolls inside the panel and keeps the newest reply in view", asy
   await expect(canvas.locator(".wf-log .pg-user").first()).toBeInViewport();
 });
 
+test("the chat stays where it was when the workflow redraws (tool edits, settings changes)", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const { canvas } = await newWorkflow(context, extId);
+  for (let i = 0; i < 6; i++) await say(canvas, `message ${i} ${"word ".repeat(60)}`);
+  const log = canvas.locator(".wf-log");
+  const pos = () => log.evaluate((l) => ({ top: l.scrollTop, end: l.scrollHeight - l.clientHeight }));
+  // A tool that changes the workflow redraws the page mid-reply: the log stays at its end.
+  await say(canvas, '/tool block_create {"title":"Redrawn"}');
+  await expect(canvas.locator(".wf-block")).toHaveCount(1);
+  await canvas.waitForTimeout(300);
+  let p = await pos();
+  expect(p.end).toBeGreaterThan(100);
+  expect(p.top).toBeGreaterThanOrEqual(p.end - 2);
+  // Scrolled up to read: a settings change elsewhere (a redraw) keeps that spot.
+  await log.evaluate((l) => (l.scrollTop = 120));
+  await canvas.waitForTimeout(100);
+  await tab(canvas, "Components");
+  await canvas.getByLabel("Runs in").first().selectOption("canvas");
+  await tab(canvas, "Chat");
+  await canvas.waitForTimeout(300);
+  p = await pos();
+  expect(Math.abs(p.top - 120)).toBeLessThanOrEqual(2);
+});
+
 test("the chat keeps answering after tool calls, a tools change and scope switches", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const { canvas } = await newWorkflow(context, extId);

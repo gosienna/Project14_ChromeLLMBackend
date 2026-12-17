@@ -719,8 +719,9 @@ const OVERLAY_CSS = `
 .surface iframe { width: 100%; height: 100%; border: 0; background: transparent; color-scheme: normal; display: block; }
 .badge {
   position: absolute; top: -10px; right: -10px; display: flex; gap: 2px; padding: 2px; border-radius: 999px;
-  background: rgba(30,30,40,.82); opacity: .35; transition: opacity .15s; z-index: 1;
+  background: rgba(30,30,40,.82); opacity: 0; transition: opacity .15s; z-index: 1;
 }
+/* Hidden until the pointer is over the block (or the badge has keyboard focus). */
 .surface:hover .badge, .badge:focus-within { opacity: 1; }
 .badge button {
   all: unset; width: 18px; height: 18px; border-radius: 50%; color: #fff; font: 12px/18px system-ui, sans-serif;

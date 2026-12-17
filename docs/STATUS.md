@@ -525,3 +525,8 @@ Plan: `docs/2026-12-16-2124-skills.md`.
 - With it on, a block the user makes a page block (Runs in → Web pages) or gives new URL patterns in its settings is switched on at once (`page.enabled`), only when Chrome already grants every site its patterns reach and the workflow isn't untrusted (`autoActivates` in `shared/page-blocks.ts`). New patterns decide before the commit, so a block that stays on doesn't stop in between. The chat's tools (`block_create`, `block_update`) and imports never switch a block on; `page_block_activate` still asks.
 - Tests: `test/page-blocks.test.ts` (`autoActivates`); `e2e/page-blocks.spec.ts` (setting off / on through Runs in and pattern edits, the block running on its page, no access → stays off, the options section and its missing-access warning).
 - Not yet verified: Chrome's `<all_urls>` prompt from the options checkbox (Playwright can't drive permission prompts).
+
+## UI fixes: page-block badge hidden until hover; workflow chat no longer jumps to the top — done (e2e tested)
+
+- The overlay's badge (drag, minimize, stop) is fully transparent until the pointer is over the block's surface or the badge has keyboard focus (was 35%). Not covered by e2e: the overlay's shadow root is closed.
+- Workflow chat: every redraw called `chat.show()`, which re-added the log to its box; taking an element out of the page resets its scroll to the top. `ChatLog.mount` adds it only when it isn't there, and the log keeps the user's position across being hidden or moved (`top`), or stays at the end while following. Test: `e2e/workflow.spec.ts` "the chat stays where it was when the workflow redraws …" (fails without the fix).

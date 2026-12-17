@@ -10,14 +10,19 @@ export class ChatLog {
   private follow = true;
   /** The log's size when last measured: scroll events that come with a size change are layout, not the user. */
   private size = "";
+  /** Where the user left the view; taking the log out of the page resets its scroll to the top. */
+  private top = 0;
 
   constructor(emptyText: string, extraClass = "") {
     this.empty = h("p", { class: "pg-empty muted small" }, emptyText);
     this.element = h("div", { class: `pg-log${extraClass ? ` ${extraClass}` : ""}`, "aria-live": "polite" }, this.empty);
     const log = this.element;
     log.addEventListener("scroll", () => {
+      // Out of the page or hidden: the browser's reset, not the user.
+      if (!log.clientHeight) return;
       if (this.measure() !== this.size) return this.scroll();
       this.follow = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      this.top = log.scrollTop;
     });
     // Streaming text, tool cards, raw panels and collapsing details all change the content's height,
     // and opening panels elsewhere changes the log's own height.
@@ -30,8 +35,19 @@ export class ChatLog {
   }
 
   private scroll() {
-    if (this.follow) this.element.scrollTop = this.element.scrollHeight;
+    const log = this.element;
+    // Out of the page or hidden: keep the last position for when it is back.
+    if (!log.clientHeight) return;
+    if (this.follow) log.scrollTop = log.scrollHeight;
+    else if (log.scrollTop !== this.top) log.scrollTop = this.top;
     this.size = this.measure();
+    this.top = log.scrollTop;
+  }
+
+  /** Show the log in `box` (once: moving it again would reset its scroll), where the user left it. */
+  mount(box: HTMLElement) {
+    if (box.firstChild !== this.element || box.childNodes.length !== 1) box.replaceChildren(this.element);
+    this.scroll();
   }
 
   /** Add a message; a new message always brings the view to the bottom. */

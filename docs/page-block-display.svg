@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="940" viewBox="0 0 1400 940" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">
+  <defs>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="3" stdDeviation="5" flood-opacity=".18"/></filter>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c2410c"/></marker>
+  </defs>
+  <rect width="1400" height="940" fill="#fafafa"/>
+  <text x="20" y="30" font-size="18" font-weight="600" fill="#111">How page blocks show on a web page (current design)</text>
+
+  <!-- ============ Browser mock ============ -->
+  <rect x="20" y="50" width="880" height="860" rx="10" fill="#fff" stroke="#bbb"/>
+  <rect x="20" y="50" width="880" height="40" rx="10" fill="#e8e8ec"/>
+  <rect x="20" y="78" width="880" height="12" fill="#e8e8ec"/>
+  <circle cx="40" cy="70" r="5" fill="#ff5f57"/><circle cx="58" cy="70" r="5" fill="#febc2e"/><circle cx="76" cy="70" r="5" fill="#28c840"/>
+  <rect x="100" y="59" width="520" height="22" rx="11" fill="#fff" stroke="#ccc"/>
+  <text x="114" y="74" fill="#555">https://example.com/article</text>
+  <text x="640" y="74" fill="#777" font-size="12">viewport: the site's own page below</text>
+
+  <!-- page content (the site) -->
+  <g fill="#e4e4e7">
+    <rect x="50" y="110" width="400" height="34" rx="6" fill="#fff" stroke="#999"/>
+    <rect x="50" y="330" width="420" height="10" rx="5"/><rect x="50" y="350" width="440" height="10" rx="5"/>
+    <rect x="50" y="370" width="400" height="10" rx="5"/><rect x="50" y="400" width="430" height="10" rx="5"/>
+    <rect x="50" y="420" width="380" height="10" rx="5"/><rect x="50" y="440" width="440" height="10" rx="5"/>
+    <rect x="50" y="470" width="410" height="10" rx="5"/><rect x="50" y="490" width="360" height="10" rx="5"/>
+    <rect x="50" y="520" width="440" height="10" rx="5"/><rect x="50" y="540" width="400" height="10" rx="5"/>
+    <rect x="50" y="570" width="420" height="10" rx="5"/><rect x="50" y="590" width="380" height="10" rx="5"/>
+    <rect x="50" y="620" width="440" height="10" rx="5"/><rect x="50" y="640" width="400" height="10" rx="5"/>
+    
+  </g>
+  <text x="62" y="132" fill="#888">Search…   (page element #search)</text>
+
+  <!-- legend -->
+  <rect x="50" y="730" width="440" height="150" rx="8" fill="#fff" stroke="#d4d4d8"/>
+  <text x="66" y="754" font-weight="600" fill="#111">Legend</text>
+  <rect x="66" y="768" width="36" height="20" fill="none" stroke="#3b4cca" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="114" y="783" fill="#333">surface: fixed box with a transparent iframe, no border</text>
+  <rect x="66" y="798" width="36" height="20" rx="10" fill="#1e1e28" opacity=".45"/>
+  <text x="114" y="813" fill="#333">badge ⠿ – ✕, hidden until hover</text>
+  <rect x="66" y="828" width="36" height="20" rx="10" fill="#3b4cca"/>
+  <text x="114" y="843" fill="#333">chip: block not started, or minimized</text>
+  <rect x="66" y="854" width="36" height="20" rx="4" fill="none" stroke="#b91c1c" stroke-width="1.5" stroke-dasharray="3 4"/>
+  <text x="114" y="869" fill="#333">invisible to the user (drawn here only to show it)</text>
+  <!-- A: anchored surface, side "after" #search, 320x160 -->
+  <rect x="50" y="148" width="320" height="160" fill="none" stroke="#3b4cca" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="58" y="156" width="304" height="144" rx="8" fill="#eef0ff" stroke="#c7ccf5"/>
+  <text x="70" y="176" font-weight="600" fill="#2c3aa6">Block's own UI (index.html)</text>
+  <text x="70" y="196" fill="#444">draws its own card; the frame itself</text>
+  <text x="70" y="213" fill="#444">is transparent with no border</text>
+  <rect x="70" y="226" width="280" height="22" rx="4" fill="#fff" stroke="#c7ccf5"/><text x="78" y="241" fill="#666" font-size="12">suggestion 1</text>
+  <rect x="70" y="254" width="280" height="22" rx="4" fill="#fff" stroke="#c7ccf5"/><text x="78" y="269" fill="#666" font-size="12">suggestion 2</text>
+  <!-- badge A -->
+  <g opacity=".45"><rect x="314" y="138" width="66" height="22" rx="11" fill="#1e1e28"/>
+  <text x="325" y="154" fill="#fff">⠿</text><text x="343" y="154" fill="#fff">–</text><text x="361" y="154" fill="#fff">✕</text></g>
+
+  <!-- B: hidden surface (ghost) -->
+  <rect x="520" y="140" width="210" height="150" rx="6" fill="none" stroke="#b91c1c" stroke-width="1.5" stroke-dasharray="3 4"/>
+  <text x="534" y="166" font-weight="600" fill="#b91c1c">Block with hidden: true</text>
+  <text x="534" y="186" fill="#7f1d1d">still running, can use api.page,</text>
+  <text x="534" y="203" fill="#7f1d1d">but nothing is drawn: no frame,</text>
+  <text x="534" y="220" fill="#7f1d1d">no badge, no chip</text>
+  <text x="534" y="246" fill="#7f1d1d" font-size="12">(same for an anchor whose</text>
+  <text x="534" y="262" fill="#7f1d1d" font-size="12">element isn't on the page)</text>
+
+  <!-- C: minimized block chip at its own place (top 110, right 24) -->
+  <rect x="768" y="110" width="108" height="26" rx="13" fill="#3b4cca" filter="url(#sh)"/>
+  <text x="782" y="127" fill="#fff" font-weight="500" font-size="12">▶ Notes</text>
+  <text x="752" y="156" fill="#555" font-size="12" text-anchor="start">minimized: chip stays</text>
+  <text x="752" y="171" fill="#555" font-size="12">where the frame was</text>
+
+  <!-- launcher chips under the default surface (covered) -->
+
+  <!-- D: default surface right 16 bottom 16, 360x480: x 524..884, y 414..894 -->
+  <rect x="524" y="414" width="360" height="480" fill="none" stroke="#3b4cca" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="526" y="416" width="356" height="476" rx="10" fill="#fff" stroke="#d4d4d8" filter="url(#sh)"/>
+  <text x="542" y="442" font-weight="600" fill="#111">I/O card (the block has no index.html)</text>
+  <text x="542" y="462" fill="#555" font-size="12">the only built-in look: border, radius, shadow</text>
+  <text x="542" y="492" fill="#333" font-weight="600" font-size="12">Inputs</text>
+  <rect x="542" y="500" width="324" height="26" rx="4" fill="#f4f4f5" stroke="#d4d4d8"/><text x="550" y="517" fill="#666" font-size="12">query: "…"</text>
+  <text x="542" y="550" fill="#333" font-weight="600" font-size="12">Outputs</text>
+  <rect x="542" y="558" width="324" height="80" rx="4" fill="#f4f4f5" stroke="#d4d4d8"/><text x="550" y="576" fill="#666" font-size="12">summary: …</text>
+  <text x="542" y="672" fill="#555" font-size="12">Default place for any block without</text>
+  <text x="542" y="689" fill="#555" font-size="12">place or anchor: right 16px, bottom 16px,</text>
+  <text x="542" y="706" fill="#555" font-size="12">360 × 480. A second such block sits</text>
+  <text x="542" y="723" fill="#555" font-size="12">exactly on top of this one.</text>
+  <!-- status strip -->
+  <rect x="532" y="850" width="344" height="36" rx="8" fill="#fff" stroke="#d4d4d8"/>
+  <text x="542" y="872" fill="#555" font-size="12">status strip (only when there's an error/notice)</text>
+  <!-- badge D -->
+  <g opacity=".45"><rect x="828" y="404" width="66" height="22" rx="11" fill="#1e1e28"/>
+  <text x="839" y="420" fill="#fff">⠿</text><text x="857" y="420" fill="#fff">–</text><text x="875" y="420" fill="#fff">✕</text></g>
+
+  <!-- covered launcher chips, drawn see-through -->
+  <g opacity=".55">
+    <rect x="760" y="780" width="128" height="26" rx="13" fill="#3b4cca" stroke="#1e1b4b" stroke-dasharray="3 3"/>
+    <text x="774" y="797" fill="#fff" font-size="12">▶ Price tracker</text>
+    <rect x="760" y="812" width="128" height="26" rx="13" fill="#3b4cca" stroke="#1e1b4b" stroke-dasharray="3 3"/>
+    <text x="774" y="829" fill="#fff" font-size="12">▶ Translate</text>
+  </g>
+  <!-- callouts -->
+  <g stroke="#c2410c" stroke-width="1.3" fill="none" marker-end="url(#ar)">
+    <path d="M 930 410 L 898 414"/>
+    <path d="M 930 828 L 894 818"/>
+    <path d="M 930 300 L 376 300"/>
+  </g>
+
+  <!-- ============ Right column ============ -->
+  <g font-size="12.5">
+
+    <text x="936" y="296" fill="#c2410c" font-weight="600">Anchored: side "after" #search</text>
+    <text x="936" y="312" fill="#555">320 × 160 below the element; follows scroll</text>
+
+    <text x="936" y="404" fill="#c2410c" font-weight="600">Badge (default-place block)</text>
+    <text x="936" y="420" fill="#555">hangs 10px outside the corner; hidden until hover</text>
+
+    <text x="936" y="826" fill="#c2410c" font-weight="600">Launcher chips (right 12, bottom 12)</text>
+    <text x="936" y="842" fill="#555">"▶ title" for blocks not started yet;</text>
+    <text x="936" y="858" fill="#555">covered here by the running frame</text>
+  </g>
+
+  <!-- badge zoom -->
+  <text x="936" y="468" font-weight="600" fill="#111">The badge, drawn by the overlay</text>
+  <rect x="936" y="480" width="150" height="40" rx="20" fill="#1e1e28"/>
+  <text x="956" y="506" fill="#fff" font-size="18">⠿</text><text x="1003" y="506" fill="#fff" font-size="18">–</text><text x="1050" y="506" fill="#fff" font-size="18">✕</text>
+  <g font-size="12" fill="#333">
+    <text x="1100" y="494">⠿ drag (hidden if drag: false)</text>
+    <text x="1100" y="510">– minimize to a chip, keeps running</text>
+    <text x="1100" y="526">✕ stop, remove what it added</text>
+  </g>
+  <text x="936" y="546" fill="#555" font-size="12">Outside the block's iframe: the block can't cover or restyle it</text>
+  <text x="936" y="562" fill="#555" font-size="12">(but hidden: true removes it with the surface)</text>
+
+  <!-- layers -->
+  <text x="936" y="600" font-weight="600" fill="#111">Layers, page to block</text>
+  <g font-size="12">
+    <rect x="936" y="610" width="440" height="26" rx="5" fill="#f4f4f5" stroke="#d4d4d8"/>
+    <text x="946" y="627" fill="#333">1 · the site's DOM</text>
+    <rect x="946" y="640" width="430" height="26" rx="5" fill="#fff7ed" stroke="#fdba74"/>
+    <text x="956" y="657" fill="#333">2 · &lt;llm-page-blocks&gt;: fixed, inset 0, top z, closed shadow root</text>
+    <rect x="956" y="670" width="420" height="26" rx="5" fill="#fff7ed" stroke="#fdba74"/>
+    <text x="966" y="687" fill="#333">3 · .launchers  +  one .surface per running block (+ badge)</text>
+    <rect x="966" y="700" width="410" height="26" rx="5" fill="#eef0ff" stroke="#c7ccf5"/>
+    <text x="976" y="717" fill="#333">4 · iframe ui/page-block.html (dynamic URL, transparent)</text>
+    <rect x="976" y="730" width="400" height="26" rx="5" fill="#eef0ff" stroke="#c7ccf5"/>
+    <text x="986" y="747" fill="#333">5 · iframe ui/app-sandbox.html (opaque origin)</text>
+    <rect x="986" y="760" width="390" height="26" rx="5" fill="#ecfdf5" stroke="#86efac"/>
+    <text x="996" y="777" fill="#333">6 · the block's index.html, or its I/O card</text>
+  </g>
+  <text x="936" y="806" fill="#555" font-size="12">Surfaces stack by surface.z (0–1000), then by start order</text>
+</svg>

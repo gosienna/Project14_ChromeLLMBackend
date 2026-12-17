@@ -177,7 +177,8 @@ export class WorkflowChat {
   show() {
     const scope = this.deps.scope();
     const s = this.state(scope);
-    this.logBox.replaceChildren(s.log.element);
+    // Redraws call this after every change: re-adding the log would jump it to the top.
+    s.log.mount(this.logBox);
     this.heading.replaceChildren(h("span", {}, this.deps.label(scope)), this.backendPicker(scope));
     showUsage(this.usage, s.session, s.used);
     this.context.refresh();
