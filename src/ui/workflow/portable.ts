@@ -12,6 +12,7 @@ import { checkLlmRoles, visibleLlmRoles, type LlmRoles } from "./model";
 import { BLOCK_MODES, BLOCK_UIS, blockEntry, clampUiSize, isBlockLocation, isRunLocation, blockMode, checkVarValue, COMPONENT_KINDS, LIMITS, migrate, newId, runOrder, typeError, validateContent, validateName, VAR_IOS, VAR_TYPES, VARIABLE_KINDS, type Block, type BlockMode, type BlockUi, type Component, type ComponentKind, type Edge, type FileMeta, type ModuleRef, type Variable, type VariableKind, type VarIo, type VarType, type Workflow } from "./model";
 import { MODULE_NAME } from "../../shared/modules";
 import { skillRefs } from "../../shared/skills";
+import { isAppIcon } from "./app-meta";
 
 export const FORMAT = "agent-browser-toolkit/workflow";
 export const VERSION = 2;
@@ -166,6 +167,7 @@ export function exportWorkflow(wf: Workflow): WorkflowFile {
     blocks: wf.blocks.map(portableBlock),
     edges: wf.edges,
     ...(wf.modules?.length ? { modules: wf.modules } : {}),
+    ...(wf.app && (wf.app.icon || wf.app.mainBlock) ? { app: { ...(wf.app.icon ? { icon: wf.app.icon } : {}), ...(wf.app.mainBlock ? { mainBlock: wf.app.mainBlock } : {}) } } : {}),
   };
   return { format: FORMAT, version: VERSION, exportedAt: new Date().toISOString(), summary: summarize(wf), requires: { backends: backendsUsed(wf), tools: toolsUsed(wf) }, workflow };
 }
@@ -442,6 +444,21 @@ export function importBlock(text: string): ImportedBlock {
 }
 
 /** Parse a workflow file. Throws with a readable reason; the result is untrusted with new ids. */
+/** workflow.app: an icon and the block My apps opens (its id in the file, mapped to the new id). */
+function appMeta(v: unknown, ids: Map<string, string>): Workflow["app"] | undefined {
+  if (v === undefined) return undefined;
+  if (!isObj(v)) throw new Error("workflow.app must be an object");
+  only(v, ["icon", "mainBlock"], "workflow.app");
+  if (v.icon !== undefined && !isAppIcon(v.icon)) throw new Error("workflow.app.icon must be 1 to 4 characters (an emoji or letters)");
+  let mainBlock: string | undefined;
+  if (v.mainBlock !== undefined) {
+    mainBlock = ids.get(String(v.mainBlock));
+    if (!mainBlock) throw new Error("workflow.app.mainBlock names a block that isn't in the file");
+  }
+  const out = { ...(v.icon !== undefined ? { icon: v.icon as string } : {}), ...(mainBlock ? { mainBlock } : {}) };
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function importWorkflow(text: string): Workflow {
   const raw = parseJson(text);
   if (isObj(raw) && (raw.format === BLOCK_FORMAT || raw.format === STEP_FORMAT_V1)) throw new Error("This is a block file: open a workflow and use Import block");
@@ -452,7 +469,7 @@ export function importWorkflow(text: string): Workflow {
   const w = raw.workflow;
   if (!isObj(w)) throw new Error("The file has no workflow");
   const list = version === 1 ? "steps" : "blocks";
-  only(w, ["name", "description", "schema", "view", "defaultBackend", "llms", "blockLocation", "globals", "vars", list, "edges", "modules"], "workflow");
+  only(w, ["name", "description", "schema", "view", "defaultBackend", "llms", "blockLocation", "globals", "vars", list, "edges", "modules", ...(version === 2 ? ["app"] : [])], "workflow");
   if (w.blockLocation !== undefined && !isRunLocation(w.blockLocation)) throw new Error("workflow.blockLocation must be canvas, panel or tab");
   if (w.schema !== version) throw new Error("Unsupported workflow schema");
 
@@ -485,6 +502,7 @@ export function importWorkflow(text: string): Workflow {
   const wfLlms = version === 2 ? llmRoles(w.llms, "workflow.llms") : undefined;
   const vs = variables(w.vars, "vars");
   const mods = moduleRefs(w.modules);
+  const app = appMeta(w.app, ids);
   const base = {
     id: newId("wf_"),
     name: str(w.name, "workflow.name", LIMITS.titleLength)! || "Imported workflow",
@@ -499,6 +517,7 @@ export function importWorkflow(text: string): Workflow {
     ...(vs.length ? { vars: vs } : {}),
     edges,
     ...(mods.length ? { modules: mods } : {}),
+    ...(app ? { app } : {}),
     untrusted: true,
   };
   const wf: Workflow = version === 1 ? migrate({ ...base, schema: 1, steps: blocks }) : { ...base, schema: 2, blocks };

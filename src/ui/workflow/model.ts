@@ -224,6 +224,8 @@ export interface Workflow {
   autoRun?: boolean;
   /** The Google Drive file this workflow was last uploaded to or pulled from. This browser only: never exported. */
   drive?: DriveLink;
+  /** How My apps shows it: an icon and the block it opens (app-meta.ts). Exported. */
+  app?: { icon?: string; mainBlock?: string };
 }
 
 /** Where a workflow lives in Google Drive: the file, and its checksum when this browser last pushed or pulled it. */
@@ -1200,7 +1202,7 @@ const mergeFile = (b: FileMeta | undefined, l: FileMeta, s: FileMeta): FileMeta 
  */
 export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow): Workflow {
   const out: Workflow = { ...local };
-  for (const k of ["name", "description", "defaultBackend", "llms", "backendsReviewed", "blockLocation", "modules", "untrusted", "autoRun", "drive", "edges"] as const) {
+  for (const k of ["name", "description", "defaultBackend", "llms", "backendsReviewed", "blockLocation", "modules", "untrusted", "autoRun", "drive", "edges", "app"] as const) {
     const v = pick(base[k], local[k], stored[k]);
     if (v === undefined) delete out[k];
     else (out as unknown as Record<string, unknown>)[k] = v;

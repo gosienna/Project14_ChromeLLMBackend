@@ -6,6 +6,8 @@
 // (presence.ts). Its saves merge with the workflow tab's (sync.ts).
 
 import { h } from "../dom";
+import { panelHref } from "../embed";
+import { appIcon } from "./app-meta";
 import { backendOptions, LlmClient, type BackendOption } from "../llm-client";
 import { seedBuiltins } from "../tools/registry";
 import { FrameLayer } from "./blocks";
@@ -25,6 +27,11 @@ const params = new URLSearchParams(location.search);
 const wfId = params.get("id") ?? "";
 const blockId = params.get("block") ?? "";
 const req = params.get("req");
+/**
+ * Opened from My apps (`app=1`): the app's face. A slim header (back to My apps, the app's name,
+ * Run / Stop, Edit), no moves or logs, and it starts by itself: the tile's Run was the click.
+ */
+const appMode = params.get("app") === "1";
 
 let wf: Workflow;
 let backends: BackendOption[] = [];
@@ -82,23 +89,27 @@ function render() {
     app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, "This block is no longer in the workflow."), h("a", { href: workflowTabUrl(wfId) }, "Open the workflow")));
     return;
   }
-  document.title = `${b.title} · ${wf.name}`;
-  titleEl.textContent = b.title;
+  document.title = appMode ? wf.name : `${b.title} · ${wf.name}`;
+  titleEl.textContent = appMode ? wf.name || "Untitled workflow" : b.title;
   const live = blockMode(b) === "live";
   const frame = runtime.runner.get(b.id);
   const running = state !== "idle";
   stateEl.textContent = state === "waiting" ? "waiting for you" : state === "live" ? "live" : running ? "running" : b.lastRun ? `last run: ${b.lastRun.status}` : "not run";
   stateEl.className = `wf-badge wf-status-${running ? state : (b.lastRun?.status ?? "none")}`;
   const moveBtn = (loc: BlockLocation) => h("button", { type: "button", title: `Stop it here and run it in the workflow tab's ${loc === "canvas" ? "canvas" : "side panel"} (it restarts)`, onclick: () => void moveTo(loc) }, `To ${LOCATION_LABEL[loc].toLowerCase()}`);
-  actions.replaceChildren(
-    running
-      ? h("button", { type: "button", class: "danger", onclick: () => runtime.stopBlock(b.id) }, "Stop")
-      : h("button", { type: "button", class: "primary", disabled: !blockEntry(b) || !!wf.untrusted, onclick: () => void run() }, live ? "Start" : "Run"),
+  const runStop = running
+    ? h("button", { type: "button", class: "danger", onclick: () => runtime.stopBlock(b.id) }, "Stop")
+    : h("button", { type: "button", class: "primary", disabled: !blockEntry(b) || !!wf.untrusted, onclick: () => void run() }, live ? "Start" : appMode && b.lastRun ? "Run again" : "Run");
+  if (appMode) actions.replaceChildren(runStop, h("a", { href: panelHref(`workflow.html?id=${encodeURIComponent(wfId)}`), class: "small" }, "Edit"));
+  else actions.replaceChildren(
+    runStop,
     moveBtn("canvas"),
     moveBtn("panel"),
     rolesButton({ wf: () => wf, options: () => backends, fallback: () => fallbackBackend(backends), commit }, b.id, "tab"));
   banner.hidden = !wf.untrusted;
-  banner.textContent = wf.untrusted ? "This workflow was imported: nothing runs until its scripts are allowed in the workflow tab (Run tab → Allow scripts)." : "";
+  banner.textContent = !wf.untrusted ? "" : appMode
+    ? "This workflow isn't installed yet: go back to My apps and review it first."
+    : "This workflow was imported: nothing runs until its scripts are allowed in the workflow tab (Run tab → Allow scripts).";
   const showFrame = !!frame && frame.kind === "html" && blockUi(b) === "custom";
   slot.hidden = !showFrame;
   if (!card) card = new IoCard(cardHost(() => wf, commit), b.id);
@@ -225,9 +236,16 @@ async function start() {
     presence.dispose();
   });
   app.classList.add("wf-block-view");
+  if (appMode) {
+    app.classList.add("wf-app-view");
+    logsBox.hidden = true;
+  }
   app.append(
     h("header", { class: "wf-head row" },
-      h("a", { href: workflowTabUrl(wfId), class: "small", title: "Open the workflow" }, `← ${wf.name}`),
+      appMode
+        ? h("a", { href: panelHref("apps.html"), class: "small", title: "Back to My apps" }, "← My apps")
+        : h("a", { href: workflowTabUrl(wfId), class: "small", title: "Open the workflow" }, `← ${wf.name}`),
+      appMode ? h("span", { class: "wf-app-icon", "aria-hidden": "true" }, appIcon(wf)) : null,
       titleEl,
       stateEl,
       saveState,
@@ -244,6 +262,10 @@ async function start() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local") void backendOptions(client).then((b) => ((backends = b), updateBackendNote()));
   });
+  // My apps: the tile's Run click starts it (only an allowed workflow; a block another page runs
+  // is said so by run()).
+  const b = block();
+  if (appMode && !req && b && blockEntry(b) && !wf.untrusted) void run().catch(() => {});
   // Opened for a run: say so; the workflow tab sends what to run.
   if (req) {
     presence.ready(blockId, req);

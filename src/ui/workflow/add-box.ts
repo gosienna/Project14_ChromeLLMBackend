@@ -19,8 +19,10 @@ import { saveWorkflow } from "./store";
 export interface AddBoxOptions {
   /** "drop": a big drop zone (welcome page); "row": a compact Import… button and link field (Workflows list). */
   layout: "drop" | "row";
-  /** Open a workflow's page (after Install & open or Look at the code first). */
+  /** Open a workflow's page (after Look at the code first, and Install & open unless `openInstalled`). */
   openWorkflow(id: string): void | Promise<void>;
+  /** What Install & open opens (My apps: the app itself). Default: `openWorkflow`. */
+  openInstalled?(id: string): void | Promise<void>;
   /** Open another extension page (the Drive library after a folder link). */
   openPage(page: string): void;
   /** Called after anything was added, removed or changed (to refresh a list). */
@@ -66,7 +68,7 @@ export function addWorkflowBox(opts: AddBoxOptions): HTMLElement {
     opts.changed?.();
     if (choice === "installed") {
       say(`Installed "${wf.name}".`);
-      await opts.openWorkflow(wf.id);
+      await (opts.openInstalled ?? opts.openWorkflow)(wf.id);
     } else if (choice === "inspect") {
       say(`Added "${wf.name}" ${how}. Its scripts run only after you click Allow scripts.`);
       await opts.openWorkflow(wf.id);

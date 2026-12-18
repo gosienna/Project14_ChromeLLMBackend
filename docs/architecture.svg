@@ -185,8 +185,8 @@
 
   <rect x="880" y="110" width="175" height="62" rx="6" class="inner"/>
   <text x="892" y="130" class="b">Chrome side panel</text>
-  <text x="892" y="148" class="t">toolbar icon · Site view: enable</text>
-  <text x="892" y="164" class="t">this site; frames every page</text>
+  <text x="892" y="148" class="t">toolbar icon · My apps home;</text>
+  <text x="892" y="164" class="t">dev mode: Site, Playground…</text>
 
   <rect x="1065" y="110" width="175" height="62" rx="6" class="inner"/>
   <text x="1077" y="130" class="b">options · welcome</text>

@@ -981,6 +981,11 @@ function limitsSection(): HTMLElement {
       onchange: (e) => save((s) => (s.overrideNative = (e.target as HTMLInputElement).checked)),
     }), "Override Chrome's native LanguageModel on enabled sites")),
     h("p", { class: "small muted" }, "Off by default: if the browser already provides LanguageModel, the extension leaves it alone. Changes apply after reloading the site."),
+    h("div", { class: "row", style: "margin-top:12px" }, h("label", {}, h("input", {
+      type: "checkbox", checked: settings.developerMode,
+      onchange: (e) => save((s) => (s.developerMode = (e.target as HTMLInputElement).checked)),
+    }), "Developer mode")),
+    h("p", { class: "small muted" }, "Shows Site, Playground, Workflows (the canvas list) and Skills in the side panel next to My apps. Off for new installs."),
   );
 }
 

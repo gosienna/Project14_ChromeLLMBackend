@@ -51,8 +51,9 @@ the Workflows list and reviewed on a canvas. This plan adds a path for people wh
 
 6. **My apps** home in the side panel: tiles per workflow, **Run** shows its main block's UI (or I/O
    card) full-panel through the existing App-tab location; **Edit** opens the canvas.
-7. **Developer mode** setting (off for new installs, on by migration for existing ones) shows Site,
-   Playground, Skills and the canvas-first Workflows list.
+7. **Developer mode** setting (`Settings.developerMode`, true when absent so existing installs keep
+   every view; the worker sets it false on a fresh install) shows Site, Playground, Workflows and
+   Skills next to My apps and Settings.
 8. Optional export metadata `app: { icon, mainBlock }` (strict parser; older files fall back to the
    first block).
 

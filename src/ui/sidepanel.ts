@@ -4,8 +4,12 @@
 
 import { h } from "./dom";
 import { unpanelledUrl } from "./embed";
+import { getSettings } from "../shared/settings";
 
+// My apps and Settings are always there; the rest only in developer mode (Settings → Limits and
+// compatibility → Developer mode), which new installs start without.
 const VIEWS = [
+  { id: "apps", label: "My apps", page: "apps.html" },
   { id: "site", label: "Site", page: "site.html" },
   { id: "playground", label: "Playground", page: "playground.html" },
   { id: "workflows", label: "Workflows", page: "workflows.html" },
@@ -13,6 +17,9 @@ const VIEWS = [
   { id: "settings", label: "Settings", page: "options.html" },
 ] as const;
 type ViewId = (typeof VIEWS)[number]["id"];
+const ALWAYS: ReadonlySet<ViewId> = new Set(["apps", "settings"]);
+let developer = true;
+const visible = (id: ViewId) => developer || ALWAYS.has(id);
 
 const nav = document.querySelector<HTMLElement>(".sp-nav")!;
 const host = document.querySelector<HTMLElement>(".sp-views")!;
@@ -62,8 +69,25 @@ nav.append(h("span", { class: "pg-spacer" }), h("button", { type: "button", clas
 window.addEventListener("message", (e) => {
   if (e.origin !== location.origin || !e.source || ![...frames.values()].some((f) => f.contentWindow === e.source)) return;
   const view = (e.data as { type?: string; view?: string })?.type === "panel:view" ? e.data.view : null;
-  if (VIEWS.some((v) => v.id === view)) show(view as ViewId);
+  if (VIEWS.some((v) => v.id === view) && visible(view as ViewId)) show(view as ViewId);
 });
 
-const saved = sessionStorage.getItem("sp-view");
-show(VIEWS.some((v) => v.id === saved) ? (saved as ViewId) : "site");
+/** Show the views developer mode allows; leave a view that went away. */
+function applyMode() {
+  for (const [id, b] of buttons) b.hidden = !visible(id);
+  if (!visible(current)) show("apps");
+}
+
+developer = (await getSettings()).developerMode;
+applyMode();
+const saved = sessionStorage.getItem("sp-view") as ViewId | null;
+// Developer mode opens on Site, as it always has; otherwise on My apps.
+show(saved && VIEWS.some((v) => v.id === saved) && visible(saved) ? saved : developer ? "site" : "apps");
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.settings) return;
+  void getSettings().then((s) => {
+    if (s.developerMode === developer) return;
+    developer = s.developerMode;
+    applyMode();
+  });
+});

@@ -63,7 +63,9 @@ import {
   type Scope,
   type Block,
   type Workflow,
+  blockLocation,
 } from "./model";
+import { appEntryBlock, appIcon, isAppIcon } from "./app-meta";
 import { toolsUsed } from "./portable";
 import type { Runtime } from "./runtime";
 import { getFileBlob } from "./store";
@@ -359,9 +361,35 @@ export class SidePanel {
       this.api.commit();
     } });
     desc.value = wf.description;
+    // My apps: the tile's icon and the block Run opens.
+    const setApp = (patch: Partial<NonNullable<Workflow["app"]>>) => {
+      const next = { ...wf.app, ...patch };
+      for (const k of Object.keys(next) as Array<keyof typeof next>) if (!next[k]) delete next[k];
+      if (Object.keys(next).length) wf.app = next;
+      else delete wf.app;
+      this.api.commit();
+    };
+    const icon = h("input", { value: wf.app?.icon ?? "", placeholder: appIcon(wf), maxlength: 16, size: 4, "aria-label": "App icon", onchange: () => {
+      const v = icon.value.trim();
+      if (v && !isAppIcon(v)) {
+        icon.value = wf.app?.icon ?? "";
+        icon.setCustomValidity("1 to 4 characters, such as an emoji");
+        icon.reportValidity();
+        return;
+      }
+      icon.setCustomValidity("");
+      setApp({ icon: v || undefined });
+    } }) as HTMLInputElement;
+    const auto = appEntryBlock({ ...wf, app: undefined });
+    const opens = h("select", { "aria-label": "My apps opens", onchange: () => setApp({ mainBlock: opens.value || undefined }) },
+      h("option", { value: "", selected: !wf.app?.mainBlock }, `Automatic (${auto?.title ?? "nothing to run"})`),
+      ...wf.blocks.filter((b) => blockLocation(wf, b) !== "page").map((b) => h("option", { value: b.id, selected: wf.app?.mainBlock === b.id }, b.title)));
     return h("div", { class: "stack wf-settings" },
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Name"), name),
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Description"), desc),
+      h("div", { class: "row" },
+        h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "App icon"), icon),
+        h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "My apps opens"), opens)),
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Default backend"),
         this.backendSelect(wf.defaultBackend, `Default (${this.api.fallbackBackend()})`, (v) => {
           if (v) wf.defaultBackend = v;

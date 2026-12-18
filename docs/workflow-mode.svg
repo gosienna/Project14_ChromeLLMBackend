@@ -33,7 +33,7 @@
   <text x="36" y="131" class="t">create, delete; add a file or a link (add-box.ts)</text>
   <text x="36" y="148" class="t">open in a tab, or in the Chrome side panel</text>
   <text x="36" y="165" class="t">Upload to Drive · Drive tab (drive.ts):</text>
-  <text x="36" y="180" class="t">host repos, my Drive folder</text>
+  <text x="36" y="180" class="t">host repos, my Drive folder · apps.ts</text>
 
   <rect x="330" y="72" width="330" height="96" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
   <text x="346" y="95" class="h">store.ts</text>
@@ -156,8 +156,8 @@
   <text x="476" y="544" class="t">canvas: its UI under its node,</text>
   <text x="476" y="560" class="t">zoomed with the canvas</text>
   <text x="476" y="576" class="t">panel: the App tab</text>
-  <text x="476" y="592" class="t">tab: ui/workflow.html?…&amp;block=,</text>
-  <text x="476" y="608" class="t">its own Runtime and frame</text>
+  <text x="476" y="592" class="t">tab: …&amp;block= (own Runtime);</text>
+  <text x="476" y="608" class="t">with &amp;app=1: My apps' app view</text>
   <text x="476" y="630" class="t">block.location → workflow's →</text>
   <text x="476" y="646" class="t">panel; page: see Page blocks</text>
   <text x="476" y="668" class="t">one place at a time: a Web Lock</text>
