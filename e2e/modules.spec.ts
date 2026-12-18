@@ -102,13 +102,13 @@ test("a site calls module tools only after the user enables the module for it", 
   expect(refused).toBe("NotAllowedError");
 });
 
-test("a workflow activates a module: steps load it, apps get it, the chat calls its tools", async ({ context, sw }) => {
+test("an app activates a module: steps load it, apps get it, the chat calls its tools", async ({ context, sw }) => {
   const bank = await modulesPage(context, sw);
   await addFixture(bank);
   const extId = new URL(sw.url()).host;
   const list = await context.newPage();
   await list.goto(`chrome-extension://${extId}/ui/workflows.html`);
-  const [canvas] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New workflow" }).click()]);
+  const [canvas] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New app" }).click()]);
   await canvas.setViewportSize({ width: 1400, height: 900 });
   await expect(canvas.locator(".wf-canvas")).toBeVisible();
   const say = async (text: string, wait = true) => {

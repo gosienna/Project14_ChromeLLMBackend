@@ -23,29 +23,29 @@
   </defs>
 
   <rect width="1280" height="1200" fill="#f8fafc"/>
-  <text x="20" y="34" class="title">Workflow mode: design</text>
-  <text x="20" y="54" class="sub">A workflow is one canvas of blocks: code with an optional UI, run once or live, on the canvas, in the side panel, in a tab of its own or on web pages. Blocks run only in sandbox frames.</text>
+  <text x="20" y="34" class="title">Build mode: design</text>
+  <text x="20" y="54" class="sub">An app is one canvas of blocks: code with an optional UI, run once or live, on the canvas, in the side panel, in a tab of its own or on web pages. Blocks run only in sandbox frames.</text>
 
   <!-- ============ Top row ============ -->
   <rect x="20" y="72" width="270" height="114" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
-  <text x="36" y="95" class="h">Workflows list</text>
+  <text x="36" y="95" class="h">Build list</text>
   <text x="36" y="114" class="t">ui/workflows.html · workflows.ts</text>
   <text x="36" y="131" class="t">create, delete; add a file or a link (add-box.ts)</text>
   <text x="36" y="148" class="t">open in a tab, or in the Chrome side panel</text>
   <text x="36" y="165" class="t">Upload to Drive · Drive tab (drive.ts):</text>
-  <text x="36" y="180" class="t">host repos, my Drive folder · apps.ts</text>
+  <text x="36" y="180" class="t">host repos, my Drive · apps.ts (+ shared)</text>
 
   <rect x="330" y="72" width="330" height="96" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
   <text x="346" y="95" class="h">store.ts</text>
   <text x="414" y="95" class="hs">IndexedDB "local-llm-workflows"</text>
-  <text x="346" y="114" class="t">workflows: one record per workflow (schema 2)</text>
+  <text x="346" y="114" class="t">store "workflows": one record per app (schema 2)</text>
   <text x="346" y="131" class="t">files: one Blob per file ("wfId:fileId")</text>
   <text x="346" y="148" class="t">migrate() converts schema 1 steps on read</text>
 
   <rect x="700" y="72" width="560" height="114" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
   <text x="716" y="95" class="h">portable.ts</text>
   <text x="806" y="95" class="hs">export / import</text>
-  <text x="716" y="114" class="t">.workflow.json: the whole workflow · .block.json: one block plus globals · v1 files converted</text>
+  <text x="716" y="114" class="t">.workflow.json: the whole app · .block.json: one block plus globals · v1 files converted</text>
   <text x="716" y="131" class="t">carries module references (name, version, https URLs), never code, keys, settings or file bytes</text>
   <text x="716" y="148" class="t">imports stay untrusted until Allow scripts, or Install &amp; open in the install review (review.ts)</text>
   <text x="716" y="165" class="t">backend check (backend-check.ts): turn on what it names, or use defaults · autoRun never travels</text>
@@ -57,7 +57,7 @@
 
   <!-- ============ Canvas tab ============ -->
   <rect x="20" y="200" width="880" height="610" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
-  <text x="36" y="223" class="h">Workflow page</text>
+  <text x="36" y="223" class="h">App page</text>
   <text x="150" y="223" class="hs">ui/workflow.html?id= in a tab, window or Chrome side panel · page.ts: owns canvas and panel runs, chat port, tabs</text>
 
   <!-- Canvas graph -->
@@ -116,7 +116,7 @@
   <text x="92" y="506" class="hs">chat.ts, context.ts</text>
   <text x="52" y="526" class="t">one conversation per scope,</text>
   <text x="52" y="542" class="t">on that scope's backend</text>
-  <text x="52" y="564" class="t">workflow tools (canvas only):</text>
+  <text x="52" y="564" class="t">app tools (canvas only):</text>
   <text x="60" y="580" class="m">workflow_* block_*</text>
   <text x="60" y="595" class="m">component_* var_*</text>
   <text x="60" y="610" class="m">file_* module_*</text>
@@ -135,7 +135,7 @@
   <text x="264" y="506" class="b">Block runner</text>
   <text x="358" y="506" class="hs">runtime.ts</text>
   <text x="264" y="526" class="t">Run / Start one block, or Run</text>
-  <text x="264" y="542" class="t">workflow: live blocks first</text>
+  <text x="264" y="542" class="t">app: live blocks first</text>
   <text x="264" y="564" class="t">blocks.ts: one sandbox frame</text>
   <text x="264" y="580" class="t">per running block; its calls:</text>
   <text x="272" y="597" class="m">in out llm tool read log</text>
@@ -158,7 +158,7 @@
   <text x="476" y="576" class="t">panel: the App tab</text>
   <text x="476" y="592" class="t">tab: …&amp;block= (own Runtime);</text>
   <text x="476" y="608" class="t">with &amp;app=1: My apps' app view</text>
-  <text x="476" y="630" class="t">block.location → workflow's →</text>
+  <text x="476" y="630" class="t">block.location → app's →</text>
   <text x="476" y="646" class="t">panel; page: see Page blocks</text>
   <text x="476" y="668" class="t">one place at a time: a Web Lock</text>
   <text x="476" y="684" class="t">per running block; pages say</text>
@@ -193,7 +193,7 @@
   <text x="956" y="244" class="t">llm-client.ts → llm-playground port →</text>
   <text x="956" y="261" class="t">router (service worker) → offscreen host</text>
   <text x="956" y="278" class="t">→ local engine or cloud provider</text>
-  <text x="956" y="295" class="t">backend: role (use) → block → workflow default</text>
+  <text x="956" y="295" class="t">backend: role (use) → block → app default</text>
 
   <rect x="940" y="326" width="320" height="76" rx="10" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.5"/>
   <text x="956" y="349" class="h">Browser tabs</text>
@@ -202,7 +202,7 @@
 
   <rect x="940" y="418" width="320" height="92" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
   <text x="956" y="441" class="h">Module bank · skill bank</text>
-  <text x="956" y="462" class="t">shared libraries (IndexedDB); a workflow</text>
+  <text x="956" y="462" class="t">shared libraries (IndexedDB); an app</text>
   <text x="956" y="479" class="t">activates them (modules.ts, Modules tab)</text>
   <text x="956" y="496" class="t">skills: the user adds them per block (Skills tab)</text>
 
@@ -230,8 +230,8 @@
   <path d="M900,742 L956,742" class="dash2"/>
 
   <!-- ============ Run sequence ============ -->
-  <text x="20" y="848" class="h">Run workflow</text>
-  <text x="128" y="848" class="hs">what happens on Run workflow (header or Run tab); a block that lives in its tab runs there; page blocks are skipped</text>
+  <text x="20" y="848" class="h">Run app</text>
+  <text x="128" y="848" class="hs">what happens on Run app (header or Run tab); a block that lives in its tab runs there; page blocks are skipped</text>
 
   <rect x="20" y="862" width="190" height="112" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
   <text x="32" y="882" class="b">1. Reset globals</text>
@@ -282,12 +282,12 @@
 
   <!-- ============ Page blocks ============ -->
   <text x="20" y="1046" class="h">Page blocks</text>
-  <text x="122" y="1046" class="hs">location "page": block.page = { matches ([] = every website), start, surface, enabled }; starts by itself on matching pages, outside Run workflow</text>
+  <text x="122" y="1046" class="hs">location "page": block.page = { matches ([] = every website), start, surface, enabled }; starts by itself on matching pages, outside Run app</text>
 
   <rect x="20" y="1058" width="290" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
   <text x="32" y="1078" class="b">1. Switch on (user only)</text>
-  <text x="32" y="1096" class="t">"Active on pages" in its settings, or Allow in</text>
-  <text x="32" y="1112" class="t">the dialog the chat's page_block_activate opens;</text>
+  <text x="32" y="1096" class="t">"Active on pages" in its settings, My apps' Turn on,</text>
+  <text x="32" y="1112" class="t">or Allow in the chat's page_block_activate dialog;</text>
   <text x="32" y="1128" class="t">asks host access from that click; new patterns off</text>
   <text x="32" y="1144" class="t">store.ts → chrome.storage pageBlocks index</text>
 
@@ -321,5 +321,5 @@
   <text x="72" y="1184" class="t">calls / data</text>
   <path d="M170,1180 L210,1180" class="dash2"/>
   <text x="218" y="1184" class="t">sandboxed iframe (postMessage)</text>
-  <text x="440" y="1184" class="t">Workflow tools exist only on the canvas; blocks can't call them. Auto-run is set only by the user and ignored while untrusted.</text>
+  <text x="440" y="1184" class="t">App tools exist only on the canvas; blocks can't call them. Auto-run is set only by the user and ignored while untrusted.</text>
 </svg>

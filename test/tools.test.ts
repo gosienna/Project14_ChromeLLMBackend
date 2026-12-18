@@ -146,6 +146,7 @@ function textBackend(reply: string) {
     prepare: async () => {},
     contextWindow: () => 4096,
     acceptsImages: () => false,
+    inputs: () => ["text"],
     params: () => ({ defaultTopK: 3, maxTopK: 8, defaultTemperature: 1, maxTemperature: 2 }),
     toolMode: () => "prompted",
     countTokens: async (m) => m.length,

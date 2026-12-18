@@ -117,15 +117,15 @@ function panelStep(): HTMLElement {
 // ---- 3. Workflow -----------------------------------------------------------------
 
 function workflowStep(): HTMLElement {
-  return step(3, "Add a workflow",
-    h("p", { class: "muted" }, "Workflows are small apps someone shared as a .workflow.json file or a link. You see what one uses before its scripts may run."),
+  return step(3, "Add an app",
+    h("p", { class: "muted" }, "Apps are small programs someone shared as a .workflow.json file or a link. You see what one uses before its scripts may run."),
     addWorkflowBox({
       layout: "drop",
       openWorkflow: (id) => open(`workflow.html?id=${encodeURIComponent(id)}`),
       openPage: open,
     }),
     h("div", { class: "row" },
-      h("button", { type: "button", onclick: () => open("drive.html") }, "Browse shared workflows (Google Drive)…"),
+      h("button", { type: "button", onclick: () => open("drive.html") }, "Browse shared apps (Google Drive)…"),
       h("button", { type: "button", onclick: () => open("workflows.html") }, "Build your own…")));
 }
 

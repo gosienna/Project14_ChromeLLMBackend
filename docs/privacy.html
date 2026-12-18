@@ -56,7 +56,7 @@
           <strong>Web search.</strong> If you allow web search for a site, or enable it in the playground, the search query is sent to Tavily when you have saved a Tavily key. Otherwise the extension opens a Google results page, reads the titles, links, and snippets, and closes it. Image search works the same way. The extension then downloads an image only if it was in those results and you, or a site you allowed, ask for it.
         </li>
         <li>
-          <strong>Google Drive.</strong> If you connect Google Drive in Workflows → Drive, you sign in with your own Google account and the extension calls the Google Drive API from your browser with your sign-in. With the <code>drive.file</code> scope it reads and writes only the folders and workflow files it created in your Drive (your private workflows folder, and any host repo you create). If you add a host repo by its link, Google asks you to also grant <code>drive.readonly</code>, which the extension uses only to list and download the <code>.workflow.json</code> files in the folders you added. Uploaded workflows contain what an export contains: no API keys, settings, auto-run switch, or binary data files. Your sign-in token stays in Chrome; it is not stored by the extension or sent anywhere else. Disconnect revokes it.
+          <strong>Google Drive.</strong> If you connect Google Drive in Build → Drive, you sign in with your own Google account and the extension calls the Google Drive API from your browser with your sign-in. With the <code>drive.file</code> scope it reads and writes only the folders and app files it created in your Drive (your private apps folder, and any host repo you create). If you add a host repo by its link, Google asks you to also grant <code>drive.readonly</code>, which the extension uses only to list and download the <code>.workflow.json</code> files in the folders you added. Uploaded apps contain what an export contains: no API keys, settings, auto-run switch, or binary data files. Your sign-in token stays in Chrome; it is not stored by the extension or sent anywhere else. Disconnect revokes it.
         </li>
         <li>
           <strong>Model weights.</strong> When you download a local model, the weights are fetched from Hugging Face (<code>huggingface.co</code> and its download hosts). That download is the model file, not your prompts.
@@ -95,7 +95,7 @@
       <p>
         The extension's use and transfer of information received from Google APIs adheres to the
         <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
-        including the Limited Use requirements. Data from Google Drive is used only to list, import, upload and update your workflow files in the folders you chose, and is not transferred to anyone.
+        including the Limited Use requirements. Data from Google Drive is used only to list, import, upload and update your app files in the folders you chose, and is not transferred to anyone.
       </p>
 
       <h2>Permissions</h2>

@@ -342,7 +342,7 @@ export const COMPONENT_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
 
 export const newId = (prefix = "") => prefix + crypto.randomUUID().replace(/-/g, "").slice(0, 12);
 
-export function emptyWorkflow(name = "Untitled workflow"): Workflow {
+export function emptyWorkflow(name = "Untitled app"): Workflow {
   const now = Date.now();
   return { id: newId("wf_"), name, description: "", schema: 2, createdAt: now, updatedAt: now, view: { x: 0, y: 0, zoom: 1 }, globals: [], blocks: [], edges: [] };
 }
@@ -494,8 +494,8 @@ export interface BackendUse {
 export function backendUses(wf: Workflow, blocks?: Set<string>): BackendUse[] {
   const out: BackendUse[] = [];
   if (!blocks) {
-    if (wf.defaultBackend) out.push({ id: wf.defaultBackend, where: "Workflow default" });
-    for (const [role, id] of Object.entries(wf.llms ?? {})) out.push({ id, where: `Workflow · role ${role}` });
+    if (wf.defaultBackend) out.push({ id: wf.defaultBackend, where: "App default" });
+    for (const [role, id] of Object.entries(wf.llms ?? {})) out.push({ id, where: `App · role ${role}` });
   }
   for (const b of wf.blocks) {
     if (blocks && !blocks.has(b.id)) continue;
@@ -593,7 +593,7 @@ export function moveComponent(wf: Workflow, from: Scope, to: Scope, name: string
 }
 
 export function addBlock(wf: Workflow, init: { title?: string; instruction?: string; after?: string; position?: { x: number; y: number }; mode?: BlockMode } = {}): Block {
-  if (wf.blocks.length >= LIMITS.blocks) throw new Error(`A workflow holds at most ${LIMITS.blocks} blocks`);
+  if (wf.blocks.length >= LIMITS.blocks) throw new Error(`An app holds at most ${LIMITS.blocks} blocks`);
   const after = init.after ? requireBlock(wf, init.after) : wf.blocks.at(-1);
   const position = init.position ?? (after ? { x: after.position.x + 320, y: after.position.y } : { x: 360, y: 80 });
   const block: Block = {
@@ -621,7 +621,7 @@ export function insertImportedBlocks(
   imported: { blocks: Block[]; edges: Edge[]; globals: Component[]; vars: Variable[] },
   position?: { x: number; y: number },
 ): { blocks: Block[]; addedGlobals: string[]; skippedGlobals: string[]; addedVars: string[]; skippedVars: string[] } {
-  if (wf.blocks.length + imported.blocks.length > LIMITS.blocks) throw new Error(`A workflow holds at most ${LIMITS.blocks} blocks`);
+  if (wf.blocks.length + imported.blocks.length > LIMITS.blocks) throw new Error(`An app holds at most ${LIMITS.blocks} blocks`);
   const last = wf.blocks.at(-1);
   const origin = position ?? (last ? { x: last.position.x + 320, y: last.position.y } : { x: 360, y: 80 });
   // Keep the imported blocks' layout relative to the first one.
@@ -774,7 +774,7 @@ export function workflowBytes(wf: Workflow): number {
 }
 
 export function checkSize(wf: Workflow): void {
-  if (workflowBytes(wf) > LIMITS.workflowBytes) throw new Error("The workflow is larger than 20 MB");
+  if (workflowBytes(wf) > LIMITS.workflowBytes) throw new Error("The app is larger than 20 MB");
 }
 
 // ---- Files ----------------------------------------------------------------------
@@ -821,7 +821,7 @@ export function upsertFileMeta(wf: Workflow, scope: Scope, name: string, mime: s
   if (size > LIMITS.fileBytes) throw new Error(`A file is at most ${LIMITS.fileBytes / 1_000_000} MB`);
   const list = scopeFiles(wf, scope);
   const existing = list.find((f) => f.name === name);
-  if (totalFileBytes(wf) - (existing?.size ?? 0) + size > LIMITS.workflowFileBytes) throw new Error(`A workflow's files are at most ${LIMITS.workflowFileBytes / 1_000_000} MB in all`);
+  if (totalFileBytes(wf) - (existing?.size ?? 0) + size > LIMITS.workflowFileBytes) throw new Error(`An app's files are at most ${LIMITS.workflowFileBytes / 1_000_000} MB in all`);
   if (existing) {
     Object.assign(existing, { mime, size, updatedAt: Date.now() });
     return existing;

@@ -47,12 +47,12 @@ test("the playground lists skills that are on, reads them, and drops them when s
   await expect(page.locator(".pg-assistant > .pg-text").last()).toContainText('Echo #3: /tool skill_read');
 });
 
-test("a workflow block has no skills until the user adds one in its Skills tab", async ({ context, sw }) => {
+test("an app block has no skills until the user adds one in its Skills tab", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   await createSkill(context, extId);
   const list = await context.newPage();
   await list.goto(`chrome-extension://${extId}/ui/workflows.html`);
-  const [canvas] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New workflow" }).click()]);
+  const [canvas] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New app" }).click()]);
   await canvas.setViewportSize({ width: 1400, height: 900 });
   await expect(canvas.locator(".wf-canvas")).toBeVisible();
   await canvas.getByRole("button", { name: "+ Block" }).click();

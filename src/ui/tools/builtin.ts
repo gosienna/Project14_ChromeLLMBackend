@@ -238,7 +238,7 @@ export const BUILTIN_TOOLS: BuiltinTool[] = [
     confirm: true,
     needs: PAGES,
     description:
-      "Run a JavaScript function in the tab (MAIN world: DOM access yes, page JS globals visible). script is a function source string; args is an optional array passed to it. Return value must be JSON-serializable. The page evaluates the string, so pages with Trusted Types or a CSP without 'unsafe-eval' refuse it (\"violates this document's Trusted Type assignment requirements\"); then use read_page, click, type_text and the other browser tools instead. Not for adding UI (panels, buttons, styles) to a page: in a workflow, a page block (location \"page\", api.page) does that and works on those pages.",
+      "Run a JavaScript function in the tab (MAIN world: DOM access yes, page JS globals visible). script is a function source string; args is an optional array passed to it. Return value must be JSON-serializable. The page evaluates the string, so pages with Trusted Types or a CSP without 'unsafe-eval' refuse it (\"violates this document's Trusted Type assignment requirements\"); then use read_page, click, type_text and the other browser tools instead. Not for adding UI (panels, buttons, styles) to a page: in an app, a page block (location \"page\", api.page) does that and works on those pages.",
     inputSchema: obj(
       {
         tabId: TAB_ID,

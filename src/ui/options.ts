@@ -850,7 +850,7 @@ async function builtinToolsPanel(): Promise<HTMLElement> {
   const imagesMsg = h("span", { class: "small muted" }, imagesGranted ? "Granted" : "");
   return h("div", { class: "stack" },
     h("p", { class: "small muted" },
-      "The playground and workflows can give models the extension's own tools: browser automation, web search, and tools you write. Turn them on in the playground's Tools panel. ",
+      "The playground and apps can give models the extension's own tools: browser automation, web search, and tools you write. Turn them on in the playground's Tools panel. ",
       "These tools are never available to websites, except web search for sites where you tick \u201cAllow web search\u201d under Sites."),
     h("h2", { style: "margin-top:12px" }, "Web search (Tavily)"),
     h("p", { class: "small muted" }, "The web_search tool uses your Tavily key. It's stored with your other keys and sent only to api.tavily.com."),
@@ -975,7 +975,7 @@ function limitsSection(): HTMLElement {
         (s, on) => (s.limits.maxOutputUnlimited = on),
       )),
     h("p", { class: "small muted" }, "The token limits apply to local models only. Cloud API calls use each model's own context window and output limit."),
-    h("p", { class: "small muted" }, `Tool rounds: the model is told how many it has left during the last three. At the limit, the playground and workflow chats ask whether to continue; websites get the model's answer without more tool calls. 1 to ${MAX_TOOL_ROUNDS}.`),
+    h("p", { class: "small muted" }, `Tool rounds: the model is told how many it has left during the last three. At the limit, the playground and app chats ask whether to continue; websites get the model's answer without more tool calls. 1 to ${MAX_TOOL_ROUNDS}.`),
     h("div", { class: "row", style: "margin-top:12px" }, h("label", {}, h("input", {
       type: "checkbox", checked: settings.overrideNative,
       onchange: (e) => save((s) => (s.overrideNative = (e.target as HTMLInputElement).checked)),
@@ -985,7 +985,7 @@ function limitsSection(): HTMLElement {
       type: "checkbox", checked: settings.developerMode,
       onchange: (e) => save((s) => (s.developerMode = (e.target as HTMLInputElement).checked)),
     }), "Developer mode")),
-    h("p", { class: "small muted" }, "Shows Site, Playground, Workflows (the canvas list) and Skills in the side panel next to My apps. Off for new installs."),
+    h("p", { class: "small muted" }, "Shows Site, Playground, Build (where you make and edit apps) and Skills in the side panel next to My apps. Off for new installs."),
   );
 }
 
@@ -1024,7 +1024,7 @@ async function render() {
       h("nav", {},
         ...[["sites", "Sites"], ["backends", "Backends"], ["tools", "Tools"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
         h("a", { href: "playground.html", class: "panel-hide" }, "Playground →"),
-        h("a", { href: "workflows.html", class: "panel-hide" }, "Workflows →"),
+        h("a", { href: "workflows.html", class: "panel-hide" }, "Build →"),
         h("a", { href: "welcome.html", target: "_blank" }, "Setup guide"),
         h("a", { href: "privacy.html" }, "Privacy"))),
     ...parts,

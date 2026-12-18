@@ -76,7 +76,7 @@ export const SKILL_TOOLS: BuiltinTool[] = [
     group: "skills",
     confirm: true,
     defaultEnabled: true,
-    description: "Create a skill in the skill bank: instructions the model follows for a kind of task, plus optional scripts and reference files. The user turns it on for a chat or a workflow block.",
+    description: "Create a skill in the skill bank: instructions the model follows for a kind of task, plus optional scripts and reference files. The user turns it on for a chat or an app block.",
     inputSchema: obj({
       name: { type: "string", description: "lowercase-with-dashes, max 64" },
       description: { type: "string", description: "What it does and when to use it (shown to the model in the list of skills)" },
@@ -86,7 +86,7 @@ export const SKILL_TOOLS: BuiltinTool[] = [
     run: async (args: Args) => {
       const s = newSkill({ name: String(args.name ?? ""), description: String(args.description ?? ""), body: String(args.body ?? ""), files: filesArg(args.files, "files") });
       const saved = await saveSkill(s, true);
-      return { created: summary(saved), note: "In the playground it is on from the next message; in a workflow the user adds it to a block in the Skills tab." };
+      return { created: summary(saved), note: "In the playground it is on from the next message; in an app the user adds it to a block in the Skills tab." };
     },
   },
   {

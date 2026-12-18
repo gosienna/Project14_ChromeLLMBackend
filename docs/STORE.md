@@ -118,7 +118,7 @@ All JavaScript and WebAssembly (Transformers.js, ONNX Runtime Web, WebLLM and it
 | Permission | Justification |
 | --- | --- |
 | `offscreen` | Hosts the model runtime (WebGPU and WebAssembly) in one offscreen document shared by every approved site, so the weights load once. |
-| `sidePanel` | The extension's interface (enabling the current site, the playground, workflows and settings) opens in Chrome's side panel when the user clicks the toolbar icon. |
+| `sidePanel` | The extension's interface (enabling the current site, the playground, apps and settings) opens in Chrome's side panel when the user clicks the toolbar icon. |
 | `scripting` | Injects `window.LanguageModel` only on sites the user has enabled, using `chrome.scripting.registerContentScripts`. Also runs the playground's page tools after the user turns those tools on. |
 | `storage` | Stores settings, per-site consent, the usage log (origin, time, backend, token counts; no prompt text), and API keys the user pastes. |
 | `unlimitedStorage` | Caches model weights, from a few hundred MB to several GB, in the extension origin so every site shares one copy. |

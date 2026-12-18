@@ -137,7 +137,7 @@ export function backendCheckModal(deps: BackendCheckDeps, blocks?: Set<string>):
       } else if (status === "keystore-locked" || status === "unknown-provider" || status === "local-missing") {
         actions.push(h("button", { type: "button", class: "small", title: "Unlock keys, add providers, connect Ollama and download local models in Settings", onclick: () => void chrome.runtime.openOptionsPage() }, "Open Settings"));
       }
-      if (status !== "ok") actions.push(h("button", { type: "button", class: "small", title: "Rewrite the workflow to use this instead", onclick: () => useDefault(id) }, `Use ${replacement(id)}`));
+      if (status !== "ok") actions.push(h("button", { type: "button", class: "small", title: "Rewrite the app to use this instead", onclick: () => useDefault(id) }, `Use ${replacement(id)}`));
       return h("div", { class: `card stack wf-bc-row${status === "ok" ? " ready" : ""}`, "data-backend": id },
         h("div", { class: "row" }, h("code", {}, id), h("span", { class: `small ${status === "ok" ? "ok-text" : "warn-text"}` }, status === "ok" ? "✓ Ready" : statusText(id, status, facts!))),
         h("div", { class: "small muted" }, `Used by: ${uses.join("; ")}`),
@@ -151,17 +151,17 @@ export function backendCheckModal(deps: BackendCheckDeps, blocks?: Set<string>):
       for (const u of backendUses(deps.wf(), blocks)) usesNow.set(u.id, [...(usesNow.get(u.id) ?? []), u.where]);
       const rows = [...shown].filter(([id]) => usesNow.has(id)).map(([id]) => row(id, usesNow.get(id)!, backendStatus(id, facts!)));
       const left = rows.filter((r) => !r.classList.contains("ready")).length;
-      list.replaceChildren(...(rows.length ? rows : [h("p", { class: "small" }, "Every backend this workflow uses is ready.")]));
+      list.replaceChildren(...(rows.length ? rows : [h("p", { class: "small" }, "Every backend this app uses is ready.")]));
       restBtn.hidden = left === 0;
     };
     const onStorage = (_c: unknown, area: string) => area === "local" && void refresh();
     const onPerm = () => void refresh();
     chrome.storage.onChanged.addListener(onStorage);
     chrome.permissions.onAdded.addListener(onPerm);
-    const overlay = h("div", { class: "wf-modal", role: "dialog", "aria-modal": "true", "aria-label": "LLM backends this workflow needs" },
+    const overlay = h("div", { class: "wf-modal", role: "dialog", "aria-modal": "true", "aria-label": "LLM backends this app needs" },
       h("div", { class: "card stack wf-modal-box wf-bc" },
-        h("strong", {}, "LLM backends this workflow needs"),
-        h("p", { class: "small muted" }, "It was made with backends that aren't ready here. Turn them on, or use a default instead: the workflow is changed to use it, and you can pick another one later in its settings or LLMs ▾."),
+        h("strong", {}, "LLM backends this app needs"),
+        h("p", { class: "small muted" }, "It was made with backends that aren't ready here. Turn them on, or use a default instead: the app is changed to use it, and you can pick another one later in its settings or LLMs ▾."),
         list,
         h("div", { class: "row" }, restBtn, h("span", { class: "pg-spacer" }), h("button", { type: "button", onclick: close }, "Close"))));
     document.body.append(overlay);

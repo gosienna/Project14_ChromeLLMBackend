@@ -138,7 +138,7 @@ export class TestRunner {
 
   async run(opts: TestOptions): Promise<TestReport> {
     const wf = this.host.get();
-    if (wf.untrusted) throw new Error("This workflow was imported: review its scripts and click Allow scripts first");
+    if (wf.untrusted) throw new Error("This app was imported: review its scripts and click Allow scripts first");
     const files = testFiles(wf, opts);
     if (!files.length) {
       throw new Error(`No test files in ${scopeLabel(wf, opts.scope)}: write a script component whose name ends in .test.js, e.g. app.test.js with test("…", async (t) => { … })`);
@@ -273,7 +273,7 @@ export class TestRunner {
     if (composed.missing.length) session.log(`[warn] not found as components: ${composed.missing.join(", ")}`);
     const frame = document.createElement("iframe");
     frame.src = appSandboxUrl();
-    frame.title = "Workflow test block";
+    frame.title = "App test block";
     // Off-screen but laid out, so sizes and visibility mean what they do for the user.
     frame.style.cssText = "position:fixed;left:-12000px;top:0;width:1024px;height:768px;border:0;visibility:visible";
     frame.setAttribute("aria-hidden", "true");

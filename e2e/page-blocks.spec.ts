@@ -174,7 +174,7 @@ test("a launcher starts a button page block; strict CSP pages work too", async (
   await expect(page.locator("[data-llm-block] em.tr")).toHaveCount(1, { timeout: 15_000 });
 });
 
-test("frames without a valid token, and untrusted workflows, run nothing", async ({ context, sw }) => {
+test("frames without a valid token, and untrusted apps, run nothing", async ({ context, sw }) => {
   // An imported workflow forced into the index still doesn't run: the frame checks it too.
   await seed(context, sw, [{ id: "wfU", untrusted: true, matches: ["http://localhost:*/article.html"] }]);
   const page = await context.newPage();
@@ -261,7 +261,7 @@ test("Run ▾ offers a page block the current web page", async ({ context, sw })
   await blockDoc(page);
 });
 
-test("the workflow chat asks to switch a page block on; only the user's click in the dialog does it", async ({ context, sw }) => {
+test("the app chat asks to switch a page block on; only the user's click in the dialog does it", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   await seed(context, sw, [{ id: "wfP", matches: ["http://localhost:*/article.html"], enabled: false }], []);
   const canvas = await context.newPage();
@@ -349,4 +349,33 @@ test("✕ on a page block's badge stops it and switches it off, so reloads don't
   await page.reload();
   await page.waitForTimeout(2000);
   expect(page.frames().some((f) => f.url().includes("ui/page-block.html"))).toBe(false);
+});
+
+test("Stop on the canvas switches a page block off, and Turn off does when it isn't running", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  await seed(context, sw, [
+    { id: "wfStop", matches: ["http://localhost:*/article.html"] },
+    { id: "wfIdle", matches: ["http://localhost:*/strict.html"], start: "button" },
+  ]);
+  const index = async () => ((await sw.evaluate(() => chrome.storage.local.get("pageBlocks"))) as any).pageBlocks?.map((e: any) => e.wf).sort() ?? [];
+  const page = await context.newPage();
+  await page.goto(ARTICLE);
+  await blockDoc(page);
+
+  const canvas = await context.newPage();
+  await canvas.setViewportSize({ width: 1400, height: 900 });
+  await canvas.goto(`chrome-extension://${extId}/ui/workflow.html?id=wfStop`);
+  await canvas.locator(".wf-block").getByRole("button", { name: "Stop" }).click();
+  await expect.poll(() => page.frames().some((f) => f.url().includes("ui/page-block.html")), { timeout: 5000 }).toBe(false);
+  await expect.poll(index, { timeout: 5000 }).toEqual(["wfIdle"]);
+  await expect(canvas.locator(".wf-block .wf-url")).toContainText("off");
+  await page.reload();
+  await page.waitForTimeout(2000);
+  expect(page.frames().some((f) => f.url().includes("ui/page-block.html"))).toBe(false);
+
+  // Not running anywhere, but on: Turn off.
+  await canvas.goto(`chrome-extension://${extId}/ui/workflow.html?id=wfIdle`);
+  await canvas.locator(".wf-block").getByRole("button", { name: "Turn off" }).click();
+  await expect.poll(index, { timeout: 5000 }).toEqual([]);
+  await expect(canvas.locator(".wf-block").getByRole("button", { name: "Turn off" })).toHaveCount(0);
 });

@@ -49,6 +49,10 @@ class PromptedTools implements Backend {
     return this.inner.acceptsImages();
   }
 
+  inputs() {
+    return this.inner.inputs();
+  }
+
   params() {
     return this.inner.params();
   }

@@ -64,7 +64,7 @@ function start() {
           const b = document.createElement("button");
           b.className = "launcher";
           b.type = "button";
-          b.title = `Start "${e.title}" (a workflow block) on this page`;
+          b.title = `Start "${e.title}" (an app block) on this page`;
           b.textContent = `▶ ${e.title}`;
           b.onclick = () => void open(e.block, e.wf);
           return b;
@@ -176,7 +176,7 @@ class Surface {
     this.geom = entry.surface ?? {};
     this.box.className = "surface";
     this.frame.src = `${FRAME_URL}#${entry.token}`;
-    this.frame.title = `Workflow block: ${entry.title}`;
+    this.frame.title = `App block: ${entry.title}`;
     this.frame.setAttribute("allowtransparency", "true");
     const badge = document.createElement("div");
     badge.className = "badge";

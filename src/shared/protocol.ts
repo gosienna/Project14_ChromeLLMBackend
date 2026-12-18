@@ -9,6 +9,25 @@ export type Role = "system" | "user" | "assistant";
 export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
 export type ImageMime = (typeof IMAGE_MIME_TYPES)[number];
 
+/** What a backend reads besides text (`info().inputs`); pages send text only. */
+export type Modality = "text" | "image" | "audio" | "pdf";
+export const MODALITIES: readonly Modality[] = ["text", "image", "audio", "pdf"];
+
+/** Non-image files a chat may attach. Audio is always re-encoded to WAV by the chat UI. */
+export const FILE_MIME_TYPES = ["application/pdf", "audio/wav"] as const;
+export type FileMime = (typeof FILE_MIME_TYPES)[number];
+
+/** Base64-encoded file (PDF or WAV). Only the extension's own chat pages may send these. */
+export interface FileInput {
+  mimeType: FileMime;
+  data: string;
+  /** The file's name, for providers that want one (OpenAI's file parts). */
+  name: string;
+}
+
+/** The modality a file needs from the backend. */
+export const fileModality = (f: { mimeType: string }): Modality => (f.mimeType === "application/pdf" ? "pdf" : "audio");
+
 /** Base64-encoded image. Only the extension's own playground page may send these. */
 export interface ImageInput {
   mimeType: ImageMime;
@@ -20,6 +39,8 @@ export interface ChatMessage {
   content: string;
   /** User turns only. Pages never send images; parsePageRequest rejects them by default. */
   images?: ImageInput[];
+  /** User turns only, same gate as images: PDFs and audio. */
+  files?: FileInput[];
   /** Assistant turns: tools the model asked for. Host history only; pages never send these. */
   toolCalls?: ToolCall[];
   /** Tool turns: the call this result answers, and the tool's name. */
@@ -222,6 +243,10 @@ const MAX_MESSAGES = 1000;
 /** Base64 length of a ~5 MB image, the smallest per-image limit among the cloud providers. */
 export const MAX_IMAGE_BASE64 = 7_000_000;
 export const MAX_IMAGES_PER_MESSAGE = 8;
+/** Base64 length of ~10 MB: about 5 minutes of 16 kHz mono WAV, or a large PDF. */
+export const MAX_FILE_BASE64 = 14_000_000;
+export const MAX_FILES_PER_MESSAGE = 8;
+const MAX_FILE_NAME = 255;
 /** Tools a web page may declare per session. The extension's own pages have no cap. */
 export const MAX_TOOLS = 32;
 const MAX_TOOL_DESCRIPTION = 4096;
@@ -248,14 +273,24 @@ function isImage(v: unknown): v is ImageInput {
     typeof v.data === "string" && v.data.length > 0 && v.data.length <= MAX_IMAGE_BASE64 && /^[A-Za-z0-9+/]+={0,2}$/.test(v.data);
 }
 
+function isFile(v: unknown): v is FileInput {
+  if (!isObj(v) || Object.keys(v).some((k) => k !== "mimeType" && k !== "data" && k !== "name")) return false;
+  return (FILE_MIME_TYPES as readonly unknown[]).includes(v.mimeType) &&
+    typeof v.name === "string" && v.name.length > 0 && v.name.length <= MAX_FILE_NAME &&
+    typeof v.data === "string" && v.data.length > 0 && v.data.length <= MAX_FILE_BASE64 && /^[A-Za-z0-9+/]+={0,2}$/.test(v.data);
+}
+
 function isMessages(v: unknown, images: boolean): v is ChatMessage[] {
   if (!Array.isArray(v) || v.length > MAX_MESSAGES) return false;
   let total = 0;
   for (const m of v) {
     if (!isObj(m) || !isRole(m.role) || typeof m.content !== "string") return false;
-    if (Object.keys(m).some((k) => k !== "role" && k !== "content" && !(images && k === "images"))) return false;
+    if (Object.keys(m).some((k) => k !== "role" && k !== "content" && !(images && (k === "images" || k === "files")))) return false;
     if (m.images !== undefined) {
       if (m.role !== "user" || !Array.isArray(m.images) || m.images.length > MAX_IMAGES_PER_MESSAGE || !m.images.every(isImage)) return false;
+    }
+    if (m.files !== undefined) {
+      if (m.role !== "user" || !Array.isArray(m.files) || m.files.length > MAX_FILES_PER_MESSAGE || !m.files.every(isFile)) return false;
     }
     total += m.content.length;
   }
@@ -322,7 +357,7 @@ const FIELDS: Record<PageRequestKind, string[]> = {
 
 /**
  * Strictly validate a page request. Unknown kinds or extra fields are rejected. `ui` is set only for
- * the extension's own playground and workflow pages: it allows image attachments on
+ * the extension's own playground and workflow pages: it allows image and file attachments on
  * prompt/append/measure input, lifts the MAX_TOOLS cap (web pages keep it) and allows
  * `tool-limit-reply`.
  */
@@ -421,9 +456,16 @@ export function estimateTokens(text: string): number {
 /** Flat per-image estimate (providers bill roughly 250–1600 tokens depending on size). */
 export const IMAGE_TOKEN_ESTIMATE = 1000;
 
+/** Size-based file estimate: 16 kHz mono WAV is 32 KB/s and providers bill ~32 tokens/s; PDFs ~1000 tokens per 100 KB. */
+export function estimateFileTokens(f: FileInput): number {
+  const bytes = (f.data.length * 3) / 4;
+  return Math.ceil(f.mimeType === "audio/wav" ? bytes / 1000 : Math.max(1000, bytes / 100));
+}
+
 export function estimateMessageTokens(messages: ChatMessage[]): number {
   return messages.reduce(
-    (n, m) => n + estimateTokens(m.content) + 4 + (m.images?.length ?? 0) * IMAGE_TOKEN_ESTIMATE + (m.toolCalls ? estimateTokens(JSON.stringify(m.toolCalls)) : 0),
+    (n, m) => n + estimateTokens(m.content) + 4 + (m.images?.length ?? 0) * IMAGE_TOKEN_ESTIMATE +
+      (m.files ?? []).reduce((t, f) => t + estimateFileTokens(f), 0) + (m.toolCalls ? estimateTokens(JSON.stringify(m.toolCalls)) : 0),
     0,
   );
 }

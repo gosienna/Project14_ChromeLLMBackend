@@ -204,4 +204,34 @@ describe("image input", () => {
       { role: "user", parts: [image] },
     ]);
   });
+  const PDF = { mimeType: "application/pdf", data: "JVBERi0=", name: "a.pdf" } as const;
+  const WAV = { mimeType: "audio/wav", data: "UklGRg==", name: "r.wav" } as const;
+
+  it("anthropic: PDFs as document blocks ahead of the text", async () => {
+    const { f, calls } = mockFetch(sse([]));
+    await run(anthropicAdapter, "anthropic", f, undefined, [{ role: "user", content: "sum up", files: [PDF] }]);
+    expect(body(calls).messages).toEqual([
+      { role: "user", content: [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: PDF.data }, title: "a.pdf" }, { type: "text", text: "sum up" }] },
+    ]);
+  });
+
+  it("openai-compat: file and input_audio parts", async () => {
+    const { f, calls } = mockFetch(sse([], true));
+    await run(openAICompatAdapter, "openai", f, undefined, [{ role: "user", content: "x", files: [PDF, WAV] }]);
+    expect(body(calls).messages).toEqual([
+      { role: "user", content: [
+        { type: "text", text: "x" },
+        { type: "file", file: { filename: "a.pdf", file_data: `data:application/pdf;base64,${PDF.data}` } },
+        { type: "input_audio", input_audio: { data: WAV.data, format: "wav" } },
+      ] },
+    ]);
+  });
+
+  it("gemini: files as inlineData, no empty text part", async () => {
+    const { f, calls } = mockFetch(sse([]));
+    await run(geminiAdapter, "gemini", f, undefined, [{ role: "user", content: "", files: [PDF, WAV] }]);
+    expect(body(calls).contents).toEqual([
+      { role: "user", parts: [{ inlineData: { mimeType: "application/pdf", data: PDF.data } }, { inlineData: { mimeType: "audio/wav", data: WAV.data } }] },
+    ]);
+  });
 });

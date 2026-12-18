@@ -94,7 +94,7 @@ function presetsRow(bank: BankModule[]): HTMLElement | string {
 
 function siteAccess(m: BankModule, sites: SiteConfig[]): HTMLElement {
   const hasTools = m.tools.length > 0 || !!m.codeTool;
-  if (!hasTools) return h("p", { class: "small muted" }, "No tools, so web sites have nothing to call. Workflows can still use the library.");
+  if (!hasTools) return h("p", { class: "small muted" }, "No tools, so web sites have nothing to call. Apps can still use the library.");
   if (!sites.length) return h("p", { class: "small muted" }, "No sites are enabled yet (options → Sites).");
   const levelSel = (site: SiteConfig) => {
     const sel = h("select", { "aria-label": `Access for ${site.origin}`, onchange: async () => {
@@ -223,7 +223,7 @@ function card(m: BankModule, sites: SiteConfig[], usedBy: string[]): HTMLElement
   } }, "Remove");
   const grantedSites = sites.filter((s) => grantLevel(s.modules, m.name) !== "off").length;
   const summary = h("p", { class: "small muted" },
-    `${m.version ? `${m.version} · ` : ""}${formatBytes(moduleSize(m))} · ${m.files.length} file${m.files.length === 1 ? "" : "s"} · ${m.source}${m.global ? ` · global ${m.global}` : ""} · ${m.tools.length} tool${m.tools.length === 1 ? "" : "s"}${m.codeTool ? " + code tool" : ""} · ${usedBy.length} workflow${usedBy.length === 1 ? "" : "s"} · ${grantedSites} site${grantedSites === 1 ? "" : "s"}`);
+    `${m.version ? `${m.version} · ` : ""}${formatBytes(moduleSize(m))} · ${m.files.length} file${m.files.length === 1 ? "" : "s"} · ${m.source}${m.global ? ` · global ${m.global}` : ""} · ${m.tools.length} tool${m.tools.length === 1 ? "" : "s"}${m.codeTool ? " + code tool" : ""} · ${usedBy.length} app${usedBy.length === 1 ? "" : "s"} · ${grantedSites} site${grantedSites === 1 ? "" : "s"}`);
   const head = h("div", { class: "row" }, h("h2", {}, m.name), h("span", { class: "pg-spacer" }), toggle, remove);
   if (!expanded) return h("article", { class: "card wf-card" }, head, m.description ? h("p", { class: "small" }, m.description) : "", summary);
 
@@ -248,7 +248,7 @@ function card(m: BankModule, sites: SiteConfig[], usedBy: string[]): HTMLElement
         const on = (e.target as HTMLInputElement).checked;
         await updateModule(m.name, (x) => ({ ...x, codeTool: on || undefined })).catch((err: Error) => flash(err.message, true));
       } }),
-      `Code tool ${codeToolDecl(m).name}: models write code that runs against the library (workflows; and sites you give "Tools + code tool")`),
+      `Code tool ${codeToolDecl(m).name}: models write code that runs against the library (apps; and sites you give "Tools + code tool")`),
   );
   return h("article", { class: "card wf-card stack" },
     head, summary,
@@ -295,7 +295,7 @@ export function moduleBankView(): HTMLElement {
   if (view) return view;
   view = h("div", { class: "stack module-bank" },
     h("p", { class: "muted small" },
-      "A bank of JavaScript libraries (three.js, PDF.js, Chart.js…) you import into the extension. They do nothing until used: a workflow activates the ones it needs (its apps and scripts get the library, its chat the tools), and websites you allow can call a module's tools through localLLM.moduleTools(). All of it runs in the extension's sandbox page, with no access to your tabs, keys or settings."),
+      "A bank of JavaScript libraries (three.js, PDF.js, Chart.js…) you import into the extension. They do nothing until used: an app activates the ones it needs (its apps and scripts get the library, its chat the tools), and websites you allow can call a module's tools through localLLM.moduleTools(). All of it runs in the extension's sandbox page, with no access to your tabs, keys or settings."),
     note,
     presets,
     addForm(),

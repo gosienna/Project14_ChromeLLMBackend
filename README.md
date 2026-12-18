@@ -2,7 +2,7 @@
 
 An MV3 Chrome extension that serves a language model — running locally in the browser, or through the user's own cloud API keys — to websites the user approves, via a Prompt API–compatible `window.LanguageModel`. Web apps code against the standard API once; the extension supplies the model, loaded a single time and shared across every tab and site.
 
-It is also a toolkit for the user's own work in the browser: a **playground** chat with browser-automation and web-search tools, **Workflow mode** for building small apps and automations out of blocks with an LLM's help, and a **module bank** of JavaScript libraries (PDF, charts, 3D, …) that workflows and approved sites can use.
+It is also a toolkit for the user's own work in the browser: a **playground** chat with browser-automation and web-search tools, **Build mode** for building small apps and automations out of blocks with an LLM's help, and a **module bank** of JavaScript libraries (PDF, charts, 3D, …) that apps and approved sites can use.
 
 - **For web developers:** jump to [Using the backend from a web app](#using-the-backend-from-a-web-app).
 - **For extension developers:** see [Development](#development), [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) (the plan) and [`docs/STATUS.md`](docs/STATUS.md) (what is built).
@@ -41,7 +41,7 @@ console.log(await session.prompt("Write a haiku about browsers"));
    - [API reference](#api-reference)
    - [Security and privacy notes for app developers](#security-and-privacy-notes-for-app-developers)
 5. [Playground and extension tools](#playground-and-extension-tools)
-6. [Workflow mode](#workflow-mode)
+6. [Build mode](#build-mode)
 7. [Module bank](#module-bank)
 8. [Architecture](#architecture)
 9. [Development](#development)
@@ -66,8 +66,8 @@ Code written for Chrome's native Prompt API runs unchanged on the extension, and
 | **Control** | Sites are off until enabled; consent per site (Always / Allow once / Deny); per-site backends, rate limits, session limits and daily token caps; monthly caps per provider; a usage log without prompt text; force stop from the side panel |
 | **Playground** | A chat page inside the extension: any backend, image input, Markdown and LaTeX, raw request/response views with an editable next request, and the extension's own tools |
 | **Extension tools** | Browser automation on your tabs (snapshot, click, type, including rich editors, press keys, scroll, read pages, run scripts, console), web search (Tavily or a Google fallback), fetch and download, your own sandboxed JavaScript tools, and tools that let the model create tools |
-| **Workflow mode** | A canvas of blocks (code with an optional UI) that run once or live, with typed inputs and outputs, variables, datasets and files; each block runs on the canvas, in the side panel or in its own tab; an LLM chat that builds, runs and tests the workflow for you; export and import as `.workflow.json` / `.block.json` |
-| **Module bank** | Classic/UMD JavaScript libraries from URLs, uploads or presets (three.js, PDF.js, pdf-lib, Chart.js), used as libraries in workflow blocks or as tools the model, workflows and granted sites can call |
+| **Build mode** | A canvas of blocks (code with an optional UI) that run once or live, with typed inputs and outputs, variables, datasets and files; each block runs on the canvas, in the side panel or in its own tab; an LLM chat that builds, runs and tests the app for you; export and import as `.workflow.json` / `.block.json` |
+| **Module bank** | Classic/UMD JavaScript libraries from URLs, uploads or presets (three.js, PDF.js, pdf-lib, Chart.js), used as libraries in app blocks or as tools the model, apps and granted sites can call |
 
 ## Installing the extension
 
@@ -79,11 +79,11 @@ Until it is published on the Chrome Web Store:
 2. Open `chrome://extensions`, turn on **Developer mode** and click **Load unpacked**, then choose the unzipped folder.
 3. A welcome page opens with three steps: pick a model (it suggests one for your computer and downloads it), open the side panel, and add a `.workflow.json` someone shared with you. It's also under Settings → **Setup guide**.
 
-To update, unzip the new release over the same folder and click the reload icon on the extension's card; workflows and settings stay. Maintainers publish a release by pushing a tag that matches `src/manifest.json`'s version (`git tag v1.0.1 && git push origin v1.0.1`): `.github/workflows/release.yml` builds both zips (`npm run pack:unpacked` for Load unpacked, `npm run pack` for the store) and attaches them.
+To update, unzip the new release over the same folder and click the reload icon on the extension's card; apps and settings stay. Maintainers publish a release by pushing a tag that matches `src/manifest.json`'s version (`git tag v1.0.1 && git push origin v1.0.1`): `.github/workflows/release.yml` builds both zips (`npm run pack:unpacked` for Load unpacked, `npm run pack` for the store) and attaches them.
 
-### The workflow gallery
+### The app gallery
 
-`docs/index.html` (served by GitHub Pages from `/docs`) is a public landing page: install steps, the release download, and sample workflows from `docs/gallery/`. With the extension connected it adds one in a click (**Open in extension** → My apps → the install review); otherwise each card has **Copy link** to paste into My apps. To add a workflow to the gallery, export it, put the file in `docs/gallery/` and list it in `docs/gallery/index.json` (`npm test` checks that every listed file imports). The page finds the extension by the ids in `docs/gallery/extension-ids.json` (empty until the store listing exists and `drive.config.json` `dev.key` is set); until then, unpacked users paste their extension's ID on the page once.
+`docs/index.html` (served by GitHub Pages from `/docs`) is a public landing page: install steps, the release download, and sample apps from `docs/gallery/`. With the extension connected it adds one in a click (**Open in extension** → My apps → the install review); otherwise each card has **Copy link** to paste into My apps. To add an app to the gallery, export it, put the file in `docs/gallery/` and list it in `docs/gallery/index.json` (`npm test` checks that every listed file imports). The page finds the extension by the ids in `docs/gallery/extension-ids.json` (empty until the store listing exists and `drive.config.json` `dev.key` is set); until then, unpacked users paste their extension's ID on the page once.
 
 ### From source
 
@@ -94,10 +94,10 @@ npm run build               # -> dist/
 ```
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose `dist/`.
-2. Click the toolbar icon: the extension opens in Chrome's side panel, with **My apps**, **Site**, **Playground**, **Workflows**, **Skills** and **Settings** views (**Open in tab ↗** moves the current view to a tab). A release install starts with only **My apps** and **Settings**; Settings → Limits and compatibility → **Developer mode** shows the rest. **My apps** lists your workflows as tiles: **Run** opens one full size (its main block, chosen under the workflow's settings as *My apps opens*, with an *App icon*), **Review** shows the install review for one you added but haven't allowed yet, **Edit** opens its canvas. In **Settings**, pick a local model. Optionally click **Download / load** to fetch the weights now. Otherwise they download on first use (Qwen2.5 0.5B, about 480 MB).
+2. Click the toolbar icon: the extension opens in Chrome's side panel, with **My apps**, **Site**, **Playground**, **Build**, **Skills** and **Settings** views (**Open in tab ↗** moves the current view to a tab). A release install starts with only **My apps** and **Settings**; Settings → Limits and compatibility → **Developer mode** shows the rest. **My apps** lists your apps as tiles: **Run** opens one full size (its main block, chosen under the app's settings as *My apps opens*, with an *App icon*), **Review** shows the install review for one you added but haven't allowed yet, **Edit** opens its canvas. In **Settings**, pick a local model. Optionally click **Download / load** to fetch the weights now. Otherwise they download on first use (Qwen2.5 0.5B, about 480 MB).
 3. Optional: under **Cloud providers**, enable a provider, pick a model and paste your API key. The model picker and the **Models** tables list each provider's current and legacy models with input → output types, context size, reasoning, tool calling and list price (any other model id can be typed in). Defaults: Claude Haiku 5.5, GPT-6 Luna, Gemini 3.8 Flash, Grok 4.3, DeepSeek V4.1 Flash, OpenRouter Auto.
 4. To try it out, open the side panel's **Playground** view. It's a chat inside the extension, and its browser tools act on the page next to the panel. Pick the local model or any enabled provider, and attach, paste or drop images. Images work with cloud providers, Chrome's built-in model and local vision models (shown as `text+image→text` in the options). Replies render Markdown (headings, lists, tables, code, links) and LaTeX math (`$…$`, `\(…\)`, `$$…$$`, `\[…\]`, via bundled KaTeX); Session options can switch to plain text. Each reply has a **Raw** view with the exact request the model received and its raw response for every tool round, and **Show raw** previews the next request; **Edit JSON** lets you change it before sending. The **Tools** panel gives the model the extension's own tools: browser automation on your tabs, web search (Tavily with a key from options → Tools, or a Google results page as fallback), tools you write (sandboxed JavaScript), and registry tools that let the model create and edit tools. They're off until you enable them, risky ones ask before each run, and websites never get them. Playground conversations aren't tied to a website and aren't saved.
-5. For Workflow mode, open the side panel's **Workflows** view. A workflow opens inside the panel; **⤢ Open in window** moves it to a window the size of the screen, since an extension can't widen the side panel. See [Workflow mode](#workflow-mode).
+5. For Build mode, open the side panel's **Build** view. An app opens inside the panel; **⤢ Open in window** moves it to a window the size of the screen, since an extension can't widen the side panel. See [Build mode](#build-mode).
 
 Requires Chrome 116 or later. Local models run fastest with WebGPU; without it the extension falls back to CPU (wllama). Models larger than about 3.5 GB (up to Qwen3.5 122B) run on wllama with WebGPU and need Chrome 137+ (JSPI and Memory64) and enough GPU memory: unified memory on Apple Silicon, VRAM elsewhere.
 
@@ -303,7 +303,7 @@ console.log(await session.prompt("Should I take an umbrella in Paris today?"));
 ```
 
 - **It works with every backend.** Cloud providers (Anthropic, OpenAI-compatible, Gemini) and local GGUF models whose chat template supports tools use their **native** tool calling, except OpenAI's GPT-6 models, which can't call tools over Chat Completions and use prompted calling. Every other local model uses **prompted** tool calling: the tools are described in the system prompt and the model's `<tool_call>` replies are parsed. Prompted calling depends on the model following instructions, so small models may skip tools or call them badly. `localLLM.info()` reports `tools: "native" | "prompted"` for the current backend, and the options page shows the mode per model and engine.
-- **Calls run in parallel** when the model asks for several at once. A model may chain up to 8 rounds of tool calls per prompt (Settings → Limits → Tool rounds per message, 1–100), and is told how many it has left during the last three. At the limit, the playground and workflow chats ask whether to continue for more rounds or answer now; on websites the model must answer without tools.
+- **Calls run in parallel** when the model asks for several at once. A model may chain up to 8 rounds of tool calls per prompt (Settings → Limits → Tool rounds per message, 1–100), and is told how many it has left during the last three. At the limit, the playground and app chats ask whether to continue for more rounds or answer now; on websites the model must answer without tools.
 - **If `execute()` throws,** the model receives `Error: <message>` as the result and can recover or explain.
 - **Aborting** the prompt's `signal`, or destroying the session, cancels a prompt that's waiting on a tool. Your `execute()` keeps running; check your own signal if it does long work.
 - **Tool results become model input,** and they count toward the context window and the site's token limits. Return only what the model needs.
@@ -604,27 +604,27 @@ The playground (side panel → **Playground**, or a tab of its own) is the user'
 
 Websites never get these tools; they only get the tools they declare, web search and module tools the user granted them.
 
-## Workflow mode
+## Build mode
 
-Workflow mode (side panel → **Workflows**) is for building small apps and browser automations with an LLM's help. The list page creates, opens, duplicates, imports, exports and deletes workflows; each workflow opens in the side panel (with **⤢ Open in window**), or in its own tab when the list is open in a tab. See [`docs/workflow-mode.svg`](docs/workflow-mode.svg) and [`docs/workflow-components.svg`](docs/workflow-components.svg).
+Build mode (side panel → **Build**) is for building small apps and browser automations with an LLM's help. The list page creates, opens, duplicates, imports, exports and deletes apps; each app opens in the side panel (with **⤢ Open in window**), or in its own tab when the list is open in a tab. See [`docs/workflow-mode.svg`](docs/workflow-mode.svg) and [`docs/workflow-components.svg`](docs/workflow-components.svg).
 
-- **Blocks.** A workflow is a canvas of blocks connected in run order. A block is code with an optional UI: its private `index.html` (a UI), else its `main.js` (headless). A block runs `once` (to an output, in run order) or `live` (until stopped: listeners, clocks). **Run workflow** starts the live blocks, then runs the once blocks in order.
+- **Blocks.** An app is a canvas of blocks connected in run order. A block is code with an optional UI: its private `index.html` (a UI), else its `main.js` (headless). A block runs `once` (to an output, in run order) or `live` (until stopped: listeners, clocks). **Run app** starts the live blocks, then runs the once blocks in order.
 - **Inputs and outputs.** A block's interface is its I/O variables, typed (text, long text, number, boolean, select, JSON, image). A block without its own UI shows a generated I/O card with input fields and live outputs.
-- **Where blocks run.** Under its node on the canvas, in the side panel's App tab, or in a browser tab of its own, which keeps running when the workflow tab closes. Set per workflow or per block; **Run ▾** moves a running block. A block runs in one place at a time.
+- **Where blocks run.** Under its node on the canvas, in the side panel's App tab, or in a browser tab of its own, which keeps running when the editor tab closes. Set per app or per block; **Run ▾** moves a running block. A block runs in one place at a time.
 - **The `api`.** Every block gets one `api`: `api.in` / `api.out`, `api.llm` (with images), `api.tool` (browser tools and others, in a run tab), `api.tabs`, variables (`api.vars`, with `watch`), datasets (`api.data`), files (`api.files`), modules (`api.module`), `api.done` / `api.fail`, `api.onStop`, `api.ui.resize` and `api.log`. Errors point to the component, line and source line.
-- **Components and data.** Scripts, HTML, CSS, datasets and text are global or private to a block. Variables (persistent or reset per run), datasets and binary files (images, audio, PDFs, up to 25 MB each) are stored with the workflow. The side panel has Chat, Components, Data, Run, App, Modules and Tools tabs.
-- **The workflow chat.** A chat per scope, on its own backend, with tools to read and change the workflow: create and edit blocks and components, define variables, run, stop and preview blocks, manage files and modules, and `run_tests`. The **Context** panel shows the system prompt, tools and last request the model got. **Diagnostics** saves request timings and ids (never content).
+- **Components and data.** Scripts, HTML, CSS, datasets and text are global or private to a block. Variables (persistent or reset per run), datasets and binary files (images, audio, PDFs, up to 25 MB each) are stored with the app. The side panel has Chat, Components, Data, Run, App, Modules and Tools tabs.
+- **The app chat.** A chat per scope, on its own backend, with tools to read and change the app: create and edit blocks and components, define variables, run, stop and preview blocks, manage files and modules, and `run_tests`. The **Context** panel shows the system prompt, tools and last request the model got. **Diagnostics** saves request timings and ids (never content).
 - **Tests.** `*.test.js` components run from the Run tab or by the model's `run_tests`. A test can run a block off-screen, set its inputs, drive its UI and read its outputs. Calls are faked (writes discarded, `llm` and tools mocked, tabs blocked) unless a test asks for real ones, which asks the user first.
-- **Safety.** Blocks run only in the extension's sandbox page, each in its own frame, acting only in its own scope; they can't call the workflow tools. Tools called by blocks and the chat ask first, unless the user turns on **Auto-run** for that workflow.
-- **Sharing.** Export a workflow (`.workflow.json`) or one block (`.block.json`). Files never carry keys, settings, file bytes, variable values or the auto-run switch, and carry module references instead of module code. Add one from the Workflows list or the welcome page: **Import file…**, or paste a link (https, a GitHub file page, a gist, Dropbox, or a Google Drive file or folder). An install review then shows what it contains and uses (models, extension tools, the websites its page blocks would run on, libraries): **Install & open** allows its scripts, **Look at the code first** opens it with scripts off until **Allow scripts**. Older version 1 files are converted on import.
+- **Safety.** Blocks run only in the extension's sandbox page, each in its own frame, acting only in its own scope; they can't call the app tools. Tools called by blocks and the chat ask first, unless the user turns on **Auto-run** for that app.
+- **Sharing.** Export an app (`.workflow.json`) or one block (`.block.json`). Files never carry keys, settings, file bytes, variable values or the auto-run switch, and carry module references instead of module code. Add one from the Build list or the welcome page: **Import file…**, or paste a link (https, a GitHub file page, a gist, Dropbox, or a Google Drive file or folder). An install review then shows what it contains and uses (models, extension tools, the websites its page blocks would run on, libraries): **Install & open** allows its scripts, **Look at the code first** opens it with scripts off until **Allow scripts**. Older version 1 files are converted on import.
 
 ## Module bank
 
-Options → Tools → **Modules** keeps JavaScript libraries for the model and your workflows.
+Options → Tools → **Modules** keeps JavaScript libraries for the model and your apps.
 
 - **Adding.** From an https URL, an uploaded `.js` file, or a preset (three.js, PDF.js, pdf-lib, Chart.js). Classic/UMD builds only; ES modules are refused. Up to 10 MB a module and 100 MB in all, with sha256 shown per file.
-- **Using.** As a library (preloaded as a global in workflow blocks, or loaded with `api.module(name)`); through task tools (`pdf_extract_text`, `pdf_info`, `pdf_merge`, `pdf_add_text`, `chart_render_png`, editable and testable in the options); or through the optional code tool `<module>_run`, which runs model-written code against the library.
-- **Where.** Workflows activate modules in their Modules tab; their tools then go to the workflow chat and to `api.tool`. Websites get a module's tools only when the user grants them per site; see [Module tools](#module-tools-extension-only). Module code always runs in the sandbox page.
+- **Using.** As a library (preloaded as a global in app blocks, or loaded with `api.module(name)`); through task tools (`pdf_extract_text`, `pdf_info`, `pdf_merge`, `pdf_add_text`, `chart_render_png`, editable and testable in the options); or through the optional code tool `<module>_run`, which runs model-written code against the library.
+- **Where.** Apps activate modules in their Modules tab; their tools then go to the app chat and to `api.tool`. Websites get a module's tools only when the user grants them per site; see [Module tools](#module-tools-extension-only). Module code always runs in the sandbox page.
 
 ---
 
@@ -648,8 +648,8 @@ offscreen host (sessions, FIFO queue, one loaded model)
 - The page-side stub only tracks request ids; it holds no model and has no extension privileges.
 - The service worker trusts only the origin Chrome reports for the connection, never anything inside a message, and validates every message against a strict schema.
 - The offscreen host loads the model once for every tab and site and streams text pieces back up the same path.
-- The playground (`ui/playground.html`) and the workflow pages (`ui/workflow.html`) open their own port to the service worker. Only those extension pages may use it. Because they're the user's own UI, they may pick the backend and attach images, and they skip the site consent gate. Provider spend caps still apply, and keys still stay in the service worker.
-- Custom tool code, module code and workflow blocks run only in the manifest sandbox pages (`ui/tool-sandbox.html`, `ui/app-sandbox.html`): opaque origin, no extension APIs. Module tools for websites run in a sandbox per origin inside the offscreen host.
+- The playground (`ui/playground.html`) and the app pages (`ui/workflow.html`) open their own port to the service worker. Only those extension pages may use it. Because they're the user's own UI, they may pick the backend and attach images, and they skip the site consent gate. Provider spend caps still apply, and keys still stay in the service worker.
+- Custom tool code, module code and app blocks run only in the manifest sandbox pages (`ui/tool-sandbox.html`, `ui/app-sandbox.html`): opaque origin, no extension APIs. Module tools for websites run in a sandbox per origin inside the offscreen host.
 
 The full picture is in [`docs/architecture.svg`](docs/architecture.svg). See `CLAUDE.md` for the source layout and the rules each layer follows.
 
@@ -662,7 +662,7 @@ The full picture is in [`docs/architecture.svg`](docs/architecture.svg). See `CL
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm test` | Vitest unit tests (protocol, policy, limits, SSE, adapters, keystore, helper package) |
 | `npm run test:e2e` | Builds `dist-test/` and runs Playwright against the unpacked extension with the echo engine |
-| `npm run test:live` | Opt-in: runs the workflow chat against real backends (Ollama if reachable, Claude if `ANTHROPIC_API_KEY` is set) |
+| `npm run test:live` | Opt-in: runs the app chat against real backends (Ollama if reachable, Claude if `ANTHROPIC_API_KEY` is set) |
 | `npm run demo` | Serves the conformance page on http://localhost:8787 |
 | `npm run fetch:webllm-libs` | Downloads WebLLM model libraries into `vendor/webllm-libs/` for bundling |
 | `npm run pack` | Builds `dist/` and writes `release/local-llm-<version>.zip` for the Chrome Web Store. See [`docs/STORE.md`](docs/STORE.md) |

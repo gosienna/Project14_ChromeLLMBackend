@@ -222,7 +222,7 @@ const shim = (run: BlockRunInfo, modules: Record<string, string | null>) => `(()
       return libs.get(name);
     },
     module: async (name) => {
-      if (!(name in moduleGlobals)) throw new Error('Module "' + name + '" is not active in this workflow (Modules tab, or module_activate)');
+      if (!(name in moduleGlobals)) throw new Error('Module "' + name + '" is not active in this app (Modules tab, or module_activate)');
       const g = moduleGlobals[name];
       return g ? window[g] : true;
     },

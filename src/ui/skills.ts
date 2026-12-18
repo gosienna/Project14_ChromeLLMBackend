@@ -211,7 +211,7 @@ app.append(
   h("header", { class: "stack" },
     h("h1", {}, "Skills"),
     h("p", { class: "muted small" },
-      "A skill is a set of instructions for a kind of task, with optional scripts and reference files. The playground lists every skill that's on to the model, which reads one when a task matches it. In a workflow, a block uses only the skills you add in its Skills tab, in its chat and its api.llm() calls."),
+      "A skill is a set of instructions for a kind of task, with optional scripts and reference files. The playground lists every skill that's on to the model, which reads one when a task matches it. In an app, a block uses only the skills you add in its Skills tab, in its chat and its api.llm() calls."),
     h("div", { class: "row" },
       h("button", { type: "button", class: "primary", onclick: () => {
         editing = "";

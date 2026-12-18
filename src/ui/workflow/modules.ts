@@ -23,7 +23,7 @@ export async function activeModuleTools(wf: Workflow): Promise<ModuleToolDecl[]>
 
 /** An active module's code for the sandbox (api.module). */
 export async function activeModuleLib(wf: Workflow, name: string): Promise<SandboxLib> {
-  if (!activeModules(wf).includes(name)) throw new Error(`Module "${name}" is not active in this workflow (Modules tab, or module_activate)`);
+  if (!activeModules(wf).includes(name)) throw new Error(`Module "${name}" is not active in this app (Modules tab, or module_activate)`);
   const m = await getModule(name);
   if (!m) throw new Error(`Module "${name}" is not in the module bank; add it in Settings → Tools → Modules`);
   return sandboxLib(m);

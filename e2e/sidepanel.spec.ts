@@ -28,20 +28,20 @@ test("the side panel shell frames each view and keeps it alive", async ({ contex
   await expect(pg.locator(".pg-assistant .pg-text").first()).toHaveText("Echo #1: hello panel");
 
   // A workflow opens inside the panel's frame, with a way back and a move to a window.
-  await nav.getByRole("button", { name: "Workflows" }).click();
-  const wf = page.frameLocator('iframe[title="Workflows"]');
-  await wf.getByRole("button", { name: "New workflow" }).click();
+  await nav.getByRole("button", { name: "Build" }).click();
+  const wf = page.frameLocator('iframe[title="Build"]');
+  await wf.getByRole("button", { name: "New app" }).click();
   await expect(wf.locator(".wf-head")).toBeVisible();
   await expect(wf.getByRole("button", { name: "⤢ Open in window" })).toBeVisible();
   const [win] = await Promise.all([context.waitForEvent("page"), wf.getByRole("button", { name: "⤢ Open in window" }).click()]);
   await expect(win).toHaveURL(/\/ui\/workflow\.html\?id=[^&]+$/);
   await expect(win.locator(".wf-head")).toBeVisible();
-  await expect(wf.getByRole("button", { name: "New workflow" })).toBeVisible();
+  await expect(wf.getByRole("button", { name: "New app" })).toBeVisible();
 
   // The shell's Open in tab on a framed workflow moves it the same way.
   await wf.getByRole("button", { name: "Open", exact: true }).first().click();
   await expect(wf.locator(".wf-head")).toBeVisible();
   const [tab] = await Promise.all([context.waitForEvent("page"), nav.getByRole("button", { name: "Open in tab ↗" }).click()]);
   await expect(tab).toHaveURL(/\/ui\/workflow\.html\?id=[^&]+$/);
-  await expect(wf.getByRole("button", { name: "New workflow" })).toBeVisible();
+  await expect(wf.getByRole("button", { name: "New app" })).toBeVisible();
 });

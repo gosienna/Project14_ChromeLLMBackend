@@ -24,7 +24,7 @@ test("the welcome page suggests a model; an added file is reviewed and can be op
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extId}/ui/welcome.html`);
   await expect(page.locator("h1")).toHaveText("Welcome to Chrome LLM platform");
-  await expect(page.locator(".welcome-step h2")).toHaveText(["1Pick a model", "2Open the side panel", "3Add a workflow"]);
+  await expect(page.locator(".welcome-step h2")).toHaveText(["1Pick a model", "2Open the side panel", "3Add an app"]);
 
   // Headless Chromium has no WebGPU: the small CPU model is suggested, with its download size.
   const choice = page.locator(".welcome-choice").first();
@@ -33,8 +33,8 @@ test("the welcome page suggests a model; an added file is reviewed and can be op
   await expect(choice.getByRole("button", { name: "Download" })).toBeVisible();
 
   // Adding a file opens the review first; Look at the code first opens it still untrusted.
-  await page.getByLabel("Workflow file", { exact: true }).setInputFiles({ name: "shared.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(workflowFile)) });
-  const review = page.getByRole("dialog", { name: "Review workflow" });
+  await page.getByLabel("App file", { exact: true }).setInputFiles({ name: "shared.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(workflowFile)) });
+  const review = page.getByRole("dialog", { name: "Review app" });
   await expect(review).toContainText("Shared app");
   await expect(review).toContainText("1 block · 1 script written by the file's author");
   await expect(review).toContainText("It uses no models, tools or websites.");
@@ -42,16 +42,16 @@ test("the welcome page suggests a model; an added file is reviewed and can be op
   await expect(page.locator(".wf-add-status")).toContainText('Added "Shared app" from a file');
   await expect(wf).toHaveURL(/ui\/workflow\.html\?id=/);
   await expect(wf.locator(".wf-block").first()).toBeVisible();
-  await expect(wf.locator(".wf-head").getByRole("button", { name: "Run workflow" })).toBeDisabled();
+  await expect(wf.locator(".wf-head").getByRole("button", { name: "Run app" })).toBeDisabled();
   await page.goto(`chrome-extension://${extId}/ui/workflows.html`);
   await expect(page.locator(".wf-card", { hasText: "Shared app" })).toContainText("scripts not allowed yet");
 });
 
-test("a workflow added from a link shows what it uses, and Install & open allows its scripts", async ({ context, sw }) => {
+test("an app added from a link shows what it uses, and Install & open allows its scripts", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extId}/ui/welcome.html`);
-  const link = page.getByLabel("Workflow link");
+  const link = page.getByLabel("App link");
 
   // Not a link, or not https: said plainly, nothing added.
   await link.fill("notes.workflow.json");
@@ -67,7 +67,7 @@ test("a workflow added from a link shows what it uses, and Install & open allows
 
   await link.fill("http://localhost:8790/sample.workflow.json");
   await link.press("Enter");
-  const review = page.getByRole("dialog", { name: "Review workflow" });
+  const review = page.getByRole("dialog", { name: "Review app" });
   await expect(review).toContainText("Page helper");
   await expect(review).toContainText("Reads the page and helps on docs pages.");
   await expect(review).toContainText("2 blocks · 2 scripts");
@@ -78,15 +78,15 @@ test("a workflow added from a link shows what it uses, and Install & open allows
   await expect(page.locator(".wf-add-status")).toContainText('Installed "Page helper"');
   await expect(link).toHaveValue("");
   await wf.setViewportSize({ width: 1400, height: 900 });
-  await expect(wf.locator(".wf-head").getByRole("button", { name: "Run workflow" })).toBeEnabled();
+  await expect(wf.locator(".wf-head").getByRole("button", { name: "Run app" })).toBeEnabled();
 });
 
-test("the Workflows list adds from a link too, and Remove and Not now do what they say", async ({ context, sw }) => {
+test("the Build list adds from a link too, and Remove and Not now do what they say", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const list = await context.newPage();
   await list.goto(`chrome-extension://${extId}/ui/workflows.html`);
-  const link = list.getByLabel("Workflow link");
-  const review = list.getByRole("dialog", { name: "Review workflow" });
+  const link = list.getByLabel("App link");
+  const review = list.getByRole("dialog", { name: "Review app" });
 
   await link.fill("http://127.0.0.1:8790/sample.workflow.json");
   await link.press("Enter");

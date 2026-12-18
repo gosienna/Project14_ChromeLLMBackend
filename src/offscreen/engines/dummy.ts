@@ -59,7 +59,8 @@ export class DummyEngine implements LocalEngine {
       throw abortError();
     }
     const tool = messages.at(-1)?.role === "tool" ? messages.at(-1) : undefined;
-    const images = last?.images?.length ? ` [${last.images.map((i) => i.mimeType).join(", ")}]` : "";
+    const types = [...(last?.images ?? []), ...(last?.files ?? [])].map((i) => i.mimeType);
+    const images = types.length ? ` [${types.join(", ")}]` : "";
     const reply = tool ? `Tool ${tool.name} said: ${tool.content}` : `Echo #${turns}: ${last?.content ?? ""}${images}`;
     // "/think …" stands in for a reasoning model, to test the reasoning path end to end.
     if (last?.content.startsWith("/think") && opts.reasoning !== false) opts.onReasoning?.(`Thinking about: ${last.content}`);

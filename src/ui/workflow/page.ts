@@ -112,7 +112,7 @@ async function updateBackendBanner() {
   if (!wf) return;
   const missing = missingBackends(wf, await gatherFacts(backends));
   backendBanner.hidden = !missing.length || checkOpen();
-  backendBanner.textContent = `⚠ ${missing.length} LLM backend${missing.length === 1 ? "" : "s"} this workflow uses ${missing.length === 1 ? "isn't" : "aren't"} ready · Review`;
+  backendBanner.textContent = `⚠ ${missing.length} LLM backend${missing.length === 1 ? "" : "s"} this app uses ${missing.length === 1 ? "isn't" : "aren't"} ready · Review`;
 }
 
 /** The dialog for the whole workflow, or for the blocks just imported. */
@@ -132,13 +132,32 @@ async function checkBackendsOnLoad() {
 /** After any edit: save, tell running blocks what changed, redraw. */
 function commit() {
   if (!wf.blocks.some((s) => s.id === scope)) scope = GLOBAL;
-  document.title = `${wf.name} · Workflow`;
+  document.title = `${wf.name} · App`;
   nameInput.value = wf.name;
   dropOrphanBlobs();
   sync.schedule();
   runtime.runner.changed();
   redraw();
   scheduleBackendCheck();
+}
+
+/**
+ * Stop a block. A page block running on web pages is also switched off (Active on pages), or the
+ * overlay would start it again on the next reload or URL. Run on the canvas or panel, it just stops.
+ */
+function stopBlock(blockId: string) {
+  const block = wf.blocks.find((b) => b.id === blockId);
+  const onPages = !!block && blockLocation(wf, block) === "page" && !runtime.runner.get(blockId);
+  runtime.stopBlock(blockId);
+  if (onPages) turnOffPage(blockId);
+}
+
+/** Switch a page block off for every page: its frames stop, and nothing starts it until the user switches it on. */
+function turnOffPage(blockId: string) {
+  const block = wf.blocks.find((b) => b.id === blockId);
+  if (!block?.page?.enabled) return;
+  delete block.page.enabled;
+  commit();
 }
 
 /** Another page's changes came in (a block in its own tab wrote its outputs, say). */
@@ -379,7 +398,7 @@ async function runAll() {
     panel.setTab("run");
     await runtime.runAll((block) => blockMode(block) === "once" && liveLogs.delete(block.id));
     const live = runtime.live.length + presence.registry.entries().filter(([, o]) => o.state === "live").length;
-    flash(live ? `Workflow run finished; ${live} live block${live > 1 ? "s keep" : " keeps"} running.` : "Workflow run finished.");
+    flash(live ? `App run finished; ${live} live block${live > 1 ? "s keep" : " keeps"} running.` : "App run finished.");
   } catch (e) {
     flash((e as Error).message, true);
   }
@@ -433,7 +452,7 @@ async function openBlockTab(blockId: string, url?: string) {
   const target = url ?? block?.startUrl;
   if (!target) throw new Error("This block has no start URL");
   const r = await runtime.openTab(target, { active: true });
-  flash(`Opened tab ${r.tabId}; browser tools in this workflow now act on it.`);
+  flash(`Opened tab ${r.tabId}; browser tools in this app now act on it.`);
   return r;
 }
 
@@ -456,7 +475,7 @@ const workflowHost: WorkflowHost = {
   },
   where: (blockId) => whereRuns(blockId),
   errors: (blockId) => runtime.runner.get(blockId)?.errors ?? [],
-  stopBlock: (blockId) => runtime.stopBlock(blockId),
+  stopBlock: (blockId) => stopBlock(blockId),
   openTab: (blockId, url) => openBlockTab(blockId, url),
   previewBlock: (blockId) => previewBlock(blockId),
   runTests: (opts) => runTests(opts),
@@ -547,19 +566,19 @@ function toolOptions(confirm: RunOptions["confirm"], s: Scope = scope): RunOptio
   };
 }
 
-const BLOCK_API = `A workflow is made of blocks. A block is code with an optional UI, run in its own sandboxed frame:
+const BLOCK_API = `An app is made of blocks. A block is code with an optional UI, run in its own sandboxed frame:
 - What it runs: its private index.html (a UI: <link rel="stylesheet" href="style.css"> and <script src="app.js"></script> name other components) or, without one, its private main.js (headless code: the body of an async function). Both get the same global \`api\`.
 - Mode "once" (default): it runs in run order and ends with an output: api.done(output) (a UI ends this way when the user is finished), or main.js's return value; api.fail(message) or a throw ends it with an error. Its output is the next blocks' api.input.
-- Mode "live": it keeps running until it is stopped (its Stop, or Stop all): listeners, clocks, monitors. Run workflow starts every live block, then runs the once blocks in order. A live block's return value is ignored.
+- Mode "live": it keeps running until it is stopped (its Stop, or Stop all): listeners, clocks, monitors. Run app starts every live block, then runs the once blocks in order. A live block's return value is ignored.
 - Its interface is its variables. io "input": the user sets it (the block's card shows a field for it, typed by type: text, longtext, number, boolean, select with options, json, image) or another block sets it; io "output": the block writes it, the card shows it live. Define them with var_define (name, io, type, options, initial, description) on the block's scope; inputs are persistent by default. Where it runs, a block shows a card of its I/O, or its own UI when it has an index.html (block_update ui: "card" | "custom").
-- Where it runs (block_update location; the workflow's default: workflow_update blockLocation, default "panel"): "canvas" (its UI under its node on the canvas, zoomed with it: for dashboards of small blocks side by side), "panel" (the side panel's App tab: one block at a time, full height), "tab" (a browser tab of its own: a block the user keeps open while using other tabs; it keeps running when the workflow tab closes). A running block is in one location only: block_run with in moves it (between canvas and panel it keeps running; to or from its tab it restarts). "page": the block runs on web pages, in a transparent frame on every page its URL patterns match (block_update pageMatches; none, the default, means every website: fine for general tools such as translate or summarize, but name the sites when the task is about particular ones; pageStart "button" (a launcher, default) or "auto", pageSurface): page tools such as a Translate button, a floating comment box, form-filling help, a data extractor. It starts there by itself, not in a workflow run; only the user switches it on (Active on pages, which also grants access to those sites): when the block is written and its patterns are final, call page_block_activate, which shows them the extension's dialog (you can't switch it on yourself; if they decline, don't ask again unless they ask), or tell them to tick Active on pages in its settings. Once it is on, Run (block_run) starts it on the matching open tab the user used last and brings that tab forward; before that, Run explains how to switch it on. To try its UI without a page, run it in the canvas or panel (api.page then fails).
+- Where it runs (block_update location; the app's default: workflow_update blockLocation, default "panel"): "canvas" (its UI under its node on the canvas, zoomed with it: for dashboards of small blocks side by side), "panel" (the side panel's App tab: one block at a time, full height), "tab" (a browser tab of its own: a block the user keeps open while using other tabs; it keeps running when the editor tab closes). A running block is in one location only: block_run with in moves it (between canvas and panel it keeps running; to or from its tab it restarts). "page": the block runs on web pages, in a transparent frame on every page its URL patterns match (block_update pageMatches; none, the default, means every website: fine for general tools such as translate or summarize, but name the sites when the task is about particular ones; pageStart "button" (a launcher, default) or "auto", pageSurface): page tools such as a Translate button, a floating comment box, form-filling help, a data extractor. It starts there by itself, not in an app run; only the user switches it on (Active on pages, which also grants access to those sites): when the block is written and its patterns are final, call page_block_activate, which shows them the extension's dialog (you can't switch it on yourself; if they decline, don't ask again unless they ask), or tell them to tick Active on pages in its settings. Once it is on, Run (block_run) starts it on the matching open tab the user used last and brings that tab forward; before that, Run explains how to switch it on. To try its UI without a page, run it in the canvas or panel (api.page then fails).
 Example live block "World clock": var_define timezone (io input, type select, options ["Asia/Tokyo","Europe/Paris","America/New_York"], initial "Asia/Tokyo"), var_define time (io output, type text); main.js: let tz = await api.in("timezone"); api.vars.watch("timezone", (v) => (tz = v)); const tick = () => api.out("time", new Date().toLocaleTimeString("en-US", { timeZone: tz || "UTC" })); tick(); setInterval(tick, 1000);
 Example live block "Grammar check": var_define text (io input, type longtext), var_define suggestions (io output, type longtext); main.js: let timer; api.vars.watch("text", (t) => { clearTimeout(timer); timer = setTimeout(async () => { if (!t) return api.out("suggestions", ""); api.out("suggestions", await api.llm({ system: "Fix the grammar. Reply with the corrected text, then the changes as a short list.", prompt: t })); }, 800); });
 To feed one block's output into another live block, use a global variable: the first writes it (api.vars.set), the second watches it (api.vars.watch).
 The api:
 - api.input: the previous blocks' output (a list when several feed this one); api.block: { id, title, mode }; api.running: false in a preview (block_preview shows a UI without running it: done, tools and tabs refuse)
 - await api.llm("prompt") or api.llm({ system, messages, prompt, images, temperature, use }) → reply text, on the block's backend; use: "role" runs it on one of the block's LLM roles instead (each role is a backend · model the user picks: its settings, or LLMs ▾ where it runs; set them with block_update llms, ids from llm_backends), e.g. a fast model for chat-like answers and a strong one for extraction. api.llm.roles() → { role: backend id }. Never put model ids in code: name a role. The block's skills (chosen by the user in its Skills tab) are added to the system prompt in full; skill scripts aren't available there. images: up to 8 PNG/JPEG/WebP/GIF, each a file name (api.files / Data tab), a data: URL, a Blob or bytes. Text-only backends refuse images (api.llm rejects with \"… does not accept images\"). A failed api call rejects its promise and also leaves an \"error: api.<method>: …\" line in the block's log (what block_run and run_tests return), even when the block catches it. In a live block the calls run one at a time and at most 30 a minute: debounce listeners.
-- Variables (small JSON values the user watches): await api.in(name) / api.vars.get(name) → value or null; await api.out(name, value) / api.vars.set(name, value) (an unknown name becomes a new dynamic private variable; a typed variable refuses a value of another type); api.vars.watch(name, (value) => …) calls back now and on every change (from the user, a card, another block, the chat) and returns an unsubscribe function; api.vars.define(name, { kind, io, type, options, initial, description, global }); api.vars.list(); api.vars.delete(name). Dynamic variables reset to their initial value when their block runs (global ones: when the whole workflow runs); persistent ones keep their value.
+- Variables (small JSON values the user watches): await api.in(name) / api.vars.get(name) → value or null; await api.out(name, value) / api.vars.set(name, value) (an unknown name becomes a new dynamic private variable; a typed variable refuses a value of another type); api.vars.watch(name, (value) => …) calls back now and on every change (from the user, a card, another block, the chat) and returns an unsubscribe function; api.vars.define(name, { kind, io, type, options, initial, description, global }); api.vars.list(); api.vars.delete(name). Dynamic variables reset to their initial value when their block runs (global ones: when the whole app runs); persistent ones keep their value.
 - Datasets (JSON collections): await api.data.get(name) / api.data.set(name, value); api.data.watch(name, cb)
 - Files (images, audio, PDFs, any binary): await api.files.save(name, data, mime?) where data is a Blob, bytes, a data: URL or base64; api.files.get(name) → Blob; api.files.dataUrl(name) → "data:…" (e.g. img.src = await api.files.dataUrl("shot.png")); api.files.list(); api.files.delete(name). Name them with an extension. Blocks can't download files: the user downloads them from the Data tab.
 - await api.tool(name, args) → a registry tool's result (browser tools such as navigate, read_page, get_links, click, type_text (inputs and rich editors such as Quill), browser_snapshot, browser_click, press_key, execute_script; web_search; tools of active modules). Browser tools act on the current tab unless args.tabId is given.
@@ -568,7 +587,7 @@ The api:
 UI on a web page (a button, a floating panel, a comment box, anything the user clicks on the page): always a page block, never execute_script. Two ways reach a page, and only one can show UI there:
   1. Page block (location "page" + api.page): the block's own index.html is the UI, in an extension frame the extension's content script places on the page; reads and changes go through api.page, so no code is ever evaluated in the page. Works on every matching page, including pages with Trusted Types or a strict CSP (Google sites, exam and test platforms, banks), and starts by itself when the user opens the page. Dragging: data-page-drag; cleanup: automatic when it stops.
   2. Browser tools from a block on the canvas, panel or tab (api.tool("execute_script" | "click" | "type_text" | "read_page" …)): for scripted automation of the current tab (read it, click, type, run one function), not for UI. execute_script sends the function as a string that the page evaluates, so pages with Trusted Types ("require-trusted-types-for") or a CSP without 'unsafe-eval' refuse it ("violates this document's Trusted Type assignment requirements"), whatever the code does; DOM built by it also lives in the page's own document, where the page's CSS and scripts can break it, and nothing removes it when the block stops. Don't inject panels, buttons or styles with it, and don't poll the page with it to fake events (api.page.on gives real ones).
-  Pick 1 when the user wants to see or click something on the page, or when it should appear every time they visit; pick 2 for a one-off scripted pass over a tab from a workflow run. A block can't be both: if a workflow run needs the page's data, let the page block write it with api.out / api.data.set and a canvas block read it. If the user asks you to fix a block that injects UI with execute_script (or hits the Trusted Types error), rewrite it as a page block: its index.html becomes the panel, extraction uses api.page.html / query / text, inject and cleanup code goes.
+  Pick 1 when the user wants to see or click something on the page, or when it should appear every time they visit; pick 2 for a one-off scripted pass over a tab from an app run. A block can't be both: if an app run needs the page's data, let the page block write it with api.out / api.data.set and a canvas block read it. If the user asks you to fix a block that injects UI with execute_script (or hits the Trusted Types error), rewrite it as a page block: its index.html becomes the panel, extraction uses api.page.html / query / text, inject and cleanup code goes.
 Example page block "Translate" (location page, mode live, pageMatches ["https://news.example.com/*"]); index.html: <button id="go" data-page-drag style="border-radius:999px;padding:6px 12px">Translate</button><script src="app.js"></script>; app.js: const esc = (s) => s.replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";"); api.page.surface.fit(); document.getElementById("go").onclick = async () => { for (const p of await api.page.query("article p")) { const t = await api.llm({ system: "Translate to English. Reply with the translation only.", prompt: p.text }); await api.page.insert(p.ref, '<p class="tr">' + esc(t) + "</p>"); } };
 - await api.read(name) → a component's text; await api.lib(name) → what a library script component returns (e.g. \`return { parse }\`)
 - Modules (libraries from the module bank: three.js, PDF.js, Chart.js…): active modules are preloaded as globals (THREE, pdfjsLib, Chart…) before the block's own scripts; also await api.module(name). Never <script src="https://…"> (blocked) or import.
@@ -594,9 +613,9 @@ function skillsPrompt(s: Scope): string {
 
 function systemPrompt(s: Scope): string {
   const summary = JSON.stringify(describeWorkflow(wf, s, whereRuns));
-  return `You help the user build a workflow in a browser extension. A workflow is a canvas of blocks; each block has private components and variables, and global components and variables are shared by every block. Components are scripts, html, css, datasets (JSON) and text.
-Use the workflow tools (workflow_get, workflow_update, block_create, block_update, block_open_tab, component_write, component_read, component_list, var_define, dataset_append, block_run, block_stop, block_preview, run_tests) to make changes instead of only describing them. Keep code small and focused; put shared helpers, styles and configuration in the global scope.
-This chat is on ${s === GLOBAL ? "the whole workflow (global scope)" : scopeLabel(wf, s)}: components and variables you write without a scope go there.
+  return `You help the user build an app in a browser extension. An app is a canvas of blocks; each block has private components and variables, and global components and variables are shared by every block. Components are scripts, html, css, datasets (JSON) and text.
+Use the app tools (workflow_get, workflow_update, block_create, block_update, block_open_tab, component_write, component_read, component_list, var_define, dataset_append, block_run, block_stop, block_preview, run_tests) to make changes instead of only describing them. Keep code small and focused; put shared helpers, styles and configuration in the global scope.
+This chat is on ${s === GLOBAL ? "the whole app (global scope)" : scopeLabel(wf, s)}: components and variables you write without a scope go there.
 
 ${BLOCK_API}
 
@@ -604,13 +623,17 @@ Module bank (module_list, module_activate, module_add):
 ${describeModules(bank, activeModules(wf))}
 ${skillsPrompt(s)}
 
-The workflow now: ${summary.length > 6000 ? `${summary.slice(0, 6000)}… (call workflow_get for the rest)` : summary}`;
+The app now: ${summary.length > 6000 ? `${summary.slice(0, 6000)}… (call workflow_get for the rest)` : summary}`;
 }
 
 // ---- Page -----------------------------------------------------------------------
 
 const canvas = new Canvas({
   select,
+  openComponent: (target, name) => {
+    select(target);
+    panel.openComponent(name);
+  },
   roles: { wf: () => wf, options: () => backends, fallback: () => fallbackBackend(), commit },
   moveBlock: () => sync.schedule(),
   addBlock: (position) => {
@@ -636,7 +659,8 @@ const canvas = new Canvas({
     select(blockId);
     void runBlock(blockId, where);
   },
-  stopBlock: (blockId) => runtime.stopBlock(blockId),
+  stopBlock: (blockId) => stopBlock(blockId),
+  turnOffPage: (blockId) => turnOffPage(blockId),
   openTab: (blockId) => void openBlockTab(blockId).catch((e: Error) => panel.flash(e.message, true)),
   preview: (blockId) => void previewBlock(blockId),
   focusTab: (blockId) => void focusTab(blockId),
@@ -676,7 +700,7 @@ const panel = new SidePanel(
     runBlock: (blockId, where) => void runBlock(blockId, where),
     where: (blockId) => whereRuns(blockId),
     focusTab: (blockId) => void focusTab(blockId),
-    stopBlock: (blockId) => runtime.stopBlock(blockId),
+    stopBlock: (blockId) => stopBlock(blockId),
     previewBlock: (blockId) => previewBlock(blockId),
     runAll: () => void runAll(),
     stop: () => stopAll(),
@@ -712,10 +736,10 @@ const panel = new SidePanel(
 function allowScripts() {
   delete wf.untrusted;
   commit();
-  flash("Scripts allowed for this workflow.");
+  flash("Scripts allowed for this app.");
 }
 
-const runBtn = h("button", { type: "button", class: "primary", onclick: () => void runAll() }, "Run workflow");
+const runBtn = h("button", { type: "button", class: "primary", onclick: () => void runAll() }, "Run app");
 const stopBtn = h("button", { type: "button", hidden: true, onclick: () => stopAll() }, "Stop");
 
 /** The header's Run / Stop, as the run state stands. */
@@ -756,15 +780,15 @@ const blockInput = h("input", { type: "file", accept: ".json,application/json", 
   }
 } }) as HTMLInputElement;
 
-const nameInput = h("input", { class: "wf-name", "aria-label": "Workflow name", onchange: () => {
-  wf.name = nameInput.value.trim() || "Untitled workflow";
+const nameInput = h("input", { class: "wf-name", "aria-label": "App name", onchange: () => {
+  wf.name = nameInput.value.trim() || "Untitled app";
   commit();
 } });
 
 async function start() {
-  if (!id) throw new Error("No workflow id in the address");
+  if (!id) throw new Error("No app id in the address");
   const loaded = await getWorkflow(id);
-  if (!loaded) throw new Error("This workflow doesn't exist (it may have been deleted)");
+  if (!loaded) throw new Error("This app doesn't exist (it may have been deleted)");
   wf = loaded;
   sync = new WorkflowSync(wf, {
     status: (text, error) => {
@@ -829,7 +853,7 @@ async function start() {
     if (c.id !== wf.id || c.source === TAB_ID) return;
     if (c.deleted) {
       runtime.stop();
-      app.replaceChildren(h("p", { class: "warn" }, "This workflow was deleted in another tab."));
+      app.replaceChildren(h("p", { class: "warn" }, "This app was deleted in another tab."));
       return;
     }
     // Merged in: what this page changed since it last saved stays.
@@ -839,7 +863,7 @@ async function start() {
   app.append(
     h("header", { class: "wf-head row" },
       modeTabs("workflows"),
-      h("a", { href: panelHref("workflows.html"), class: "small" }, inPanel() ? "← Workflows" : "All workflows"),
+      h("a", { href: panelHref("workflows.html"), class: "small" }, inPanel() ? "← Build" : "All apps"),
       nameInput,
       saveState,
       backendBanner,
@@ -849,14 +873,14 @@ async function start() {
       h("button", { type: "button", onclick: () => downloadWorkflow(wf) }, "Export"),
       runBtn,
       stopBtn,
-      inPanel() ? h("button", { type: "button", title: "The Chrome side panel can't be widened from here: move this workflow to a window the size of the screen. Running blocks start again there.", onclick: () => void openInWindow() }, "⤢ Open in window") : null,
+      inPanel() ? h("button", { type: "button", title: "The Chrome side panel can't be widened from here: move this app to a window the size of the screen. Running blocks start again there.", onclick: () => void openInWindow() }, "⤢ Open in window") : null,
       h("a", { href: "options.html", class: "small panel-hide" }, "Settings")),
     main,
     layer.element,
   );
   panel.attach(main);
   nameInput.value = wf.name;
-  document.title = `${wf.name} · Workflow`;
+  document.title = `${wf.name} · App`;
   fileIds = new Set(allFiles(wf).map(({ file }) => file.id));
   runtime.runner.changed();
   redraw();
@@ -878,4 +902,4 @@ async function start() {
   }
 }
 
-start().catch((e) => app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, String((e as Error).message ?? e)), h("a", { href: "workflows.html" }, "← All workflows"))));
+start().catch((e) => app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, String((e as Error).message ?? e)), h("a", { href: "workflows.html" }, "← All apps"))));

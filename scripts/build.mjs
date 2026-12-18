@@ -81,6 +81,9 @@ const esm = {
     "ui/skills": "src/ui/skills.ts",
     "ui/sidepanel": "src/ui/sidepanel.ts",
     "ui/consent": "src/ui/consent.ts",
+    "ui/mic": "src/ui/mic.ts",
+    // pdf.js's worker, for PDF text in the chat (ui/chat/pdf-text.ts); legacy build for Chrome 116.
+    "ui/pdf.worker": "node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
     "ui/playground": "src/ui/playground.ts",
     "ui/workflows": "src/ui/workflows.ts",
     "ui/drive": "src/ui/drive.ts",
@@ -119,7 +122,7 @@ function copyStatic() {
   writeFileSync(join(out, "manifest.json"), JSON.stringify(m, null, 2));
   cpSync(join(root, "src/icons"), join(out, "icons"), { recursive: true });
   cpSync(join(root, "src/offscreen/host.html"), join(out, "offscreen/host.html"));
-  for (const page of ["options", "site", "sidepanel", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox", "skills", "page-block", "drive", "welcome", "apps"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
+  for (const page of ["options", "site", "sidepanel", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox", "skills", "page-block", "drive", "welcome", "apps", "mic"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
   cpSync(join(root, "docs/privacy.html"), join(out, "ui/privacy.html"));
   cpSync(join(root, "src/ui/style.css"), join(out, "ui/style.css"));
   // KaTeX for math in playground replies: its stylesheet (unminified) and the woff2 fonts it uses first.

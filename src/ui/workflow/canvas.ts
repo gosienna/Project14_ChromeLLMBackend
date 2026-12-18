@@ -5,6 +5,7 @@
 // block runs once or live, what it runs (a UI or code), its I/O variables, its state and where it
 // runs (canvas, side panel, its own tab). A block on the canvas gets a resizable UI area under its
 // node: a slot the page lays the block's frame or I/O card over (FrameLayer), zoomed with the canvas.
+// Clicking a component chip on a node opens that component in the side panel's editor.
 
 import { h } from "../dom";
 import type { BlockState } from "./runtime";
@@ -14,6 +15,8 @@ import { blockEntry, blockLocation, blockMode, RUN_LOCATIONS, clampUiSize, DEFAU
 
 export interface CanvasEvents {
   select(scope: Scope): void;
+  /** Open a component of a scope in the side panel's editor (a chip on its node was clicked). */
+  openComponent(scope: Scope, name: string): void;
   moveBlock(id: string, position: { x: number; y: number }): void;
   addBlock(position: { x: number; y: number }): void;
   connect(from: string, to: string): void;
@@ -21,6 +24,8 @@ export interface CanvasEvents {
   /** Run a block (at `where`: moves it there if it runs elsewhere). */
   runBlock(id: string, where?: BlockLocation): void;
   stopBlock(id: string): void;
+  /** Switch a page block off for every page (Active on pages). */
+  turnOffPage(id: string): void;
   /** Open the block's start URL. */
   openTab(id: string): void;
   preview(blockId: string): void;
@@ -51,13 +56,20 @@ const SVG = "http://www.w3.org/2000/svg";
 
 const KIND_LABEL: Record<Component["kind"], string> = { script: "JS", html: "HTML", css: "CSS", dataset: "DATA", text: "TXT" };
 
-function chips(components: Component[]) {
+/** A scope's components; clicking one opens it in the side panel's editor. */
+function chips(components: Component[], open: (name: string) => void) {
   if (!components.length) return h("p", { class: "small muted wf-empty-chips" }, "No components");
-  return h("div", { class: "wf-chips" }, ...components.map((c) => h("span", { class: `wf-chip wf-chip-${c.kind}`, title: `${c.kind} · ${c.content.length} chars` }, h("b", {}, KIND_LABEL[c.kind]), " ", c.name)));
+  return h("div", { class: "wf-chips" }, ...components.map((c) =>
+    h("button", {
+      type: "button",
+      class: `wf-chip wf-chip-${c.kind}`,
+      title: `${c.kind} · ${c.content.length} chars · click to view and edit`,
+      onclick: (e: Event) => (e.stopPropagation(), open(c.name)),
+    }, h("b", {}, KIND_LABEL[c.kind]), " ", c.name)));
 }
 
 export class Canvas {
-  readonly element = h("div", { class: "wf-canvas", tabindex: 0, "aria-label": "Workflow canvas" });
+  readonly element = h("div", { class: "wf-canvas", tabindex: 0, "aria-label": "App canvas" });
   private world = h("div", { class: "wf-world" });
   private edges = document.createElementNS(SVG, "svg");
   private zoomLabel = h("span", { class: "small muted" });
@@ -119,7 +131,7 @@ export class Canvas {
     const wf = this.wf;
     const el = h("section", { class: `wf-node wf-global${this.selected === GLOBAL ? " selected" : ""}`, style: `left:${GLOBAL_POS.x}px;top:${GLOBAL_POS.y}px;width:${NODE_W}px`, "data-scope": GLOBAL },
       h("header", { class: "wf-node-head" }, h("strong", {}, "Global"), h("span", { class: "small muted" }, "shared by every block")),
-      chips(wf.globals),
+      chips(wf.globals, (name) => this.on.openComponent(GLOBAL, name)),
       varLines(wf.vars),
       h("div", { class: "row wf-node-actions" },
         wf.defaultBackend ? h("span", { class: "wf-badge", title: "Default backend" }, wf.defaultBackend) : h("span", { class: "wf-badge muted" }, "default backend")));
@@ -178,20 +190,24 @@ export class Canvas {
         ? h("p", { class: "small muted wf-url", title: block.page?.enabled ? "Active: starts on these pages" : "Off: switch it on in its settings (Active on pages)" },
             block.page?.enabled ? "⧉ " : "⧉ off · ", describeMatches(block.page?.matches ?? []))
         : "",
-      chips(block.components),
+      chips(block.components, (name) => this.on.openComponent(block.id, name)),
       varLines(block.vars),
       h("div", { class: "row wf-node-actions" },
         h("span", { class: "wf-badge", title: entry ? `Runs its ${entry.name}` : "Nothing to run yet: add a private main.js (code) or index.html (a UI)" }, entry ? (entry.kind === "html" ? "UI" : "code") : "empty"),
         h("span", { class: "wf-badge", title: "Backend for this block's LLM calls" }, block.backend ?? "inherit"),
-        h("span", { class: `wf-badge wf-where`, title: `Runs in: ${LOCATION_LABEL[home]}${block.location ? "" : " (the workflow's default)"}` }, LOCATION_LABEL[where].toLowerCase())),
+        h("span", { class: `wf-badge wf-where`, title: `Runs in: ${LOCATION_LABEL[home]}${block.location ? "" : " (the app's default)"}` }, LOCATION_LABEL[where].toLowerCase())),
       h("div", { class: "row wf-node-actions" },
         h("span", { class: `small wf-status wf-status-${active ? state : (block.lastRun?.status ?? "none")}` }, status),
         h("span", { class: "pg-spacer" }),
         info.elsewhere ? h("button", { type: "button", class: "small", title: "Bring the tab it runs in to the front", onclick: (e: Event) => (e.stopPropagation(), this.on.focusTab(block.id)) }, "Focus tab") : "",
         block.startUrl ? h("button", { type: "button", class: "small", title: "Open the start URL in a new tab and make it this block's current tab", onclick: (e: Event) => (e.stopPropagation(), this.on.openTab(block.id)) }, "URL") : "",
         hasUi(block) && !active ? h("button", { type: "button", class: "small", title: "Show its UI without running it", onclick: (e: Event) => (e.stopPropagation(), this.on.preview(block.id)) }, "View") : "",
+        // A page block that is on starts by itself on matching pages; this switches it off everywhere.
+        home === "page" && block.page?.enabled && !(active && (live || state === "waiting" || info.elsewhere))
+          ? h("button", { type: "button", class: "small danger", title: "Switch it off for every page: it stops where it runs and doesn't start again on reloads or new URLs until you switch it on (its settings → Active on pages)", onclick: (e: Event) => (e.stopPropagation(), this.on.turnOffPage(block.id)) }, "Turn off")
+          : "",
         active && (live || state === "waiting" || info.elsewhere)
-          ? h("button", { type: "button", class: "small danger", onclick: stop }, "Stop")
+          ? h("button", { type: "button", class: "small danger", title: home === "page" && info.at === "page" ? "Stop it and switch it off for every page (switch it on again in its settings → Active on pages)" : "", onclick: stop }, "Stop")
           : h("button", { type: "button", class: "small primary", disabled: active || !entry, title: `${live ? "Start" : "Run"} it in ${LOCATION_LABEL[home].toLowerCase()}`, onclick: (e: Event) => runIn(e) }, live ? "Start" : "Run"),
         menu,
         rolesButton(this.on.roles, block.id, "canvas")),

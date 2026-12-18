@@ -2,7 +2,7 @@
 
 import type { BackendSpec } from "../shared/host-protocol";
 import { UNLISTED_CONTEXT, findCloudModel, takesCloudImages, type CloudModel } from "../shared/cloud-models";
-import { estimateMessageTokens, type ChatMessage, type ModelParams } from "../shared/protocol";
+import { MODALITIES, estimateMessageTokens, type ChatMessage, type Modality, type ModelParams } from "../shared/protocol";
 import type { AdapterKind } from "../shared/providers";
 import { anthropicAdapter } from "./adapters/anthropic";
 import { geminiAdapter } from "./adapters/gemini";
@@ -51,6 +51,11 @@ export class CloudBackend implements Backend {
 
   acceptsImages() {
     return this.info ? takesCloudImages(this.info) : true;
+  }
+
+  inputs(): Modality[] {
+    if (!this.info) return ["text", "image"];
+    return MODALITIES.filter((m) => m === "text" || (this.info!.input as string[]).includes(m));
   }
 
   toolMode() {

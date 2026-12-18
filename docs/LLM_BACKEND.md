@@ -100,7 +100,7 @@ Every hop is a long-lived port; one request is identified end to end by its **ri
   `inFlight`, adds `origin`, `owner`, `limits`, `idleUnloadMinutes` (and `backends` for create)
   and posts it to the host via `sendToHost` ([host-link.ts](../src/background/host-link.ts)),
   which creates the offscreen document on demand and reconnects if the port died.
-- The `llm-playground` port (playground and workflow canvas only) skips the site gate, names the
+- The `llm-playground` port (playground and app canvas only) skips the site gate, names the
   backend itself, may attach images, and gets `trace` and `tool-input` messages.
 
 ### Router ← host
@@ -251,12 +251,12 @@ Details that matter:
     is sent ([tool-rounds.ts](../src/offscreen/tool-rounds.ts)). The session history never keeps
     it. The extension UI also gets a `tool-round` message per round and shows "tool round N of M"
     in the chat's status row.
-  - *At the limit, extension chats* (the playground and workflow chats; they set
+  - *At the limit, extension chats* (the playground and app chats; they set
     `askAtToolLimit` on the prompt's envelope) get `tool-limit`, and the prompt waits in
     `limitWaiters`. The chat shows a card: **Continue for [N] more rounds** sends
     `tool-limit-reply { more: N }` and raises the limit; **Answer now** sends `more: 0`. Stop
     aborts the wait. `tool-limit-reply` is accepted only on the `llm-playground` port.
-  - *At the limit, everyone else* (websites, workflow blocks' `api.llm`): no question; the next
+  - *At the limit, everyone else* (websites, app blocks' `api.llm`): no question; the next
     round is the final one.
   - *Final round*: offered no callable tools, with a "Tool limit reached… answer with what you
     have" note. It passes `toolChoice: "none"`: Anthropic still gets the tool list (it rejects
@@ -303,7 +303,7 @@ flowchart LR
 ## 5. Where to look when something breaks
 
 - Request diagnostics (ids, kinds, timings, wire stages; never content): `DiagLog` in the router
-  and the host, shown by the workflow chat's **Diagnostics** button and `npm run test:live`'s
+  and the host, shown by the app chat's **Diagnostics** button and `npm run test:live`'s
   saved reports in `test-results/live/`.
 - `npm run test:e2e` covers the whole path with the echo engine; `npm run test:live` runs real
   backends.

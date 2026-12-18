@@ -1,6 +1,6 @@
 // One contract for every backend, local or cloud: generate(messages, opts, signal).
 
-import type { Availability, ChatMessage, ModelParams, ToolCall, ToolDecl, Usage } from "../shared/protocol";
+import type { Availability, ChatMessage, Modality, ModelParams, ToolCall, ToolDecl, Usage } from "../shared/protocol";
 
 export interface GenerateOptions {
   temperature: number;
@@ -73,6 +73,8 @@ export interface Backend {
   maxOutput?(): number | undefined;
   /** Whether user turns may carry images. Cloud models that lack vision fail at the provider. */
   acceptsImages(): boolean;
+  /** What user turns may carry: always "text", plus "image", "audio", "pdf" where the model reads them. */
+  inputs(): Modality[];
   params(): ModelParams;
   countTokens(messages: ChatMessage[]): Promise<number>;
   toolMode(): ToolMode;

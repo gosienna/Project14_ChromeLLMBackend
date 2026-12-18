@@ -6,7 +6,7 @@ import { panelHref } from "./embed";
 export function modeTabs(active: "playground" | "workflows"): HTMLElement {
   const tab = (id: typeof active, href: string, label: string) =>
     h("a", { href, class: `mode-tab${id === active ? " active" : ""}`, ...(id === active ? { "aria-current": "page" } : {}) }, label);
-  return h("nav", { class: "mode-tabs", "aria-label": "Mode" }, tab("playground", "playground.html", "Playground"), tab("workflows", "workflows.html", "Workflows"));
+  return h("nav", { class: "mode-tabs", "aria-label": "Mode" }, tab("playground", "playground.html", "Playground"), tab("workflows", "workflows.html", "Build"));
 }
 
 /**
@@ -16,5 +16,5 @@ export function modeTabs(active: "playground" | "workflows"): HTMLElement {
 export function workflowsTabs(active: "list" | "drive"): HTMLElement {
   const tab = (id: typeof active, page: string, label: string) =>
     h("a", { href: panelHref(page), class: `mode-tab${id === active ? " active" : ""}`, ...(id === active ? { "aria-current": "page" } : {}) }, label);
-  return h("nav", { class: "wf-subtabs", "aria-label": "Workflows" }, tab("list", "workflows.html", "Workflows"), tab("drive", "drive.html", "Drive"));
+  return h("nav", { class: "wf-subtabs", "aria-label": "Build" }, tab("list", "workflows.html", "Apps"), tab("drive", "drive.html", "Drive"));
 }

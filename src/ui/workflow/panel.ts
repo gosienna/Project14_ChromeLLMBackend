@@ -315,6 +315,16 @@ export class SidePanel {
     this.render();
   }
 
+  /** Show the Components tab with `name` (a component of the current scope) open in the editor. */
+  openComponent(name: string) {
+    this.editing = name;
+    this.setTab("components");
+    this.renderComponents();
+    const ed = this.sections.components.querySelector<HTMLElement>(".wf-comp.editing");
+    ed?.scrollIntoView({ block: "nearest" });
+    ed?.querySelector<HTMLTextAreaElement>("textarea")?.focus({ preventScroll: true });
+  }
+
   // ---- Components ---------------------------------------------------------------
 
   private backendSelect(value: string | undefined, inheritLabel: string, onchange: (v: string | undefined) => void) {
@@ -352,11 +362,11 @@ export class SidePanel {
   }
 
   private workflowSettings(wf: Workflow) {
-    const name = h("input", { value: wf.name, "aria-label": "Workflow name", onchange: () => {
-      wf.name = name.value.trim() || "Untitled workflow";
+    const name = h("input", { value: wf.name, "aria-label": "App name", onchange: () => {
+      wf.name = name.value.trim() || "Untitled app";
       this.api.commit();
     } });
-    const desc = h("textarea", { rows: 2, placeholder: "What this workflow does", "aria-label": "Description", onchange: () => {
+    const desc = h("textarea", { rows: 2, placeholder: "What this app does", "aria-label": "Description", onchange: () => {
       wf.description = desc.value;
       this.api.commit();
     } });
@@ -480,7 +490,7 @@ export class SidePanel {
       h("label", { class: "wf-field" }, h("span", { class: "small muted" }, "Start URL (opened in a new tab first)"), url),
       h("label", { class: "small" }, close, " Close the tabs this block opens when it finishes"),
       h("div", { class: "row" },
-        h("button", { type: "button", class: "small", title: "Download this block, with the workflow's global components and variables, as a .block.json file", onclick: () => this.api.exportBlock(block.id) }, "Export block"),
+        h("button", { type: "button", class: "small", title: "Download this block, with the app's global components and variables, as a .block.json file", onclick: () => this.api.exportBlock(block.id) }, "Export block"),
         del));
   }
 
@@ -575,7 +585,7 @@ export class SidePanel {
       this.api.commit();
       this.renderComponents();
     } }, "Delete");
-    return h("li", { class: "wf-comp" },
+    return h("li", { class: `wf-comp${this.editing === c.name ? " editing" : ""}` },
       h("div", { class: "row" },
         h("code", {}, c.name),
         h("span", { class: `wf-chip wf-chip-${c.kind}` }, c.kind),
@@ -732,7 +742,7 @@ export class SidePanel {
           this.editingVarId = "";
           this.renderData();
         } }, "Add variable")),
-      h("p", { class: "small muted" }, "Named values the workflow uses and you can watch: URLs, ids, counters, status. A block's inputs (io input: you set them, here or on the block's card) and outputs (io output: the block writes them) are variables. Dynamic ones reset when their block runs (global ones when the whole workflow runs); persistent ones keep their value. Blocks use api.vars (api.in / api.out), live ones react with api.vars.watch."),
+      h("p", { class: "small muted" }, "Named values the app uses and you can watch: URLs, ids, counters, status. A block's inputs (io input: you set them, here or on the block's card) and outputs (io output: the block writes them) are variables. Dynamic ones reset when their block runs (global ones when the whole app runs); persistent ones keep their value. Blocks use api.vars (api.in / api.out), live ones react with api.vars.watch."),
       this.editingVarId === "" ? this.varForm() : "",
       own.length ? h("ul", { class: "wf-var-list" }, ...own.map((v) => this.varRow(v, scope))) : h("p", { class: "small muted" }, "No variables yet."),
       inherited.length ? h("details", { class: "wf-inherited", open: true },
@@ -794,7 +804,7 @@ export class SidePanel {
         h("code", {}, v.name),
         v.io ? h("span", { class: `wf-io wf-io-${v.io}`, title: v.io === "input" ? "An input of its block" : "An output of its block" }, v.io) : "",
         v.type ? h("span", { class: "small muted" }, v.type) : "",
-        h("span", { class: `wf-chip wf-var-${v.kind}`, title: v.kind === "dynamic" ? "Resets to its initial value when its block (or, for global ones, the workflow) runs" : "Keeps its value across runs" }, v.kind),
+        h("span", { class: `wf-chip wf-var-${v.kind}`, title: v.kind === "dynamic" ? "Resets to its initial value when its block (or, for global ones, the app) runs" : "Keeps its value across runs" }, v.kind),
         own ? "" : h("span", { class: "small muted" }, "global"),
         h("span", { class: "small muted", title: new Date(v.updatedAt).toLocaleString() }, new Date(v.updatedAt).toLocaleTimeString()),
         h("span", { class: "pg-spacer" }),
@@ -1066,7 +1076,7 @@ export class SidePanel {
     const running = this.api.running();
     const untrusted = wf.untrusted
       ? h("div", { class: "warn stack" },
-        h("p", {}, "This workflow was imported. Its scripts don't run until you allow them."),
+        h("p", {}, "This app was imported. Its scripts don't run until you allow them."),
         h("p", { class: "small" }, `Tools its scripts call: ${toolsUsed(wf).join(", ") || "none"}. Read the scripts in Components first.`),
         h("button", { type: "button", class: "primary", onclick: () => this.api.allowScripts() }, "Allow scripts"))
       : "";
@@ -1079,18 +1089,18 @@ export class SidePanel {
           ? h("button", { type: "button", class: "danger", onclick: () => this.api.stopBlock(block.id) }, "Stop block")
           : h("button", { type: "button", class: "primary", disabled: (running && blockMode(block) === "once") || !!wf.untrusted, onclick: () => this.api.runBlock(block.id) }, blockMode(block) === "live" ? "Start block" : "Run block")
         : "",
-      h("button", { type: "button", disabled: running || !!wf.untrusted || !wf.blocks.length, onclick: () => this.api.runAll() }, "Run workflow"),
+      h("button", { type: "button", disabled: running || !!wf.untrusted || !wf.blocks.length, onclick: () => this.api.runAll() }, "Run app"),
       h("button", { type: "button", disabled: !running && !live.length, title: "Stop the run and every live block", onclick: () => this.api.stop() }, live.length ? `Stop all (${live.length} live)` : "Stop"));
     const auto = h("input", { type: "checkbox", checked: autoRuns(wf), disabled: !!wf.untrusted, onchange: () => this.api.setAutoRun(auto.checked) });
-    const autoRun = h("label", { class: "small", title: "Blocks, scripts and every tool the chat or this workflow's scripts call go ahead without asking, deletes and module adds included. Only for this workflow." },
-      auto, " Auto-run: don't ask before tools in this workflow");
+    const autoRun = h("label", { class: "small", title: "Blocks, scripts and every tool the chat or this app's scripts call go ahead without asking, deletes and module adds included. Only for this app." },
+      auto, " Auto-run: don't ask before tools in this app");
     const blocks = scope === GLOBAL ? wf.blocks : wf.blocks.filter((s) => s.id === scope);
     el.replaceChildren(
       untrusted,
       buttons,
       autoRun,
       this.testsCard(wf, scope),
-      h("p", { class: "small muted" }, `Run workflow starts the live blocks, then runs the once blocks in order: each one's output (api.done, or main.js's return value) is the next one's api.input. Live blocks keep running until stopped. Browser tools act on the block's current tab; ${autoRuns(wf) ? "auto-run is on, so tools run without asking." : "tools set to “Ask first” ask here."}`),
+      h("p", { class: "small muted" }, `Run app starts the live blocks, then runs the once blocks in order: each one's output (api.done, or main.js's return value) is the next one's api.input. Live blocks keep running until stopped. Browser tools act on the block's current tab; ${autoRuns(wf) ? "auto-run is on, so tools run without asking." : "tools set to “Ask first” ask here."}`),
       this.confirmBox,
       ...blocks.map((s) => this.runCard(s)),
     );
@@ -1136,7 +1146,7 @@ export class SidePanel {
             r.error ? h("pre", { class: "small warn-text wf-run-error" }, r.error) : "",
             r.appErrors?.length ? h("pre", { class: "small warn-text wf-run-error" }, r.appErrors.join("\n")) : "",
             r.logs?.length ? h("details", {}, h("summary", { class: "small" }, `Log (${r.logs.length})`), h("pre", { class: "wf-output" }, r.logs.join("\n"))) : "")))
-        : !t && count ? h("p", { class: "small muted" }, `${count} test file${count === 1 ? "" : "s"}. The workflow chat runs them with run_tests.`) : "");
+        : !t && count ? h("p", { class: "small muted" }, `${count} test file${count === 1 ? "" : "s"}. The app chat runs them with run_tests.`) : "");
   }
 
   /** "Ask first" prompts for tools a block calls. */

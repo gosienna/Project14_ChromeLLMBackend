@@ -134,6 +134,15 @@ textarea { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; bo
 .pg-thumb { position: relative; margin: 0; }
 .pg-thumb img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; }
 .pg-remove { position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; padding: 0; border-radius: 50%; line-height: 1; font-size: 14px; }
+.pg-chip { position: relative; margin: 0; display: inline-flex; align-items: center; gap: 8px; max-width: 240px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.pg-chip-warn { border-color: var(--warn-fg); background: var(--warn-bg); }
+.pg-chip-icon { font-size: 20px; line-height: 1; }
+.pg-chip-text { display: grid; min-width: 0; }
+.pg-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-chip-sent { padding: 4px 8px; }
+.pg-images audio { max-width: 260px; height: 36px; }
+.pg-reading { font-style: italic; }
+button.recording { color: var(--danger); border-color: var(--danger); }
 .pg-note { color: var(--danger); }
 .site-view .actions { margin-top: 12px; }
 
@@ -293,6 +302,8 @@ button.pg-link:hover { text-decoration: underline; }
 .wf-empty-chips { margin: 0; }
 .wf-chip { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); white-space: nowrap; box-sizing: border-box; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .wf-chip b { font-size: 10px; opacity: 0.7; }
+button.wf-chip { font: inherit; font-size: 11px; color: inherit; cursor: pointer; margin: 0; line-height: inherit; }
+button.wf-chip:hover, button.wf-chip:focus-visible { background: var(--line); }
 .wf-chip-script { border-color: #f0c000; }
 .wf-chip-html { border-color: #e8590c; }
 .wf-chip-css { border-color: #1c7ed6; }
@@ -547,3 +558,8 @@ html.pb, body.pb { background: transparent; height: 100%; overflow: hidden; colo
 .apps-add h2 { margin: 0 0 8px; font-size: 15px; }
 button.small-btn { padding: 3px 8px; font-size: 12px; }
 .wf-app-icon { font-size: 18px; }
+.apps-shared h2 { margin: 0; font-size: 15px; }
+.apps-shared h3 { margin: 0; font-size: 14px; }
+.apps-shared .drive-entries { margin: 0; }
+.apps-page-block { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.apps-page-block p { margin: 0; overflow-wrap: anywhere; }

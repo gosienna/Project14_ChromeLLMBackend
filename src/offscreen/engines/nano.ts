@@ -2,7 +2,7 @@
 // Prompt API to extension pages. Lets users route sites to the native model via this extension.
 
 import { abortError } from "../../shared/errors";
-import { estimateMessageTokens, type ChatMessage, type ImageInput, type Usage } from "../../shared/protocol";
+import { estimateMessageTokens, type ChatMessage, type Usage } from "../../shared/protocol";
 import type { GenerateOptions } from "../backend";
 import type { LocalEngine } from "./types";
 
@@ -13,20 +13,34 @@ export function nanoSupported(): boolean {
   return typeof native()?.create === "function";
 }
 
-function toBlob(img: ImageInput): Blob {
+function toBlob(img: { mimeType: string; data: string }): Blob {
   const bin = atob(img.data);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Blob([bytes], { type: img.mimeType });
 }
 
-/** Prompt API multimodal message: content becomes a list of typed parts when images are attached. */
+const multimodal = (m: ChatMessage) => !!(m.images?.length || m.files?.some((f) => f.mimeType === "audio/wav"));
+
+/** Prompt API multimodal message: content becomes a list of typed parts when images or audio are attached. */
 function toNative(m: ChatMessage) {
-  if (!m.images?.length) return { role: m.role, content: m.content };
+  if (!multimodal(m)) return { role: m.role, content: m.content };
   return {
     role: m.role,
-    content: [...m.images.map((i) => ({ type: "image", value: toBlob(i) })), ...(m.content ? [{ type: "text", value: m.content }] : [])],
+    content: [
+      ...(m.images ?? []).map((i) => ({ type: "image", value: toBlob(i) })),
+      ...(m.files ?? []).filter((f) => f.mimeType === "audio/wav").map((f) => ({ type: "audio", value: toBlob(f) })),
+      ...(m.content ? [{ type: "text", value: m.content }] : []),
+    ],
   };
+}
+
+/** The Prompt API wants every non-text input type the session will see declared up front. */
+function expectedInputs(messages: ChatMessage[]) {
+  const image = messages.some((m) => m.images?.length);
+  const audio = messages.some((m) => m.files?.some((f) => f.mimeType === "audio/wav"));
+  if (!image && !audio) return {};
+  return { expectedInputs: [{ type: "text" }, ...(image ? [{ type: "image" }] : []), ...(audio ? [{ type: "audio" }] : [])] };
 }
 
 export class NanoEngine implements LocalEngine {
@@ -53,12 +67,11 @@ export class NanoEngine implements LocalEngine {
   async *generate(messages: ChatMessage[], opts: GenerateOptions, signal: AbortSignal): AsyncGenerator<string, Usage> {
     const initialPrompts = messages.slice(0, -1).map(toNative);
     const last = messages[messages.length - 1];
-    const images = messages.some((m) => m.images?.length);
     opts.onTrace?.({
       engine: this.id,
       request: {
-        create: { initialPrompts, temperature: opts.temperature, topK: opts.topK, ...(images ? { expectedInputs: [{ type: "text" }, { type: "image" }] } : {}) },
-        promptStreaming: last.images?.length ? [toNative(last)] : last.content,
+        create: { initialPrompts, temperature: opts.temperature, topK: opts.topK, ...expectedInputs(messages) },
+        promptStreaming: multimodal(last) ? [toNative(last)] : last.content,
       },
     });
     const session = await native().create({
@@ -66,11 +79,11 @@ export class NanoEngine implements LocalEngine {
       temperature: opts.temperature,
       topK: opts.topK,
       signal,
-      ...(images ? { expectedInputs: [{ type: "text" }, { type: "image" }] } : {}),
+      ...expectedInputs(messages),
     });
     let out = "";
     try {
-      for await (const chunk of session.promptStreaming(last.images?.length ? [toNative(last)] : last.content, { signal })) {
+      for await (const chunk of session.promptStreaming(multimodal(last) ? [toNative(last)] : last.content, { signal })) {
         out += chunk;
         yield chunk as string;
       }

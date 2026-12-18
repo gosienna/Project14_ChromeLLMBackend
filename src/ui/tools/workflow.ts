@@ -99,7 +99,7 @@ export interface WorkflowHost {
 }
 
 function host(ctx: ToolContext): WorkflowHost {
-  if (!ctx.workflow) throw new Error("Workflow tools work only on a workflow canvas (Workflows → open a workflow)");
+  if (!ctx.workflow) throw new Error("App tools work only on an app canvas (Build → open an app)");
   return ctx.workflow;
 }
 
@@ -117,7 +117,7 @@ function scopeOf(h: WorkflowHost, v: unknown): Scope {
 function blockOf(h: WorkflowHost, v: unknown) {
   const wf = h.get();
   const s = str(v)?.trim() || (h.scope() === GLOBAL ? undefined : h.scope());
-  if (!s) throw new Error("Name the block (id, title or number); this chat is on the whole workflow");
+  if (!s) throw new Error("Name the block (id, title or number); this chat is on the whole app");
   return requireBlock(wf, s);
 }
 
@@ -217,7 +217,7 @@ function lastRunBrief(r: RunRecord) {
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, ...(required.length ? { required } : {}) });
 const SCOPE = { type: "string", description: '"global", "current" (default: the scope this chat is on), or a block id, title or number' };
 const BLOCK = { type: "string", description: "Block id, title or 1-based number (default: the block this chat is on)" };
-const LOCATION = { type: "string", enum: ["", ...BLOCK_LOCATIONS], description: 'Where it runs and shows its UI: "canvas" (under its node), "panel" (the side panel\'s App tab), "tab" (a browser tab of its own, for a block the user keeps open), "page" (in a frame on the web pages pageMatches names, every website when it names none: api.page reads and changes that page); "" = the workflow\'s default' };
+const LOCATION = { type: "string", enum: ["", ...BLOCK_LOCATIONS], description: 'Where it runs and shows its UI: "canvas" (under its node), "panel" (the side panel\'s App tab), "tab" (a browser tab of its own, for a block the user keeps open), "page" (in a frame on the web pages pageMatches names, every website when it names none: api.page reads and changes that page); "" = the app\'s default' };
 const PAGE_ARGS = {
   pageMatches: { type: "array", items: { type: "string" }, description: 'Location "page": URL patterns of the pages it starts on, e.g. ["https://example.com/*", "https://*.shop.com/orders/*"]; [] (the default): every website, for general tools such as translate or summarize. Prefer patterns when the task is about particular sites. Changing them switches the block off until the user switches it on again (its settings: Active on pages, plus Grant access for the sites).' },
   pageStart: { type: "string", enum: ["button", "auto"], description: 'button (default): a small launcher on the page until the user clicks it; auto: starts as the page loads' },
@@ -280,7 +280,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Describe the open workflow: blocks in run order (mode, what each runs, what it shows (ui), where it runs (location) and runs now, backend, start URL, private components, variables with their I/O, last run with its error lines, errorsNow: errors a block running on this page reported) and the global components and variables.",
+    description: "Describe the open app: blocks in run order (mode, what each runs, what it shows (ui), where it runs (location) and runs now, backend, start URL, private components, variables with their I/O, last run with its error lines, errorsNow: errors a block running on this page reported) and the global components and variables.",
     inputSchema: obj({}),
     run: (_args, ctx) => {
       const h = host(ctx);
@@ -305,7 +305,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Change the workflow: name, description, where its blocks run unless a block says otherwise (blockLocation: canvas, panel or tab; default panel), and workflow-wide LLM roles (llms) that every block inherits unless it sets its own.",
+    description: "Change the app: name, description, where its blocks run unless a block says otherwise (blockLocation: canvas, panel or tab; default panel), and app-wide LLM roles (llms) that every block inherits unless it sets its own.",
     inputSchema: obj({
       llms: LLMS,
       name: { type: "string" },
@@ -332,7 +332,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     group: "workflow",
     confirm: false,
     defaultEnabled: true,
-    description: "Add a block to the workflow. It is connected to run after `after` (default: the last block). Then write its code: a private main.js (headless) or index.html (a UI), and its I/O variables (var_define with io).",
+    description: "Add a block to the app. It is connected to run after `after` (default: the last block). Then write its code: a private main.js (headless) or index.html (a UI), and its I/O variables (var_define with io).",
     inputSchema: obj(
       {
         title: { type: "string", description: "Short title, e.g. \"Log in to site A\", \"World clock\"" },
@@ -369,7 +369,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
       title: { type: "string" },
       instruction: { type: "string" },
       mode: MODE,
-      backend: { type: "string", description: "Backend id (from llm_backends); empty = inherit the workflow default" },
+      backend: { type: "string", description: "Backend id (from llm_backends); empty = inherit the app default" },
       llms: LLMS,
       startUrl: { type: "string", description: "http(s) URL" },
       closeTabsAfter: { type: "boolean" },
@@ -553,12 +553,12 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     run: async (args, ctx) => {
       const h = host(ctx);
       const wf = h.get();
-      if (wf.untrusted) throw new Error("This workflow was imported: the user reviews its code and clicks Allow scripts first");
+      if (wf.untrusted) throw new Error("This app was imported: the user reviews its code and clicks Allow scripts first");
       const block = blockOf(h, args.block);
       if (block.location !== "page") throw new Error('This block doesn\'t run on web pages: set its location to "page" first (block_update)');
       if (!block.page) throw new Error('This block has no page settings: set its location to "page" (block_update)');
       if (!blockEntry(block)) throw new Error("This block has nothing to run yet: write its index.html or main.js first");
-      if (!h.askPageAccess) throw new Error("Switching page blocks on needs the workflow page");
+      if (!h.askPageAccess) throw new Error("Switching page blocks on needs the canvas page");
       const declinedAt = declined.get(block.id);
       if (declinedAt && Date.now() - declinedAt < 60_000) throw new Error("The user just declined: don't ask again unless they ask you to. They can switch it on in the block's settings (Active on pages).");
       const reason = (str(args.reason) ?? "").trim().slice(0, 300);
@@ -626,7 +626,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     confirm: false,
     defaultEnabled: true,
     description:
-      "Run workflow tests: the *.test.js script components of a scope (global: the global ones and every block's), or one file, or test code given inline. Tests run blocks off-screen (t.block, then t.click, t.type, t.waitFor, t.text, t.outline for a UI; t.setInput / t.output for its I/O; t.done for a once block's output) and modules (t.module, t.tool) with the api faked (writes thrown away, api.llm and tools answer only what the test mocks; a mocked api.llm still fails where the real one would before the model: a bad argument, an image it can't read, or images for a backend of the block that reads text only). Returns { passed, failed, total, results: [{ file, scope, name, status: pass|fail|error, ms, error, appErrors, logs }] }; each error says the component, line and source line where it happened, so fix that and run again; logs have an \"error: api.<method>: …\" line for every failed api call, even one the code caught.",
+      "Run app tests: the *.test.js script components of a scope (global: the global ones and every block's), or one file, or test code given inline. Tests run blocks off-screen (t.block, then t.click, t.type, t.waitFor, t.text, t.outline for a UI; t.setInput / t.output for its I/O; t.done for a once block's output) and modules (t.module, t.tool) with the api faked (writes thrown away, api.llm and tools answer only what the test mocks; a mocked api.llm still fails where the real one would before the model: a bad argument, an image it can't read, or images for a backend of the block that reads text only). Returns { passed, failed, total, results: [{ file, scope, name, status: pass|fail|error, ms, error, appErrors, logs }] }; each error says the component, line and source line where it happened, so fix that and run again; logs have an \"error: api.<method>: …\" line for every failed api call, even one the code caught.",
     inputSchema: obj({
       scope: SCOPE,
       file: { type: "string", description: "Run only this test file (component name)" },
@@ -635,7 +635,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     }),
     run: async (args, ctx) => {
       const h = host(ctx);
-      if (!h.runTests) throw new Error("Tests run on the workflow canvas");
+      if (!h.runTests) throw new Error("Tests run on the app canvas");
       return h.runTests({
         scope: scopeOf(h, args.scope),
         ...(str(args.file) ? { file: str(args.file) } : {}),
@@ -650,7 +650,7 @@ export const WORKFLOW_TOOLS: BuiltinTool[] = [
     confirm: false,
     defaultEnabled: true,
     description:
-      "Create a variable, or change its definition. Variables are small named JSON values the workflow uses and the user watches live: key URLs, ids, counters, status. A block's I/O are its variables: io \"input\" (the user types it in the block's Work card, or another block sets it) and io \"output\" (the block writes it; the card shows it live). type says how the card shows and edits it: text, longtext, number, boolean, select (with options), json, image (a file name or data:image URL). kind \"dynamic\" (default) goes back to `initial` each time its block runs (global ones: each time the whole workflow runs); \"persistent\" keeps its value (use it for inputs the user sets once). Blocks read them with api.in / api.vars.get and write them with api.out / api.vars.set; live blocks react with api.vars.watch.",
+      "Create a variable, or change its definition. Variables are small named JSON values the app uses and the user watches live: key URLs, ids, counters, status. A block's I/O are its variables: io \"input\" (the user types it in the block's Work card, or another block sets it) and io \"output\" (the block writes it; the card shows it live). type says how the card shows and edits it: text, longtext, number, boolean, select (with options), json, image (a file name or data:image URL). kind \"dynamic\" (default) goes back to `initial` each time its block runs (global ones: each time the whole app runs); \"persistent\" keeps its value (use it for inputs the user sets once). Blocks read them with api.in / api.vars.get and write them with api.out / api.vars.set; live blocks react with api.vars.watch.",
     inputSchema: obj(
       {
         name: { type: "string", description: "e.g. timezone, text, suggestions, loginUrl, status" },
@@ -791,7 +791,7 @@ function moduleTools(): BuiltinTool[] {
       confirm: false,
       defaultEnabled: true,
       description:
-        "The module bank: JavaScript libraries (three.js, PDF.js, Chart.js…) stored in the extension, and which ones this workflow has active. An active module's global (THREE, pdfjsLib…) is preloaded in every block (also: `await api.module(name)`), and its tools are offered to you and to api.tool().",
+        "The module bank: JavaScript libraries (three.js, PDF.js, Chart.js…) stored in the extension, and which ones this app has active. An active module's global (THREE, pdfjsLib…) is preloaded in every block (also: `await api.module(name)`), and its tools are offered to you and to api.tool().",
       inputSchema: obj({}),
       run: async (_args, ctx) => {
         const active = activeModules(host(ctx).get());
@@ -804,7 +804,7 @@ function moduleTools(): BuiltinTool[] {
       group: "workflow",
       confirm: false,
       defaultEnabled: true,
-      description: "Use a module from the bank in this workflow: its global is preloaded in every block, and its tools become available (from your next message).",
+      description: "Use a module from the bank in this app: its global is preloaded in every block, and its tools become available (from your next message).",
       inputSchema: obj({ name: { type: "string" } }, ["name"]),
       run: async (args, ctx) => {
         const h = host(ctx);
@@ -821,7 +821,7 @@ function moduleTools(): BuiltinTool[] {
       group: "workflow",
       confirm: false,
       defaultEnabled: true,
-      description: "Stop using a module in this workflow (it stays in the bank).",
+      description: "Stop using a module in this app (it stays in the bank).",
       inputSchema: obj({ name: { type: "string" } }, ["name"]),
       run: async (args, ctx) => {
         const h = host(ctx);

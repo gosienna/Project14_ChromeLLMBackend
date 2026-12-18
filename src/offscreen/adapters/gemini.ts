@@ -31,8 +31,9 @@ function geminiContents(messages: ChatMessage[]): Array<{ role: string; parts: P
       out.push({
         role: m.role === "assistant" ? "model" : "user",
         parts: [
+          ...(m.files ?? []).map((f) => ({ inlineData: { mimeType: f.mimeType, data: f.data } })),
           ...(m.images ?? []).map((i) => ({ inlineData: { mimeType: i.mimeType, data: i.data } })),
-          ...(m.content || !m.images?.length ? [{ text: m.content }] : []),
+          ...(m.content || !(m.images?.length || m.files?.length) ? [{ text: m.content }] : []),
         ],
       });
     }

@@ -6,7 +6,7 @@
 // (presence.ts). Its saves merge with the workflow tab's (sync.ts).
 
 import { h } from "../dom";
-import { panelHref } from "../embed";
+import { editWorkflow, panelHref } from "../embed";
 import { appIcon } from "./app-meta";
 import { backendOptions, LlmClient, type BackendOption } from "../llm-client";
 import { seedBuiltins } from "../tools/registry";
@@ -55,7 +55,7 @@ async function updateBackendNote() {
   backendNote.hidden = !missing.length;
   backendNote.replaceChildren(
     `${missing.map((m) => m.id).join(", ")} ${missing.length === 1 ? "isn't" : "aren't"} ready here, so its LLM calls will fail. `,
-    h("a", { href: workflowTabUrl(wfId) }, "Turn on or use defaults in the workflow tab"));
+    h("a", { href: workflowTabUrl(wfId) }, "Turn on or use defaults in the editor tab"));
 }
 const slot = h("div", { class: "wf-block-view-slot" });
 const cardBox = h("div", { class: "wf-block-view-card" });
@@ -86,21 +86,25 @@ function render() {
   const b = block();
   if (!b) {
     runtime?.stop();
-    app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, "This block is no longer in the workflow."), h("a", { href: workflowTabUrl(wfId) }, "Open the workflow")));
+    app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, "This block is no longer in the app."), h("a", { href: workflowTabUrl(wfId) }, "Open the app")));
     return;
   }
   document.title = appMode ? wf.name : `${b.title} · ${wf.name}`;
-  titleEl.textContent = appMode ? wf.name || "Untitled workflow" : b.title;
+  titleEl.textContent = appMode ? wf.name || "Untitled app" : b.title;
   const live = blockMode(b) === "live";
   const frame = runtime.runner.get(b.id);
   const running = state !== "idle";
   stateEl.textContent = state === "waiting" ? "waiting for you" : state === "live" ? "live" : running ? "running" : b.lastRun ? `last run: ${b.lastRun.status}` : "not run";
   stateEl.className = `wf-badge wf-status-${running ? state : (b.lastRun?.status ?? "none")}`;
-  const moveBtn = (loc: BlockLocation) => h("button", { type: "button", title: `Stop it here and run it in the workflow tab's ${loc === "canvas" ? "canvas" : "side panel"} (it restarts)`, onclick: () => void moveTo(loc) }, `To ${LOCATION_LABEL[loc].toLowerCase()}`);
+  const moveBtn = (loc: BlockLocation) => h("button", { type: "button", title: `Stop it here and run it in the editor tab's ${loc === "canvas" ? "canvas" : "side panel"} (it restarts)`, onclick: () => void moveTo(loc) }, `To ${LOCATION_LABEL[loc].toLowerCase()}`);
   const runStop = running
     ? h("button", { type: "button", class: "danger", onclick: () => runtime.stopBlock(b.id) }, "Stop")
     : h("button", { type: "button", class: "primary", disabled: !blockEntry(b) || !!wf.untrusted, onclick: () => void run() }, live ? "Start" : appMode && b.lastRun ? "Run again" : "Run");
-  if (appMode) actions.replaceChildren(runStop, h("a", { href: panelHref(`workflow.html?id=${encodeURIComponent(wfId)}`), class: "small" }, "Edit"));
+  // In the side panel the canvas opens in the Workflows view: the My apps view shows only My apps and its apps.
+  if (appMode) actions.replaceChildren(runStop, h("a", { href: `workflow.html?id=${encodeURIComponent(wfId)}`, class: "small", onclick: (e: Event) => {
+    e.preventDefault();
+    void editWorkflow(wfId);
+  } }, "Edit"));
   else actions.replaceChildren(
     runStop,
     moveBtn("canvas"),
@@ -108,8 +112,8 @@ function render() {
     rolesButton({ wf: () => wf, options: () => backends, fallback: () => fallbackBackend(backends), commit }, b.id, "tab"));
   banner.hidden = !wf.untrusted;
   banner.textContent = !wf.untrusted ? "" : appMode
-    ? "This workflow isn't installed yet: go back to My apps and review it first."
-    : "This workflow was imported: nothing runs until its scripts are allowed in the workflow tab (Run tab → Allow scripts).";
+    ? "This app isn't installed yet: go back to My apps and review it first."
+    : "This app was imported: nothing runs until its scripts are allowed in the editor tab (Run tab → Allow scripts).";
   const showFrame = !!frame && frame.kind === "html" && blockUi(b) === "custom";
   slot.hidden = !showFrame;
   if (!card) card = new IoCard(cardHost(() => wf, commit), b.id);
@@ -118,7 +122,7 @@ function render() {
   const showCard = !showFrame && !card.empty;
   if (showCard && card.element.parentElement !== cardBox) cardBox.replaceChildren(card.element);
   cardBox.hidden = !showCard;
-  statusEl.textContent = showFrame || showCard ? "" : !blockEntry(b) ? "Nothing to run yet: give the block a main.js or an index.html in the workflow tab." : running ? "Running (it has no UI and no inputs or outputs)." : hasOwnUi(b) ? "Run it to show its UI." : "No inputs or outputs: give it variables with io input / output in the workflow tab.";
+  statusEl.textContent = showFrame || showCard ? "" : !blockEntry(b) ? "Nothing to run yet: give the block a main.js or an index.html in the editor tab." : running ? "Running (it has no UI and no inputs or outputs)." : hasOwnUi(b) ? "Run it to show its UI." : "No inputs or outputs: give it variables with io input / output in the editor tab.";
   const errs = frame?.errors ?? [];
   errorsEl.hidden = !errs.length;
   errorsEl.textContent = errs.slice(-3).join("\n");
@@ -167,11 +171,11 @@ async function moveTo(loc: BlockLocation) {
 }
 
 async function start() {
-  if (!wfId || !blockId) throw new Error("No workflow or block in the address");
+  if (!wfId || !blockId) throw new Error("No app or block in the address");
   const loaded = await getWorkflow(wfId);
-  if (!loaded) throw new Error("This workflow doesn't exist (it may have been deleted)");
+  if (!loaded) throw new Error("This app doesn't exist (it may have been deleted)");
   wf = loaded;
-  if (!block()) throw new Error("This block is no longer in the workflow");
+  if (!block()) throw new Error("This block is no longer in the app");
   sync = new WorkflowSync(wf, {
     status: (text, error) => {
       saveState.textContent = text;
@@ -225,7 +229,7 @@ async function start() {
     if (c.id !== wf.id || c.source === TAB_ID) return;
     if (c.deleted) {
       runtime.stop();
-      app.replaceChildren(h("p", { class: "warn" }, "This workflow was deleted."));
+      app.replaceChildren(h("p", { class: "warn" }, "This app was deleted."));
       return;
     }
     void sync.pull();
@@ -244,7 +248,7 @@ async function start() {
     h("header", { class: "wf-head row" },
       appMode
         ? h("a", { href: panelHref("apps.html"), class: "small", title: "Back to My apps" }, "← My apps")
-        : h("a", { href: workflowTabUrl(wfId), class: "small", title: "Open the workflow" }, `← ${wf.name}`),
+        : h("a", { href: workflowTabUrl(wfId), class: "small", title: "Open the app" }, `← ${wf.name}`),
       appMode ? h("span", { class: "wf-app-icon", "aria-hidden": "true" }, appIcon(wf)) : null,
       titleEl,
       stateEl,
@@ -276,4 +280,4 @@ async function start() {
   }
 }
 
-start().catch((e) => app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, String((e as Error).message ?? e)), h("a", { href: workflowTabUrl(wfId) }, "← The workflow"))));
+start().catch((e) => app.replaceChildren(h("div", { class: "options" }, h("p", { class: "warn" }, String((e as Error).message ?? e)), h("a", { href: workflowTabUrl(wfId) }, "← The app"))));

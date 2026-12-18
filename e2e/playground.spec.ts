@@ -40,6 +40,91 @@ test("playground chats with the local backend and sends images", async ({ contex
   expect(JSON.stringify(usage)).not.toContain("what is this");
 });
 
+/** A one-page PDF whose page says `text`, with a correct xref table. */
+function pdfWith(text: string): Buffer {
+  const objs = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    "",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  const stream = `BT /F1 12 Tf 20 50 Td (${text}) Tj ET`;
+  objs[3] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objs.forEach((o, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
+/** A short 8 kHz mono WAV (a quiet tone): the chat re-encodes it to 16 kHz. */
+function wav(): Buffer {
+  const n = 4000;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24); b.writeUInt32LE(16000, 28);
+  b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(Math.sin(i / 4) * 3000), 44 + i * 2);
+  return b;
+}
+
+test("playground attaches text, SVG, PDF and audio", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extId}/ui/playground.html`);
+  await expect(page.locator(".pg-head")).toContainText("on dummy");
+  const message = page.getByLabel("Message", { exact: true });
+  const replies = page.locator(".pg-assistant .pg-text");
+  const file = page.locator('input[type="file"]');
+
+  await file.setInputFiles([
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hello from a text file") },
+    { name: "logo.svg", mimeType: "image/svg+xml", buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>') },
+    { name: "doc.pdf", mimeType: "application/pdf", buffer: pdfWith("Quarterly numbers") },
+    { name: "tone.wav", mimeType: "audio/wav", buffer: wav() },
+  ]);
+  const chips = page.locator(".pg-tray .pg-chip");
+  await expect(chips).toHaveCount(4);
+  await expect(chips.nth(2)).toContainText("1 p · sent as PDF");
+  await expect(chips.nth(3)).toContainText("0:01");
+  await expect(page.locator(".pg-tray .warn")).toHaveCount(0);
+  await message.fill("what are these");
+  await message.press("Enter");
+  // Text files go inline; the echo engine reads PDFs and audio, so they go as their own parts.
+  await expect(replies.nth(0)).toContainText('<file name="notes.txt">');
+  await expect(replies.nth(0)).toContainText("hello from a text file");
+  await expect(replies.nth(0)).toContainText("<circle r=\"4\"/>");
+  await expect(replies.nth(0)).toContainText("what are these [application/pdf, audio/wav]");
+  await expect(page.locator(".pg-user .pg-chip")).toHaveCount(3);
+  await expect(page.locator(".pg-user audio")).toHaveCount(1);
+  await expect(page.locator(".pg-user")).not.toContainText("hello from a text file");
+
+  // A backend that can't read PDFs gets the text pdf.js found; one that can't hear audio warns.
+  await file.setInputFiles([
+    { name: "doc.pdf", mimeType: "application/pdf", buffer: pdfWith("Quarterly numbers") },
+    { name: "tone.wav", mimeType: "audio/wav", buffer: wav() },
+  ]);
+  await expect(chips).toHaveCount(2);
+  await page.evaluate(() => (globalThis as any).__attachments.setAccepts(["text"]));
+  await expect(chips.nth(0)).toContainText("sent as text");
+  await expect(page.locator(".pg-tray .warn")).toContainText("can't hear audio");
+  await page.locator(".pg-tray .pg-chip").nth(1).getByRole("button", { name: "Remove tone.wav" }).click();
+  await message.fill("summarize");
+  await message.press("Enter");
+  await expect(replies.nth(1)).toContainText('<file name="doc.pdf" pages="1">');
+  await expect(replies.nth(1)).toContainText("Quarterly numbers");
+  await expect(replies.nth(1)).not.toContainText("application/pdf");
+
+  await file.setInputFiles({ name: "x.zip", mimeType: "application/zip", buffer: Buffer.from("PK") });
+  await expect(page.locator(".pg-note")).toContainText("the chat takes images");
+});
+
 test("playground shows a reasoning model's thinking apart from the answer", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();

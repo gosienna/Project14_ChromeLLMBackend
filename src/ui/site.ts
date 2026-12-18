@@ -83,7 +83,7 @@ async function render() {
   };
   app.append(h("p", { class: "small actions panel-hide" },
     h("a", { href: "#", onclick: go("playground", "playground.html") }, "Playground"), " · ",
-    h("a", { href: "#", onclick: go("workflows", "workflows.html") }, "Workflows"), " · ",
+    h("a", { href: "#", onclick: go("workflows", "workflows.html") }, "Build"), " · ",
     h("a", { href: "#", onclick: go("settings", "options.html") }, "Settings, models and usage")));
 }
 
@@ -110,16 +110,17 @@ async function pageBlocks(tabId: number): Promise<HTMLElement | null> {
     setTimeout(() => void refresh(), 300);
   };
   return h("div", { class: "card stack" },
-    h("p", {}, h("strong", {}, "Workflow blocks on this page")),
+    h("p", {}, h("strong", {}, "App blocks on this page")),
     ...list.map((b) =>
       h("div", { class: "row" },
         h("span", {}, b.title),
         h("span", { class: "small muted" }, b.running ? "running" : "not started"),
         h("span", { class: "pg-spacer" }),
+        // Stop switches it off for every page: a page block that is on would start again by itself.
         b.running
-          ? h("button", { class: "small", title: "Stop it on this tab; it starts again when the page reloads", onclick: act("page-overlay:stop", b) }, "Stop")
+          ? h("button", { class: "danger small", title: "Stop it and switch it off for every page, so reloads and new URLs don't start it; switch it on again in its settings (Active on pages)", onclick: off(b) }, "Stop")
           : h("button", { class: "primary small", onclick: act("page-overlay:start", b) }, "Start"),
-        h("button", { class: "danger small", title: "Stop it and switch it off for every page, so reloads and new URLs don't start it; switch it on again in its settings (Active on pages)", onclick: off(b) }, "Turn off"))));
+        b.running ? "" : h("button", { class: "danger small", title: "Switch it off for every page, so reloads and new URLs don't start it; switch it on again in its settings (Active on pages)", onclick: off(b) }, "Turn off"))));
 }
 
 // Follow the active tab of this window: switching tabs, or the tab going to another address.

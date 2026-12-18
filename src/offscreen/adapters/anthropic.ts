@@ -51,10 +51,13 @@ function anthropicMessages(messages: ChatMessage[]): Array<{ role: string; conte
     } else {
       out.push({
         role: m.role,
-        // Images go before the text, as Anthropic recommends; empty text blocks are rejected.
-        content: m.images?.length
+        // Documents and images go before the text, as Anthropic recommends; empty text blocks are rejected.
+        // Claude reads no audio: the host refuses it before it gets here.
+        content: m.images?.length || m.files?.length
           ? [
-              ...m.images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mimeType, data: i.data } })),
+              ...(m.files ?? []).filter((f) => f.mimeType === "application/pdf")
+                .map((f) => ({ type: "document", source: { type: "base64", media_type: f.mimeType, data: f.data }, title: f.name })),
+              ...(m.images ?? []).map((i) => ({ type: "image", source: { type: "base64", media_type: i.mimeType, data: i.data } })),
               ...(m.content ? [{ type: "text", text: m.content }] : []),
             ]
           : m.content,

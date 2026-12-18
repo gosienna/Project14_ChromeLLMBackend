@@ -61,10 +61,13 @@ export const openAICompatAdapter: Adapter = (cfg, messages, opts, signal, fetchI
         ...(opts.tools?.length && opts.toolChoice !== "none" ? { tools: openAITools(opts.tools) } : {}),
         messages: messages.map((m) => ({
           role: m.role,
-          content: m.images?.length
+          content: m.images?.length || m.files?.length
             ? [
                 ...(m.content ? [{ type: "text", text: m.content }] : []),
-                ...m.images.map((i) => ({ type: "image_url", image_url: { url: dataUrl(i) } })),
+                ...(m.images ?? []).map((i) => ({ type: "image_url", image_url: { url: dataUrl(i) } })),
+                ...(m.files ?? []).map((f) => f.mimeType === "audio/wav"
+                  ? { type: "input_audio", input_audio: { data: f.data, format: "wav" } }
+                  : { type: "file", file: { filename: f.name, file_data: dataUrl(f) } }),
               ]
             : m.toolCalls?.length && !m.content ? null : m.content,
           ...openAIToolFields(m),

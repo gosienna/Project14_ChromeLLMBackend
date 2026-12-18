@@ -36,7 +36,7 @@ export function splitSystem(messages: ChatMessage[]): { system: string; rest: Ch
   return { system, rest: messages.filter((m) => m.role !== "system") };
 }
 
-export const dataUrl = (img: ImageInput) => `data:${img.mimeType};base64,${img.data}`;
+export const dataUrl = (img: { mimeType: string; data: string }) => `data:${img.mimeType};base64,${img.data}`;
 
 /** Wrap the adapter's stream so aborts surface as AbortError rather than fetch internals. */
 export async function* guard<R>(signal: AbortSignal, gen: AsyncGenerator<string, R>): AsyncGenerator<string, R> {

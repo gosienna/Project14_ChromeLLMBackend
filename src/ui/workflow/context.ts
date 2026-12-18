@@ -89,7 +89,7 @@ export class ChatContext {
       if (backendStale || toolsStale) {
         lines.push(h("div", { class: "muted" }, `${backendStale ? `The backend is now ${src.backend}` : "The enabled tools changed"}; the next message starts a new session with the current context.`));
       } else if (promptStale) {
-        lines.push(h("div", { class: "warn-text" }, "The workflow changed since this session started; the model still sees the older summary below. ",
+        lines.push(h("div", { class: "warn-text" }, "The app changed since this session started; the model still sees the older summary below. ",
           h("button", { type: "button", class: "small", onclick: () => {
             src.renew();
             void this.render();

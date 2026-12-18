@@ -148,18 +148,18 @@ function card(wf: Workflow) {
 
 async function render() {
   const all = await listWorkflows();
-  list.replaceChildren(...(all.length ? all.map(card) : [h("p", { class: "muted" }, "No workflows yet. Create one, or import a .workflow.json file someone shared.")]));
+  list.replaceChildren(...(all.length ? all.map(card) : [h("p", { class: "muted" }, "No apps yet. Create one, or import a .workflow.json file someone shared.")]));
 }
 
 app.append(
   h("header", { class: "stack" },
     h("div", { class: "row" }, modeTabs("workflows"), h("span", { class: "pg-spacer" }), h("a", { href: "options.html", class: "small panel-hide" }, "Settings")),
-    h("h1", {}, "Workflows"),
+    h("h1", {}, "Build"),
     workflowsTabs("list"),
     h("p", { class: "muted small" },
-      "A workflow is a canvas of blocks. Each block has its own scripts, datasets, HTML and CSS, and can open tabs, use the browser tools and call the LLM; global components are shared by every block. Build them by chatting with the model, run them, and export them as one file to share."),
+      "An app is a canvas of blocks. Each block has its own scripts, datasets, HTML and CSS, and can open tabs, use the browser tools and call the LLM; global components are shared by every block. Build them by chatting with the model, run them, and export them as one file to share."),
     h("div", { class: "row" },
-      h("button", { type: "button", class: "primary", onclick: () => void create() }, "New workflow")),
+      h("button", { type: "button", class: "primary", onclick: () => void create() }, "New app")),
     addBox,
     note),
   list,

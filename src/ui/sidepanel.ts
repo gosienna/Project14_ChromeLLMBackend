@@ -12,7 +12,7 @@ const VIEWS = [
   { id: "apps", label: "My apps", page: "apps.html" },
   { id: "site", label: "Site", page: "site.html" },
   { id: "playground", label: "Playground", page: "playground.html" },
-  { id: "workflows", label: "Workflows", page: "workflows.html" },
+  { id: "workflows", label: "Build", page: "workflows.html" },
   { id: "skills", label: "Skills", page: "skills.html" },
   { id: "settings", label: "Settings", page: "options.html" },
 ] as const;
@@ -38,8 +38,21 @@ function frameFor(id: ViewId): HTMLIFrameElement {
   return frame;
 }
 
+/** Whether a My apps frame is on its own pages: My apps, or an app it opened (`&app=1`). */
+function onAppsPage(frame: HTMLIFrameElement): boolean {
+  try {
+    const url = new URL(frame.contentWindow?.location.href ?? frame.src, location.href);
+    return /\/apps\.html$/.test(url.pathname) || (/\/workflow\.html$/.test(url.pathname) && url.searchParams.get("app") === "1");
+  } catch {
+    return true;
+  }
+}
+
 function show(id: ViewId) {
   current = id;
+  // The My apps view shows only My apps and its apps: anything else goes back to My apps.
+  const apps = frames.get("apps");
+  if (id === "apps" && apps && !onAppsPage(apps)) apps.src = "apps.html?panel=1";
   sessionStorage.setItem("sp-view", id);
   const shown = frameFor(id);
   for (const [v, f] of frames) f.hidden = f !== shown;
@@ -65,9 +78,31 @@ for (const v of VIEWS) {
 }
 nav.append(h("span", { class: "pg-spacer" }), h("button", { type: "button", class: "sp-tab", title: "Open this view in a browser tab", onclick: () => void openInTab() }, "Open in tab ↗"));
 
+/**
+ * My apps' Edit: the Workflows view with that workflow's canvas. A canvas of the same workflow
+ * already there stays as it is; without developer mode there is no Workflows view, so a tab.
+ */
+function editWorkflow(id: string) {
+  const href = `workflow.html?id=${encodeURIComponent(id)}`;
+  if (!visible("workflows")) return void chrome.tabs.create({ url: chrome.runtime.getURL(`ui/${href}`) });
+  const frame = frameFor("workflows");
+  let there: URL | null = null;
+  try {
+    there = new URL(frame.contentWindow?.location.href ?? frame.src, location.href);
+  } catch {}
+  const same = !!there && /\/workflow\.html$/.test(there.pathname) && there.searchParams.get("id") === id && !there.searchParams.has("block");
+  if (!same) frame.src = `${href}&panel=1`;
+  show("workflows");
+}
+
 // Framed pages ask for a view (the Site view's links, the playground's Edit skills, for instance).
 window.addEventListener("message", (e) => {
   if (e.origin !== location.origin || !e.source || ![...frames.values()].some((f) => f.contentWindow === e.source)) return;
+  const data = e.data as { type?: string; id?: unknown };
+  if (data?.type === "panel:edit-workflow") {
+    if (typeof data.id === "string" && data.id.length > 0 && data.id.length <= 200) editWorkflow(data.id);
+    return;
+  }
   const view = (e.data as { type?: string; view?: string })?.type === "panel:view" ? e.data.view : null;
   if (VIEWS.some((v) => v.id === view) && visible(view as ViewId)) show(view as ViewId);
 });

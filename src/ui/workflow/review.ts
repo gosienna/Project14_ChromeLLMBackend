@@ -67,16 +67,16 @@ export async function reviewWorkflow(wf: Workflow): Promise<ReviewChoice> {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") void done("later"); };
     document.addEventListener("keydown", onKey);
     const install = h("button", { type: "button", class: "primary", onclick: () => void done("installed") }, "Install & open");
-    const overlay = h("div", { class: "wf-modal", role: "dialog", "aria-modal": "true", "aria-label": "Review workflow" },
+    const overlay = h("div", { class: "wf-modal", role: "dialog", "aria-modal": "true", "aria-label": "Review app" },
       h("div", { class: "card stack wf-modal-box wf-review" },
-        h("strong", { class: "wf-review-title" }, wf.name || "Untitled workflow"),
+        h("strong", { class: "wf-review-title" }, wf.name || "Untitled app"),
         wf.description ? h("p", { class: "small" }, wf.description) : null,
         h("p", { class: "small muted" }, `${s.blocks} block${s.blocks === 1 ? "" : "s"} · ${s.scripts} script${s.scripts === 1 ? "" : "s"} written by the file's author`),
         needs.childElementCount ? h("div", {}, h("p", { class: "small" }, "It uses:"), needs) : h("p", { class: "small" }, "It uses no models, tools or websites."),
         missing.length ? h("p", { class: "small warn-text" }, `${missing.length === 1 ? "One model isn't" : `${missing.length} models aren't`} ready here. When it opens you can turn ${missing.length === 1 ? "it" : "them"} on or use your own default instead.`) : null,
         h("p", { class: "small" },
           s.scripts
-            ? "Install only workflows from people you trust. Its scripts run in a sandbox with no access to your keys or other extensions' data, but they can use the models and tools above."
+            ? "Install only apps from people you trust. Its scripts run in a sandbox with no access to your keys or other extensions' data, but they can use the models and tools above."
             : "It has no scripts."),
         h("div", { class: "row" },
           install,

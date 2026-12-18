@@ -196,7 +196,7 @@ describe("workflow file", () => {
       return () => importWorkflow(JSON.stringify(f));
     };
     expect(() => importWorkflow("not json")).toThrow(/JSON/);
-    expect(bad((f) => (f.format = "other"))).toThrow(/not a workflow/);
+    expect(bad((f) => (f.format = "other"))).toThrow(/not an app/);
     expect(bad((f) => (f.version = 3))).toThrow(/version/);
     expect(bad((f) => (f.apiKey = "sk-1"))).toThrow(/Unknown field/);
     expect(bad((f) => (f.workflow.blocks[0].lastRun = {}))).toThrow(/Unknown field/);
@@ -271,7 +271,7 @@ describe("block file", () => {
     expect(() => importBlock(JSON.stringify({ ...file, block: { ...file.block, lastRun: {} } }))).toThrow(/Unknown field/);
     expect(() => importBlock(JSON.stringify({ ...file, untrusted: false }))).toThrow(/Unknown field/);
     expect(() => importBlock(JSON.stringify({ ...file, version: 3 }))).toThrow(/version/);
-    expect(() => importBlock(JSON.stringify(exportWorkflow(wf)))).toThrow(/whole workflow/);
+    expect(() => importBlock(JSON.stringify(exportWorkflow(wf)))).toThrow(/whole app/);
     expect(() => importWorkflow(JSON.stringify(file))).toThrow(/block file/);
   });
 

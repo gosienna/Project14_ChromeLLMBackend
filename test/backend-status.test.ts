@@ -65,7 +65,7 @@ describe("rewriting missing backends", () => {
 
   it("lists every use", () => {
     const { w, a } = wf();
-    expect(backendUses(w).map((u) => u.where)).toEqual(["Workflow default", "Workflow · role qa", 'Block "A" · backend', 'Block "A" · role extract', 'Block "A" · role fast', 'Block "B" · backend']);
+    expect(backendUses(w).map((u) => u.where)).toEqual(["App default", "App · role qa", 'Block "A" · backend', 'Block "A" · role extract', 'Block "A" · role fast', 'Block "B" · backend']);
     expect(backendUses(w, new Set([a.id])).length).toBe(3);
   });
 

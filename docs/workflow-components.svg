@@ -22,8 +22,8 @@
   </defs>
 
   <rect width="1280" height="1188" fill="#f8fafc"/>
-  <text x="20" y="34" class="title">Workflow components: blocks</text>
-  <text x="20" y="54" class="sub">Everything a workflow does is written as named components. A block runs code (main.js) or a UI (index.html), once or live; its I/O variables are its interface.</text>
+  <text x="20" y="34" class="title">App components: blocks</text>
+  <text x="20" y="54" class="sub">Everything an app does is written as named components. A block runs code (main.js) or a UI (index.html), once or live; its I/O variables are its interface.</text>
 
   <!-- ============ A. Component kinds ============ -->
   <text x="20" y="86" class="h">Component kinds</text>
@@ -55,7 +55,7 @@
 
   <rect x="644" y="98" width="196" height="132" rx="8" fill="#dcfce7" stroke="#16a34a"/>
   <text x="656" y="120" class="k" fill="#15803d">dataset</text>
-  <text x="656" y="140" class="t">JSON the workflow keeps:</text>
+  <text x="656" y="140" class="t">JSON the app keeps:</text>
   <text x="656" y="156" class="t">results, lists, state.</text>
   <text x="656" y="174" class="m">api.data.get("notes")</text>
   <text x="656" y="189" class="m">api.data.set("notes", v)</text>
@@ -88,7 +88,7 @@
   <text x="36" y="332" class="h">Block code</text>
   <text x="126" y="332" class="hs">a block's private main.js · block-doc.ts, blocks.ts</text>
   <text x="36" y="354" class="t">Runs headless in the block's own ui/app-sandbox.html frame, as an async function body. No extension</text>
-  <text x="36" y="370" class="t">APIs: each api.* call is a message the workflow page serves, asks about or refuses, for that frame only.</text>
+  <text x="36" y="370" class="t">APIs: each api.* call is a message the canvas page serves, asks about or refuses, for that frame only.</text>
 
   <rect x="36" y="382" width="578" height="216" rx="6" class="code"/>
   <text x="48" y="400" class="c">// once block "Summarize the page" · main.js</text>
@@ -111,7 +111,7 @@
   <text x="48" y="668" class="m">llm(prompt) roles</text>
   <text x="200" y="668" class="t">backend, or a role (use) = backend · model; skills; images; 30/min live</text>
   <text x="48" y="686" class="m">tool(name, args)</text>
-  <text x="200" y="686" class="t">extension and module tools, never workflow tools; prompts</text>
+  <text x="200" y="686" class="t">extension and module tools, never app tools; prompts</text>
   <text x="200" y="702" class="t">the user unless auto-run is on</text>
   <text x="48" y="720" class="m">in out vars.* watch</text>
   <text x="200" y="720" class="t">variables; watch calls back now and on every change</text>
@@ -131,7 +131,7 @@
   <text x="666" y="332" class="h">Block UI</text>
   <text x="742" y="332" class="hs">a block's private index.html plus its css and scripts · block-doc.ts</text>
   <text x="666" y="354" class="t">composeBlock() inlines the referenced components into one document, shown in the block's frame</text>
-  <text x="666" y="370" class="t">(canvas, App tab, own tab or a web page). It has a real DOM and reaches the workflow only via window.api.</text>
+  <text x="666" y="370" class="t">(canvas, App tab, own tab or a web page). It has a real DOM and reaches the app only via window.api.</text>
 
   <!-- composition -->
   <rect x="666" y="384" width="104" height="26" rx="5" fill="#fff" stroke="#7c3aed"/><text x="718" y="402" class="m" text-anchor="middle">index.html</text>
@@ -173,12 +173,12 @@
   <text x="678" y="762" class="t">View = a preview (api.running false). Frames never move in the DOM (FrameLayer), so a running UI</text>
   <text x="678" y="778" class="t">keeps its state between canvas and panel; moving it to or from its tab restarts it.</text>
   <text x="678" y="796" class="t">"page": on web pages its URL patterns match, once the user switches it on; its UI draws its own</text>
-  <text x="678" y="812" class="t">look in a transparent surface it places (api.page.surface, data-page-drag); never run by Run workflow.</text>
+  <text x="678" y="812" class="t">look in a transparent surface it places (api.page.surface, data-page-drag); never run by Run app.</text>
 
   <g transform="translate(0,18)">
   <!-- ============ C. What a block runs ============ -->
   <text x="20" y="842" class="h">What a block runs</text>
-  <text x="172" y="842" class="hs">its own index.html, else its own main.js; its instruction is text for the user and the workflow chat, never run</text>
+  <text x="172" y="842" class="hs">its own index.html, else its own main.js; its instruction is text for the user and the app chat, never run</text>
 
   <rect x="20" y="856" width="298" height="196" rx="8" fill="#ffffff" stroke="#0284c7" stroke-width="1.5"/>
   <text x="34" y="878" class="b">Once, code</text>
@@ -211,7 +211,7 @@
   <path d="M836,903 L860,903" class="flow"/>
   <rect x="860" y="890" width="72" height="26" rx="5" fill="#f1f5f9" stroke="#64748b"/><text x="896" y="908" class="t" text-anchor="middle">output</text>
   <text x="662" y="940" class="t">Keeps running until stopped: timers</text>
-  <text x="662" y="958" class="t">and listeners. Run workflow starts it</text>
+  <text x="662" y="958" class="t">and listeners. Run app starts it</text>
   <text x="662" y="974" class="t">first. e.g. a clock: api.out("time")</text>
   <text x="662" y="990" class="t">every second in the chosen timezone;</text>
   <text x="662" y="1006" class="t">a grammar check: watch "text",</text>
@@ -233,6 +233,6 @@
   <text x="34" y="1092" class="b">Between blocks</text>
   <text x="34" y="1112" class="t">A once block's output (main.js's return value, or what its UI passes to api.done) becomes api.input of the blocks its edges lead to: one value, or a</text>
   <text x="34" y="1128" class="t">list. Live blocks talk through variables: one writes (api.out / vars.set), another watches. Dynamic variables reset when their block starts</text>
-  <text x="34" y="1144" class="t">(private) or when the whole workflow starts (global); inputs are persistent. Imported workflows run no block until the user clicks Allow scripts.</text>
+  <text x="34" y="1144" class="t">(private) or when the whole app starts (global); inputs are persistent. Imported apps run no block until the user clicks Allow scripts.</text>
   </g>
 </svg>

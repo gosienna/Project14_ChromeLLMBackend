@@ -7,7 +7,7 @@ import { expect, test } from "./fixtures";
 async function newWorkflow(context: BrowserContext, extId: string): Promise<Page> {
   const list = await context.newPage();
   await list.goto(`chrome-extension://${extId}/ui/workflows.html`);
-  const [canvas] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New workflow" }).click()]);
+  const [canvas] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New app" }).click()]);
   await canvas.setViewportSize({ width: 1400, height: 900 });
   await expect(canvas.locator(".wf-canvas")).toBeVisible();
   await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();

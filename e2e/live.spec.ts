@@ -29,7 +29,7 @@ const only = process.env.LIVE_BACKENDS?.split(",").map((s) => s.trim());
 /** Plain answers, workflow tool calls, and a follow-up that needs the history. */
 const PROMPTS: Array<{ kind: string; text: (n: number) => string }> = [
   { kind: "plain", text: (n) => `Turn ${n}: reply with one short sentence saying what 2 + ${n} is. Do not call any tool.` },
-  { kind: "tool-read", text: (n) => `Turn ${n}: call the workflow_get tool once, then say in one sentence how many blocks the workflow has.` },
+  { kind: "tool-read", text: (n) => `Turn ${n}: call the workflow_get tool once, then say in one sentence how many blocks the app has.` },
   { kind: "tool-write", text: (n) => `Turn ${n}: call block_create once to add a block named "Live ${n}" with a one-line description, then confirm in one sentence.` },
   { kind: "history", text: (n) => `Turn ${n}: in one sentence, what was the last thing you did? Do not call any tool.` },
 ];
@@ -74,7 +74,7 @@ async function openCanvas(context: BrowserContext, extId: string, backend: strin
   await list.goto(`chrome-extension://${extId}/ui/workflows.html`);
   // The canvas's default backend when the workflow names none.
   await list.evaluate((b) => localStorage.setItem("playground.backend", b), backend);
-  const [canvas] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New workflow" }).click()]);
+  const [canvas] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New app" }).click()]);
   await canvas.setViewportSize({ width: 1400, height: 900 });
   await expect(canvas.locator(".wf-chat")).toContainText(`· ${backend}`, { timeout: 15_000 });
   return canvas;
@@ -167,7 +167,7 @@ async function runBackend(backend: string, setup: (sw: Worker) => Promise<void>)
 
 const turnBudget = TURNS * (TURN_MS + 5_000) + IDLE_MS + 60_000;
 
-test("workflow chat on Ollama: every turn answers", async () => {
+test("app chat on Ollama: every turn answers", async () => {
   test.skip(!!only && !only.includes("ollama"), "not in LIVE_BACKENDS");
   const model = await ollamaModel();
   test.skip(!model, `Ollama is not running on ${OLLAMA}`);
@@ -178,7 +178,7 @@ test("workflow chat on Ollama: every turn answers", async () => {
   );
 });
 
-test("workflow chat on Claude: every turn answers", async () => {
+test("app chat on Claude: every turn answers", async () => {
   test.skip(!!only && !only.includes("anthropic"), "not in LIVE_BACKENDS");
   const key = process.env.ANTHROPIC_API_KEY;
   test.skip(!key, "ANTHROPIC_API_KEY is not set");

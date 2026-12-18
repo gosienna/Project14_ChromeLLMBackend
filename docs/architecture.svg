@@ -59,7 +59,7 @@
   <text x="610" y="255" class="lbl">(only port.sender.origin is trusted)</text>
   <!-- gallery page -> worker (externally_connectable) -->
   <text x="36" y="230" class="lbl">gallery page (GitHub Pages, gallery.config.json) → gallery.ts via</text>
-  <text x="36" y="243" class="lbl">externally_connectable: ping, or open one of its own workflow files</text>
+  <text x="36" y="243" class="lbl">externally_connectable: ping, or open one of its own app files</text>
   <text x="36" y="256" class="lbl">→ My apps downloads it and shows the install review; nothing else</text>
 
   <!-- ============ Service worker ============ -->
@@ -199,11 +199,11 @@
 
   <rect x="880" y="182" width="360" height="62" rx="6" class="inner"/>
   <text x="892" y="202" class="b">playground</text>
-  <text x="892" y="220" class="t">chat + images, raw I/O views, extension-only tools</text>
+  <text x="892" y="220" class="t">chat + attachments, raw I/O, extension-only tools</text>
   <text x="892" y="236" class="t">(browser, web search, custom code, registry) · skills</text>
 
   <rect x="880" y="254" width="360" height="98" rx="6" class="inner"/>
-  <text x="892" y="274" class="b">Workflow mode</text>
+  <text x="892" y="274" class="b">Build mode</text>
   <text x="892" y="292" class="t">workflows.html list · workflow.html?id= canvas</text>
   <text x="892" y="308" class="t">blocks (once / live), I/O variables, files, chat,</text>
   <text x="892" y="324" class="t">modules, block skills, tests, export / import</text>
@@ -217,13 +217,13 @@
   <text x="1013" y="395" class="t">skill bank</text>
   <rect x="1126" y="360" width="114" height="44" rx="6" class="inner"/>
   <text x="1136" y="378" class="b">drive.html</text>
-  <text x="1136" y="395" class="t">workflow library</text>
+  <text x="1136" y="395" class="t">app library</text>
 
   <text x="880" y="421" class="lbl">llm-playground port: only from the playground, the</text>
-  <text x="880" y="436" class="lbl">workflow pages and page-block frames; may name the</text>
-  <text x="880" y="451" class="lbl">backend, attach images, gets trace + tool-input;</text>
+  <text x="880" y="436" class="lbl">app pages and page-block frames; may name the</text>
+  <text x="880" y="451" class="lbl">backend, attach images/PDF/audio, gets trace + tool-input;</text>
   <text x="880" y="466" class="lbl">chats answer tool-limit (continue / answer now)</text>
-  <text x="880" y="482" class="lbl">drive.html → Google Drive API with the user's own token</text>
+  <text x="880" y="482" class="lbl">drive.html, My apps → Drive API with the user's own token</text>
 
   <rect x="880" y="490" width="360" height="110" rx="6" class="inner"/>
   <text x="892" y="510" class="b">page-block.html</text>
@@ -231,7 +231,7 @@
   <text x="892" y="544" class="t">with a dynamic URL, so sites can't probe it</text>
   <text x="892" y="560" class="t">redeems its one-time token, runs the block (own</text>
   <text x="892" y="576" class="t">Runtime, lock per tab); api.page → the overlay</text>
-  <text x="892" y="592" class="t">only for allowed workflows, switched on by the user</text>
+  <text x="892" y="592" class="t">only for allowed apps, switched on by the user</text>
 
   <!-- extension pages -> router -->
   <path d="M860,411 L760,411" class="flow2"/>
@@ -244,15 +244,15 @@
 
   <rect x="880" y="595" width="360" height="82" rx="6" class="inner"/>
   <text x="892" y="615" class="b">tool-sandbox.html</text>
-  <text x="892" y="633" class="t">custom tool code · skill scripts · workflow tool calls</text>
-  <text x="892" y="649" class="t">module-bank code (UMD) · workflow test harness</text>
+  <text x="892" y="633" class="t">custom tool code · skill scripts · app tool calls</text>
+  <text x="892" y="649" class="t">module-bank code (UMD) · app test harness</text>
   <text x="892" y="665" class="t">(tests: api calls faked unless t.real() is approved)</text>
 
   <rect x="880" y="687" width="360" height="80" rx="6" class="inner"/>
   <text x="892" y="707" class="b">app-sandbox.html</text>
-  <text x="892" y="725" class="t">one frame per running workflow block, modules inlined</text>
+  <text x="892" y="725" class="t">one frame per running app block, modules inlined</text>
   <text x="892" y="741" class="t">its api calls are scoped to the frame they come from</text>
-  <text x="892" y="757" class="t">imported workflows stay untrusted until allowed</text>
+  <text x="892" y="757" class="t">imported apps stay untrusted until allowed</text>
 
   <!-- extension pages -> sandbox -->
   <path d="M1060,485 L1060,538" class="dash"/>
@@ -267,7 +267,7 @@
   <text x="892" y="921" class="t">page-block index (no code)</text>
   <rect x="1065" y="875" width="175" height="52" rx="6" class="inner"/>
   <text x="1077" y="895" class="b">IndexedDB</text>
-  <text x="1077" y="908" class="t">tools, workflows,</text>
+  <text x="1077" y="908" class="t">tools, apps,</text>
   <text x="1077" y="921" class="t">modules, skills</text>
 
   <!-- ============ Legend ============ -->

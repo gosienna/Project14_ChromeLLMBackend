@@ -3,8 +3,8 @@
 // response (playground/raw.ts). Talks to the router over its own port; the router skips site
 // consent here since this is extension UI, but keys still never reach this page.
 
-import { type Availability, type ChatMessage, type SessionInfo, type ToolDecl } from "../shared/protocol";
-import { Attachments, imageInputs, imageStrip } from "./chat/attachments";
+import { type Availability, type ChatMessage, type Modality, type SessionInfo, type ToolDecl } from "../shared/protocol";
+import { Attachments, attachmentStrip, attachmentUrls } from "./chat/attachments";
 import { Composer } from "./chat/composer";
 import { ChatLog } from "./chat/log";
 import { showAnswer as renderAnswer, streamReply, type ToolCallEvent } from "./chat/reply";
@@ -122,14 +122,14 @@ async function describeBackend() {
   status.textContent = "Checking backend…";
   try {
     const [info, avail] = await Promise.all([
-      request<{ name: string; backend: string; images: boolean }>({ kind: "info" }).promise,
+      request<{ name: string; backend: string; images: boolean; inputs?: Modality[] }>({ kind: "info" }).promise,
       request<Availability>({ kind: "availability" }).promise,
     ]);
-    attachments.setAccepts(info.images);
+    attachments.setAccepts(info.inputs ?? (info.images ? ["text", "image"] : ["text"]));
     const note = avail === "downloadable" ? " · downloads on first message" : avail === "downloading" ? " · downloading" : avail === "unavailable" ? " · unavailable on this device" : "";
     status.textContent = `${info.name} on ${info.backend}${note}`;
   } catch (e) {
-    attachments.setAccepts(false);
+    attachments.setAccepts(["text"]);
     status.textContent = (e as Error).message;
   }
 }
@@ -233,7 +233,7 @@ async function submit() {
   const edited = pendingRaw.override;
   const text = edited ? edited.messages.at(-1)!.content : input.value.trim();
   if (!text && !(edited ? 0 : attachments.count)) return;
-  const images = edited ? [] : attachments.take();
+  const { items, input: message } = edited ? { items: [], input: { role: "user" as const, content: text } } : attachments.take(text);
   input.value = "";
 
   if (edited) {
@@ -262,9 +262,9 @@ async function submit() {
     chatLog.notice("Tools or skills changed: continuing in a new session with the updated ones.");
   }
 
-  urls.push(...images.map((i) => i.url));
+  urls.push(...attachmentUrls(items));
   chatLog.bubble("user",
-    ...(images.length ? [imageStrip(images)] : []),
+    ...(items.length ? [attachmentStrip(items)] : []),
     ...(text ? [h("div", { class: "pg-text" }, text)] : []));
 
   setBusy(true);
@@ -274,7 +274,7 @@ async function submit() {
     log: chatLog,
     session: (onProgress) => ensureSession(onProgress, edited ?? undefined),
     resetSession: () => (session = null),
-    input: { role: "user", content: text, ...(images.length ? { images: imageInputs(images) } : {}) },
+    input: message,
     runTool,
     markdown: () => renderMd,
     onStart: (id) => (generating = id),
@@ -282,7 +282,8 @@ async function submit() {
   });
   if (!result.error) {
     if (result.session) showUsage(usage, result.session, result.inputUsage);
-    transcript.push({ role: "user", content: text }, { role: "assistant", content: result.answer });
+    // Later sessions get the words and inlined files; images, audio and native PDFs aren't carried over.
+    transcript.push({ role: "user", content: message.content }, { role: "assistant", content: result.answer });
   }
   generating = null;
   setBusy(false);

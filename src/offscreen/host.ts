@@ -6,6 +6,7 @@ import { toWireError, LLMError } from "../shared/errors";
 import type { AdminOp, BackendSpec, FromHost, HostRequest, HostStatus, ToHost } from "../shared/host-protocol";
 import { estimateTokens, MAX_TOOL_ROUNDS, randomId, type ChatMessage, type DistributiveOmit, type PageResponse, type SessionInfo, type ToolCall, type ToolDecl, type Usage } from "../shared/protocol";
 import type { Backend } from "./backend";
+import { checkInputs } from "./inputs";
 import { CloudBackend } from "./cloud-backend";
 import { nanoSupported } from "./engines/nano";
 import { LocalBackend, LocalRuntime } from "./local-runtime";
@@ -127,12 +128,6 @@ function getSession(req: HostRequest, sessionId: string): Session {
   s.owner = req.owner;
   s.lastUsed = Date.now();
   return s;
-}
-
-function checkImages(s: Session, input: ChatMessage[]) {
-  if (input.some((m) => m.images?.length) && !s.backend.acceptsImages()) {
-    throw new LLMError("NotSupportedError", `${s.backend.describe().name} does not accept images`);
-  }
 }
 
 const info = (s: Session): SessionInfo => ({ sessionId: s.id, temperature: s.temperature, topK: s.topK, inputUsage: s.usage, inputQuota: s.quota, maxOutputTokens: s.maxOutput });
@@ -290,7 +285,7 @@ async function handle(req: HostRequest): Promise<void> {
       const d = picked?.backend.describe() ?? { name: "none", backend: "unavailable" };
       return respond(rid, {
         kind: "result",
-        value: { ...d, images: picked?.backend.acceptsImages() ?? false, tools: picked?.backend.toolMode() ?? "prompted", version: __VERSION__ },
+        value: { ...d, images: picked?.backend.acceptsImages() ?? false, inputs: picked?.backend.inputs() ?? ["text"], tools: picked?.backend.toolMode() ?? "prompted", version: __VERSION__ },
       });
     }
     case "create": {
@@ -355,7 +350,7 @@ async function handle(req: HostRequest): Promise<void> {
     }
     case "prompt": {
       const s = getSession(req, r.sessionId);
-      checkImages(s, r.input);
+      checkInputs(s.backend, r.input);
       const controller = new AbortController();
       running.set(rid, { controller, origin: req.origin });
       s.running.add(controller);
@@ -505,7 +500,7 @@ async function handle(req: HostRequest): Promise<void> {
     }
     case "append": {
       const s = getSession(req, r.sessionId);
-      checkImages(s, r.input);
+      checkInputs(s.backend, r.input);
       const { messages, tokens } = await fitToQuota(s, [...s.history, ...r.input]);
       s.history = messages;
       s.usage = tokens;

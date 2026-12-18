@@ -291,7 +291,7 @@ export function describeModules(bank: BankModule[], active: string[]): string {
     const tools = moduleToolDecls(m, { code: true }).map((t) => t.name);
     return `- ${m.name}${m.version ? ` ${m.version}` : ""}${m.global ? ` (global ${m.global})` : ""}: ${m.description || "no description"}${tools.length ? `. Tools: ${tools.join(", ")}` : ""}${m.usage.trim() ? `. Usage: ${m.usage.trim().slice(0, 600)}` : ""}`;
   });
-  const parts = [lines.length ? `Active modules:\n${lines.join("\n")}` : "No modules are active in this workflow."];
+  const parts = [lines.length ? `Active modules:\n${lines.join("\n")}` : "No modules are active in this app."];
   if (off.length) parts.push(`Inactive modules in the bank (module_activate to use one): ${off.map((m) => m.name).join(", ")}`);
   return parts.join("\n");
 }

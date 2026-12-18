@@ -64,7 +64,7 @@ describe("workflow tools", () => {
 
   it("are refused outside a workflow canvas", async () => {
     const t = WORKFLOW_TOOLS.find((x) => x.name === "workflow_get")!;
-    expect(() => t.run({}, { webSearch: async () => null, registry: {} as ToolContext["registry"] })).toThrow(/workflow canvas/);
+    expect(() => t.run({}, { webSearch: async () => null, registry: {} as ToolContext["registry"] })).toThrow(/app canvas/);
   });
 
   it("create blocks and write components into the chat's scope", async () => {

@@ -92,7 +92,7 @@ test("Drive: connect, import from a host repo, upload and pull the private folde
   // The private folder: link it, upload, and the listing knows the local copy is current.
   await page.getByRole("button", { name: "Link my Drive folder" }).click();
   await expect(page.getByText("No .workflow.json files here yet.")).toBeVisible();
-  await page.getByLabel("Workflow to upload").selectOption({ label: "Shared flow" });
+  await page.getByLabel("App to upload").selectOption({ label: "Shared flow" });
   await page.getByRole("button", { name: "Upload", exact: true }).click();
   await expect(page.getByRole("status")).toContainText('Uploaded "Shared flow.workflow.json"');
   const mine = page.locator("section", { hasText: "My Drive" });
@@ -134,7 +134,7 @@ test("Drive: connect, import from a host repo, upload and pull the private folde
   await expect(page.getByRole("button", { name: "Connect Google Drive" })).toBeVisible();
 });
 
-test("Drive is a tab of Workflows in the side panel; the list uploads to Drive", async ({ context, sw }) => {
+test("Drive is a tab of Build in the side panel; the list uploads to Drive", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
   await page.setViewportSize({ width: 420, height: 900 });
@@ -142,25 +142,25 @@ test("Drive is a tab of Workflows in the side panel; the list uploads to Drive",
   const nav = page.locator(".sp-nav");
   // No Drive button of its own in the panel's nav.
   await expect(nav.getByRole("button", { name: "Drive" })).toHaveCount(0);
-  await nav.getByRole("button", { name: "Workflows" }).click();
-  const wf = page.frameLocator('iframe[title="Workflows"]');
-  await wf.getByRole("button", { name: "New workflow" }).click();
+  await nav.getByRole("button", { name: "Build" }).click();
+  const wf = page.frameLocator('iframe[title="Build"]');
+  await wf.getByRole("button", { name: "New app" }).click();
   await expect(wf.locator(".wf-head")).toBeVisible();
   // Back to the list (the new workflow opened in the panel's frame).
   await page.goto(`chrome-extension://${extId}/ui/sidepanel.html`);
-  await nav.getByRole("button", { name: "Workflows" }).click();
+  await nav.getByRole("button", { name: "Build" }).click();
 
   // Not connected: Upload to Drive points to the Drive tab, in the same frame.
   await wf.getByRole("button", { name: "Upload to Drive" }).click();
   await wf.getByRole("status").getByRole("link", { name: "Open Drive" }).click();
-  const tabs = wf.getByRole("navigation", { name: "Workflows" });
+  const tabs = wf.getByRole("navigation", { name: "Build" });
   await expect(tabs.getByRole("link", { name: "Drive" })).toHaveAttribute("aria-current", "page");
   await wf.getByRole("button", { name: "Connect Google Drive" }).click();
   await wf.getByRole("button", { name: "Link my Drive folder" }).click();
   await expect(wf.getByText("No .workflow.json files here yet.")).toBeVisible();
 
-  // Back to the list through the Workflows tab.
-  await tabs.getByRole("link", { name: "Workflows" }).click();
+  // Back to the list through the Apps tab.
+  await tabs.getByRole("link", { name: "Apps" }).click();
   await wf.getByRole("button", { name: "Upload to Drive" }).click();
   await expect(wf.getByRole("status")).toContainText("Uploaded");
   await expect(wf.locator(".wf-card")).toContainText("in your Drive");
@@ -207,7 +207,7 @@ async function editLocal(page: Page, name: string, description: string) {
   );
 }
 
-test("the Workflows list tags where each workflow comes from and refreshes pulled ones, asking when both sides changed", async ({ context, sw }) => {
+test("the Build list tags where each app comes from and refreshes pulled ones, asking when both sides changed", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extId}/ui/drive.html`);
@@ -220,10 +220,10 @@ test("the Workflows list tags where each workflow comes from and refreshes pulle
 
   // One made here, one pulled from the host repo.
   await page.goto(`chrome-extension://${extId}/ui/workflows.html`);
-  const [mineTab] = await Promise.all([context.waitForEvent("page"), page.getByRole("button", { name: "New workflow" }).click()]);
+  const [mineTab] = await Promise.all([context.waitForEvent("page"), page.getByRole("button", { name: "New app" }).click()]);
   await mineTab.close();
   const shared = page.locator(".wf-card", { hasText: "Shared flow" });
-  const mine = page.locator(".wf-card", { hasText: "Untitled workflow" });
+  const mine = page.locator(".wf-card", { hasText: "Untitled app" });
   await expect(shared.locator(".wf-tag")).toHaveText("From Team flows · by Host");
   await expect(mine.locator(".wf-tag")).toHaveText("Mine");
   await expect(mine.getByRole("button", { name: "Refresh" })).toHaveCount(0);
@@ -266,16 +266,16 @@ test("the Workflows list tags where each workflow comes from and refreshes pulle
   expect(all.find((w) => w.name === "Shared flow")).toMatchObject({ description: "v4" });
 });
 
-test("the Add-a-workflow box takes a Drive file link (review, then opened) and a folder link (host repo)", async ({ context, sw }) => {
+test("the Add-an-app box takes a Drive file link (review, then opened) and a folder link (host repo)", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extId}/ui/welcome.html`);
   await seed(page);
-  const link = page.getByLabel("Workflow link");
+  const link = page.getByLabel("App link");
 
   await link.fill("https://drive.google.com/file/d/shared000001/view?usp=sharing");
   await link.press("Enter");
-  const review = page.getByRole("dialog", { name: "Review workflow" });
+  const review = page.getByRole("dialog", { name: "Review app" });
   await expect(review).toContainText("Shared flow");
   const [wf] = await Promise.all([context.waitForEvent("page"), review.getByRole("button", { name: "Look at the code first" }).click()]);
   await expect(wf).toHaveURL(/ui\/workflow\.html\?id=/);

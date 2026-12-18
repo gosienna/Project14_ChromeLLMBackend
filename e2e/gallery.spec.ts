@@ -5,7 +5,7 @@ import { expect, test } from "./fixtures";
 
 const GALLERY = "http://localhost:8791/index.html";
 
-test("the gallery detects the extension, hands it a workflow, and My apps reviews and runs it", async ({ context, sw }) => {
+test("the gallery detects the extension, hands it an app, and My apps reviews and runs it", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
 
@@ -30,7 +30,7 @@ test("the gallery detects the extension, hands it a workflow, and My apps review
   const [apps] = await Promise.all([context.waitForEvent("page"), card.getByRole("button", { name: "Open in extension" }).click()]);
   await expect(card.locator(".note")).toContainText("Opened in the extension");
   await expect(apps).toHaveURL(new RegExp(`chrome-extension://${extId}/ui/apps\\.html$`));
-  const review = apps.getByRole("dialog", { name: "Review workflow" });
+  const review = apps.getByRole("dialog", { name: "Review app" });
   await expect(review).toContainText("Summarizer");
   await expect(review).toContainText("1 block · 2 scripts");
   await review.getByRole("button", { name: "Install & open" }).click();

@@ -127,7 +127,7 @@ export function summarize(wf: Workflow): string {
   const skills = [...new Set(wf.blocks.flatMap((b) => b.skills ?? []))];
   if (skills.length) lines.push(`- Skills (add them to your skill bank; not included): ${skills.join(", ")}`);
   if (wf.modules?.length) lines.push(`- Modules (add them to your module bank; code is not included): ${wf.modules.map((m) => `${m.name}${m.version ? ` ${m.version}` : ""}${m.urls?.length ? ` from ${m.urls.join(", ")}` : " (uploaded)"}`).join("; ")}`);
-  lines.push("", "Import this file in Chrome LLM platform → Workflows → Import. Scripts run only after you review and allow them.");
+  lines.push("", "Import this file in Chrome LLM platform → My apps → Add an app. Scripts run only after you review and allow them.");
   return lines.join("\n");
 }
 
@@ -191,8 +191,8 @@ export function exportBlock(wf: Workflow, blockId: string): BlockFile {
   // Summarize as a one-block workflow so tools, backends and globals are listed the same way.
   const alone: Workflow = { ...wf, name: block.title, description: "", llms: undefined, blocks: [own], edges: [] };
   const summary = summarize(alone).replace(
-    "Import this file in Chrome LLM platform → Workflows → Import.",
-    `A single block exported from the workflow "${wf.name}". Import it on a workflow canvas with Import block; globals are added only where the name is free.`,
+    "Import this file in Chrome LLM platform → My apps → Add an app.",
+    `A single block exported from the app "${wf.name}". Import it on an app canvas with Import block; globals are added only where the name is free.`,
   );
   return {
     format: BLOCK_FORMAT,
@@ -428,7 +428,7 @@ function parseJson(text: string): unknown {
 /** Parse a block file (or a version 1 step file). Throws with a readable reason; the blocks have new ids and their code is untrusted. */
 export function importBlock(text: string): ImportedBlock {
   const raw = parseJson(text);
-  if (isObj(raw) && raw.format === FORMAT) throw new Error("This is a whole workflow file: import it from the Workflows list");
+  if (isObj(raw) && raw.format === FORMAT) throw new Error("This is a whole app file: import it from the Build list");
   const v1 = isObj(raw) && raw.format === STEP_FORMAT_V1;
   if (!isObj(raw) || (!v1 && raw.format !== BLOCK_FORMAT)) throw new Error("This is not a block file");
   if (v1 ? raw.version !== 1 : raw.version !== BLOCK_VERSION) throw new Error(`Block file version ${String(raw.version)} is not supported (expected ${BLOCK_VERSION})`);
@@ -461,17 +461,17 @@ function appMeta(v: unknown, ids: Map<string, string>): Workflow["app"] | undefi
 
 export function importWorkflow(text: string): Workflow {
   const raw = parseJson(text);
-  if (isObj(raw) && (raw.format === BLOCK_FORMAT || raw.format === STEP_FORMAT_V1)) throw new Error("This is a block file: open a workflow and use Import block");
-  if (!isObj(raw) || raw.format !== FORMAT) throw new Error("This is not a workflow file");
-  if (raw.version !== 1 && raw.version !== VERSION) throw new Error(`Workflow file version ${String(raw.version)} is not supported (expected ${VERSION})`);
+  if (isObj(raw) && (raw.format === BLOCK_FORMAT || raw.format === STEP_FORMAT_V1)) throw new Error("This is a block file: open an app and use Import block");
+  if (!isObj(raw) || raw.format !== FORMAT) throw new Error("This is not an app file");
+  if (raw.version !== 1 && raw.version !== VERSION) throw new Error(`App file version ${String(raw.version)} is not supported (expected ${VERSION})`);
   const version = raw.version as 1 | 2;
   only(raw, ["format", "version", "exportedAt", "summary", "requires", "workflow"], "the file");
   const w = raw.workflow;
-  if (!isObj(w)) throw new Error("The file has no workflow");
+  if (!isObj(w)) throw new Error("The file has no app");
   const list = version === 1 ? "steps" : "blocks";
   only(w, ["name", "description", "schema", "view", "defaultBackend", "llms", "blockLocation", "globals", "vars", list, "edges", "modules", ...(version === 2 ? ["app"] : [])], "workflow");
   if (w.blockLocation !== undefined && !isRunLocation(w.blockLocation)) throw new Error("workflow.blockLocation must be canvas, panel or tab");
-  if (w.schema !== version) throw new Error("Unsupported workflow schema");
+  if (w.schema !== version) throw new Error("Unsupported app schema");
 
   const view = isObj(w.view) ? { x: num(w.view.x, "view.x"), y: num(w.view.y, "view.y"), zoom: Math.min(4, Math.max(0.1, num(w.view.zoom, "view.zoom"))) } : { x: 0, y: 0, zoom: 1 };
   const items = w[list];
@@ -505,7 +505,7 @@ export function importWorkflow(text: string): Workflow {
   const app = appMeta(w.app, ids);
   const base = {
     id: newId("wf_"),
-    name: str(w.name, "workflow.name", LIMITS.titleLength)! || "Imported workflow",
+    name: str(w.name, "workflow.name", LIMITS.titleLength)! || "Imported app",
     description: str(w.description ?? "", "workflow.description", LIMITS.instructionLength)!,
     createdAt: now,
     updatedAt: now,

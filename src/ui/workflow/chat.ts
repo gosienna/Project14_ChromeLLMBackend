@@ -1,9 +1,9 @@
 // The canvas side panel's chat: one conversation per scope (the whole workflow, or one block),
 // on that scope's backend, with the enabled tools including the workflow tools. Not saved.
 
-import { type ChatMessage, type SessionInfo, type ToolDecl } from "../../shared/protocol";
+import { type ChatMessage, type Modality, type SessionInfo, type ToolDecl } from "../../shared/protocol";
 import type { ModuleToolDecl } from "../../shared/modules";
-import { Attachments, imageInputs, imageStrip } from "../chat/attachments";
+import { Attachments, attachmentStrip, attachmentUrls } from "../chat/attachments";
 import { Composer } from "../chat/composer";
 import { ChatLog } from "../chat/log";
 import { streamReply, type ToolCallEvent } from "../chat/reply";
@@ -69,8 +69,8 @@ export class WorkflowChat {
   private context: ChatContext;
   private note = h("span", { class: "small pg-note", role: "status" });
   private attachments = new Attachments((message) => this.flash(message));
-  /** Whether each backend reads images, from its `info`. */
-  private imageSupport = new Map<string, Promise<boolean>>();
+  /** What each backend reads besides text, from its `info`. */
+  private inputSupport = new Map<string, Promise<Modality[]>>();
 
   constructor(private deps: ChatDeps) {
     this.context = new ChatContext(() => {
@@ -109,15 +109,16 @@ export class WorkflowChat {
     setTimeout(() => this.note.textContent === text && (this.note.textContent = ""), 5000);
   }
 
-  /** Tell the tray whether the selected scope's backend reads images. */
-  private async checkImages(backend: string) {
-    let known = this.imageSupport.get(backend);
+  /** Tell the tray what the selected scope's backend reads (images, audio, PDFs). */
+  private async checkInputs(backend: string) {
+    let known = this.inputSupport.get(backend);
     if (!known) {
-      known = this.deps.client.request<{ images: boolean }>({ kind: "info" }, {}, backend).promise.then((i) => i.images, () => false);
-      this.imageSupport.set(backend, known);
+      known = this.deps.client.request<{ images: boolean; inputs?: Modality[] }>({ kind: "info" }, {}, backend).promise
+        .then((i): Modality[] => i.inputs ?? (i.images ? ["text", "image"] : ["text"]), (): Modality[] => ["text"]);
+      this.inputSupport.set(backend, known);
     }
-    const on = await known;
-    if (this.deps.backend(this.deps.scope()) === backend) this.attachments.setAccepts(on);
+    const inputs = await known;
+    if (this.deps.backend(this.deps.scope()) === backend) this.attachments.setAccepts(inputs);
   }
 
   private async copyDiagnostics(button: HTMLButtonElement) {
@@ -142,7 +143,7 @@ export class WorkflowChat {
     let s = this.chats.get(scope);
     if (!s) {
       const log = new ChatLog(scope === GLOBAL
-        ? "Chat about the whole workflow: plan blocks, write global styles, datasets and helper scripts."
+        ? "Chat about the whole app: plan blocks, write global styles, datasets and helper scripts."
         : "Chat about this block: write its script, datasets and app. It can open tabs and use the browser tools.", "wf-log");
       s = { log, session: null, backend: "", transcript: [], sent: null, lastTrace: null, urls: [], ask: null };
       this.chats.set(scope, s);
@@ -164,7 +165,7 @@ export class WorkflowChat {
         : "Auto-run is off: you'll be asked before blocks run and before “Ask first” tools.");
     };
     s.ask = h("div", { class: "pg-ask small" },
-      h("p", {}, "Run scripts without asking in this workflow? Blocks, scripts and every tool the chat or a block calls would go ahead without a prompt, including deleting parts of the workflow and adding modules."),
+      h("p", {}, "Run scripts without asking in this app? Blocks, scripts and every tool the chat or a block calls would go ahead without a prompt, including deleting parts of the app and adding modules."),
       h("div", { class: "row" },
         h("button", { type: "button", class: on ? "primary" : "", onclick: () => answer(true) }, "Run without asking"),
         h("button", { type: "button", class: on ? "" : "primary", onclick: () => answer(false) }, "Ask each time"),
@@ -180,7 +181,7 @@ export class WorkflowChat {
     this.heading.replaceChildren(h("span", {}, this.deps.label(scope)), this.backendPicker(scope));
     showUsage(this.usage, s.session, s.used);
     this.context.refresh();
-    void this.checkImages(this.deps.backend(scope));
+    void this.checkInputs(this.deps.backend(scope));
   }
 
   /** The backend · model this scope's chat runs on: its own chat role, or "Same as …" (inherited). */
@@ -190,7 +191,7 @@ export class WorkflowChat {
     const own = (scope === GLOBAL ? wf.llms : findBlock(wf, scope)?.llms)?.[CHAT_ROLE];
     const inherited = inheritedLlm(wf, scope, CHAT_ROLE, r.fallback()) ?? r.fallback();
     const label = backendLabel(r.options(), inherited);
-    return backendSelect(r.options(), own, scope === GLOBAL ? `Workflow default (${label})` : `Same as block (${label})`, (v) => {
+    return backendSelect(r.options(), own, scope === GLOBAL ? `App default (${label})` : `Same as block (${label})`, (v) => {
       try {
         setLlmRoles(r.wf(), scope, { [CHAT_ROLE]: v ?? "" });
         r.commit();
@@ -204,7 +205,7 @@ export class WorkflowChat {
 
   /** Settings changed: backends may read images differently now (show() checks again). */
   forgetBackendInfo() {
-    this.imageSupport.clear();
+    this.inputSupport.clear();
   }
 
   /** Start the selected scope's conversation over. */
@@ -264,15 +265,20 @@ export class WorkflowChat {
     if (this.composer.isBusy) return;
     const text = this.composer.input.value.trim();
     if (!text && !this.attachments.count) return;
-    const images = this.attachments.take();
-    this.composer.input.value = "";
     const scope = this.deps.scope();
+    // PDFs go natively or as text depending on the backend: know which before composing.
+    if (this.attachments.count) {
+      this.composer.setBusy(true);
+      await this.checkInputs(this.deps.backend(scope));
+    }
+    const { items, input } = this.attachments.take(text);
+    this.composer.input.value = "";
     const s = this.state(scope);
     s.ask?.remove();
     s.ask = null;
-    s.urls.push(...images.map((i) => i.url));
+    s.urls.push(...attachmentUrls(items));
     s.log.bubble("user",
-      ...(images.length ? [imageStrip(images)] : []),
+      ...(items.length ? [attachmentStrip(items)] : []),
       ...(text ? [h("div", { class: "pg-text" }, text)] : []));
     this.composer.setBusy(true);
     const backend = this.deps.backend(scope);
@@ -285,7 +291,7 @@ export class WorkflowChat {
         s.session = null;
         s.sent = null;
       },
-      input: { role: "user", content: text, ...(images.length ? { images: imageInputs(images) } : {}) },
+      input,
       runTool: (call, card) => this.runTool(call, card, backend, scope),
       onStart: (id) => (this.generating = id),
       onTrace: (t) => {
@@ -298,7 +304,8 @@ export class WorkflowChat {
       },
     });
     if (!result.error) {
-      s.transcript.push({ role: "user", content: text }, { role: "assistant", content: result.answer });
+      // Later sessions get the words and inlined files; images, audio and native PDFs aren't carried over.
+      s.transcript.push({ role: "user", content: input.content }, { role: "assistant", content: result.answer });
       if (result.inputUsage !== undefined) s.used = result.inputUsage;
       if (this.chats.get(this.deps.scope()) === s) showUsage(this.usage, s.session, s.used);
     }

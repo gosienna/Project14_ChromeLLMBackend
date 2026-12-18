@@ -82,8 +82,8 @@ export function pageAccessModal(o: { title: string; matches: string[]; origins: 
       h("div", { class: "card stack wf-modal-box" },
         h("p", {}, h("strong", {}, "Switch on a page block?")),
         o.matches.length
-          ? h("p", {}, "The workflow chat asks to switch on ", h("strong", {}, `“${o.title}”`), ". It would start by itself on pages matching:")
-          : h("p", {}, "The workflow chat asks to switch on ", h("strong", {}, `“${o.title}”`), " on ", h("strong", { class: "warn-text" }, "every website"), " you visit (it has no URL patterns)."),
+          ? h("p", {}, "The app chat asks to switch on ", h("strong", {}, `“${o.title}”`), ". It would start by itself on pages matching:")
+          : h("p", {}, "The app chat asks to switch on ", h("strong", {}, `“${o.title}”`), " on ", h("strong", { class: "warn-text" }, "every website"), " you visit (it has no URL patterns)."),
         o.matches.length ? h("ul", { class: "small" }, ...o.matches.map((m) => h("li", {}, h("code", {}, m)))) : "",
         o.reason ? h("p", { class: "small muted" }, "The assistant says: ", h("em", {}, `“${o.reason}”`)) : "",
         h("p", { class: "small" }, "On those pages it can read the content (never password fields), fill in and click, and show its own panel; what it adds goes when it stops. ", o.matches.length ? `Chrome will ask you for access to: ${o.origins.join(", ")}.` : "Chrome will ask you for access to all websites."),

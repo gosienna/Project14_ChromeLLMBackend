@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_IMAGE_BASE64,
+  MAX_FILE_BASE64,
+  MAX_FILES_PER_MESSAGE,
   MAX_IMAGES_PER_MESSAGE,
   estimateMessageTokens,
   parsePageRequest,
   parsePageResponse,
   parsePortNotice,
+  type FileInput,
   type ImageInput,
 } from "../src/shared/protocol";
 
@@ -108,6 +111,42 @@ describe("image input", () => {
 
   it("counts toward the token estimate", () => {
     expect(estimateMessageTokens([{ role: "user", content: "", images: [img as ImageInput] }])).toBeGreaterThanOrEqual(1000);
+  });
+});
+
+describe("file attachments", () => {
+  const pdf = { mimeType: "application/pdf", data: "JVBERi0=", name: "a.pdf" };
+  const prompt = (input: unknown) => ({ kind: "prompt", id: "r1", sessionId: "s1", input, stream: true });
+  const one = (f: unknown) => parsePageRequest(prompt([{ role: "user", content: "x", files: [f] }]), { ui: true });
+
+  it("is rejected from pages, and in initialPrompts", () => {
+    expect(parsePageRequest(prompt([{ role: "user", content: "x", files: [pdf] }]))).toBeNull();
+    expect(parsePageRequest({ kind: "create", id: "r1", options: { initialPrompts: [{ role: "user", content: "x", files: [pdf] }] }, monitor: false }, { ui: true })).toBeNull();
+  });
+
+  it("is accepted from the extension's chats on user turns", () => {
+    expect(one(pdf)).toBeTruthy();
+    expect(one({ mimeType: "audio/wav", data: "UklGRg==", name: "r.wav" })).toBeTruthy();
+    expect(parsePageRequest(prompt([{ role: "assistant", content: "x", files: [pdf] }]), { ui: true })).toBeNull();
+  });
+
+  it("validates type, name, encoding, size, extra keys and count", () => {
+    expect(one({ ...pdf, mimeType: "audio/mpeg" })).toBeNull();
+    expect(one({ ...pdf, mimeType: "text/plain" })).toBeNull();
+    expect(one({ ...pdf, name: "" })).toBeNull();
+    expect(one({ ...pdf, name: "n".repeat(256) })).toBeNull();
+    expect(one({ mimeType: "application/pdf", data: "JVBERi0=" })).toBeNull();
+    expect(one({ ...pdf, data: "not base64!" })).toBeNull();
+    expect(one({ ...pdf, data: "A".repeat(MAX_FILE_BASE64 + 4) })).toBeNull();
+    expect(one({ ...pdf, url: "https://evil.example/a.pdf" })).toBeNull();
+    const many = Array.from({ length: MAX_FILES_PER_MESSAGE + 1 }, () => pdf);
+    expect(parsePageRequest(prompt([{ role: "user", content: "x", files: many }]), { ui: true })).toBeNull();
+  });
+
+  it("counts toward the token estimate by size", () => {
+    const wav = { mimeType: "audio/wav" as const, data: "A".repeat(43_000), name: "r.wav" };
+    expect(estimateMessageTokens([{ role: "user", content: "", files: [wav] }])).toBeGreaterThanOrEqual(32);
+    expect(estimateMessageTokens([{ role: "user", content: "", files: [pdf as FileInput] }])).toBeGreaterThanOrEqual(1000);
   });
 });
 

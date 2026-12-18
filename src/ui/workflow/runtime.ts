@@ -486,14 +486,14 @@ export class Runtime {
         default:
           if (method.startsWith("page.")) {
             if (!opts.running) throw new Error(`api.${method} works only while the block runs`);
-            if (!this.host.page || !opts.blockId) throw new Error(`api.${method} needs the block to run on a web page (location "page"); here it runs in the ${scope === GLOBAL ? "workflow" : "canvas or side panel"}`);
+            if (!this.host.page || !opts.blockId) throw new Error(`api.${method} needs the block to run on a web page (location "page"); here it runs in the ${scope === GLOBAL ? "app" : "canvas or side panel"}`);
             const arg = (a[0] && typeof a[0] === "object" ? a[0] : {}) as Record<string, unknown>;
             return this.host.page(opts.blockId, method.slice(5), arg);
           }
           break;
         case "tabs.close": {
           const id = Number(a[0]);
-          if (!this.ctx.tabs.has(id)) throw new Error("Only tabs this workflow opened can be closed");
+          if (!this.ctx.tabs.has(id)) throw new Error("Only tabs this app opened can be closed");
           await this.closeTab(id);
           return null;
         }
@@ -542,7 +542,7 @@ export class Runtime {
     const wf = this.host.get();
     const block = wf.blocks.find((s) => s.id === blockId);
     if (!block) throw new Error("That block no longer exists");
-    if (wf.untrusted) throw new Error("This workflow was imported: review its code and click Allow scripts first");
+    if (wf.untrusted) throw new Error("This app was imported: review its code and click Allow scripts first");
     const remote = this.host.remote;
     if (remote) {
       // Running here: between the canvas and the side panel it only moves (it keeps running).
@@ -670,7 +670,7 @@ export class Runtime {
     const wf = this.host.get();
     const block = wf.blocks.find((s) => s.id === blockId);
     if (!block) throw new Error("That block no longer exists");
-    if (wf.untrusted) throw new Error("This workflow was imported: review its code and click Allow scripts first");
+    if (wf.untrusted) throw new Error("This app was imported: review its code and click Allow scripts first");
     if (!blockEntry(block)) throw new Error(`Block "${block.title}" has nothing to run: give it a private main.js (code) or index.html (a UI)`);
     const logs: string[] = [];
     const log = this.logger(blockId, logs);
@@ -724,7 +724,7 @@ export class Runtime {
   async runAll(onBlock?: (block: Block, r: RunRecord) => void): Promise<void> {
     if (this.running) throw new Error("A run is already in progress");
     const order = runOrder(this.host.get());
-    if (this.host.get().untrusted) throw new Error("This workflow was imported: review its code and click Allow scripts first");
+    if (this.host.get().untrusted) throw new Error("This app was imported: review its code and click Allow scripts first");
     if (resetVars(this.host.get(), GLOBAL)) this.host.commit();
     this.running = "all";
     this.stopped = false;

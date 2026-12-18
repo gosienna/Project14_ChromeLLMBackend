@@ -157,7 +157,7 @@ export async function deleteWorkflow(id: string): Promise<void> {
 
 export async function duplicateWorkflow(id: string): Promise<Workflow> {
   const wf = await getWorkflow(id);
-  if (!wf) throw new Error("That workflow no longer exists");
+  if (!wf) throw new Error("That app no longer exists");
   const now = Date.now();
   const copy: Workflow = { ...structuredClone(wf), id: newId("wf_"), name: `${wf.name} (copy)`, createdAt: now, updatedAt: now };
   // The copy is a new workflow: it isn't the Drive file the original was uploaded to.

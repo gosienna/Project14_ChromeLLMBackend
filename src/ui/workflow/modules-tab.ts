@@ -46,11 +46,11 @@ export class ModulesTab {
 
     this.element.replaceChildren(
       h("p", { class: "small muted" },
-        "Libraries from the extension's module bank. A module you tick here is preloaded in this workflow's apps as a global, block scripts load it with api.module(name), and its tools are offered to the chat and to api.tool(). The code stays in the bank; exports carry only the name and download URL."),
+        "Libraries from the extension's module bank. A module you tick here is preloaded in this app's blocks as a global, block scripts load it with api.module(name), and its tools are offered to the chat and to api.tool(). The code stays in the bank; exports carry only the name and download URL."),
       h("div", { class: "row" }, h("a", { href: "options.html#modules", target: "_blank", class: "small" }, "Manage modules in Settings → Tools ↗")),
       missing.length
         ? h("div", { class: "card stack" },
-          h("strong", { class: "warn-text" }, "Used by this workflow but not in your bank"),
+          h("strong", { class: "warn-text" }, "Used by this app but not in your bank"),
           ...missing.map((r) => h("div", { class: "row" },
             h("span", {}, `${r.name}${r.version ? ` ${r.version}` : ""}`),
             h("span", { class: "small muted" }, r.urls?.join(", ") ?? "uploaded: add it in Settings → Tools → Modules"),

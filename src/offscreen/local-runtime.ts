@@ -2,7 +2,7 @@
 // load, one loaded model at a time, FIFO generation queue and idle unload.
 
 import { ALL_CAPS, canRun, contextLimit, resolveEngine, takesImages, toolMode, type CatalogModel, type DeviceCaps, type EngineId } from "../shared/catalog";
-import type { Availability, ChatMessage, ModelParams } from "../shared/protocol";
+import type { Availability, ChatMessage, Modality, ModelParams } from "../shared/protocol";
 import { receivedCap } from "../shared/settings";
 import { DEFAULT_PARAMS, type Backend, type GenerateOptions, type GenerateResult } from "./backend";
 import { DummyEngine } from "./engines/dummy";
@@ -284,6 +284,14 @@ export class LocalBackend implements Backend {
   acceptsImages() {
     const engine = this.runtime.resolveEngine(this.model, this.pin);
     return engine !== null && takesImages(this.model, engine);
+  }
+
+  inputs(): Modality[] {
+    const engine = this.runtime.resolveEngine(this.model, this.pin);
+    if (!engine) return ["text"];
+    // Chrome's built-in model hears audio through the Prompt API; the echo engine takes everything (tests).
+    if (engine === "dummy") return ["text", "image", "audio", "pdf"];
+    return ["text", ...(takesImages(this.model, engine) ? (["image"] as const) : []), ...(engine === "nano" ? (["audio"] as const) : [])];
   }
 
   params(): ModelParams {

@@ -63,7 +63,7 @@ const picked = new Map<string, string>();
 /** A <select> of the local workflows, for Upload and Publish. */
 function workflowPicker(label: string): HTMLSelectElement {
   const sel = h("select", { "aria-label": label, onchange: () => picked.set(label, sel.value) },
-    ...(workflows.length ? workflows.map((w) => h("option", { value: w.id }, w.name)) : [h("option", { value: "" }, "No workflows yet")])) as HTMLSelectElement;
+    ...(workflows.length ? workflows.map((w) => h("option", { value: w.id }, w.name)) : [h("option", { value: "" }, "No apps yet")])) as HTMLSelectElement;
   const before = picked.get(label);
   if (before && workflows.some((w) => w.id === before)) sel.value = before;
   return sel;
@@ -71,7 +71,7 @@ function workflowPicker(label: string): HTMLSelectElement {
 
 // Kept across renders, so what the user typed survives a state change.
 const hostLink = h("input", { type: "url", placeholder: "https://drive.google.com/drive/folders/…", "aria-label": "Host repo folder link", class: "drive-link" }) as HTMLInputElement;
-const hostName = h("input", { type: "text", placeholder: "Shared workflows", "aria-label": "New host repo name" }) as HTMLInputElement;
+const hostName = h("input", { type: "text", placeholder: "Shared apps", "aria-label": "New host repo name" }) as HTMLInputElement;
 
 /** Upload, asking what to do when the Drive copy changed since this browser last saw it. */
 async function uploadWithPrompt(workflowId: string, folderId: string, where: "private" | "host") {
@@ -192,7 +192,7 @@ function listing(folderId: string, source: lib.PullSource): HTMLElement {
 }
 
 function hostCard(host: DriveHost): HTMLElement {
-  const picker = workflowPicker(`Workflow to publish to ${host.name}`);
+  const picker = workflowPicker(`App to publish to ${host.name}`);
   // A built-in repo shared from someone else's Drive: reading it takes drive.readonly, asked from a click.
   const locked = !host.own && !state.readonly;
   return h("article", { class: "card wf-card" },
@@ -229,7 +229,7 @@ function hostsSection(): HTMLElement {
   const name = hostName;
   return h("section", { class: "stack" },
     h("h2", {}, "Host repos"),
-    h("p", { class: "small muted" }, "Folders of workflows shared with your Google account. Paste a folder's link; Google asks once to let the extension read files shared with you. Imports run nothing until you allow their scripts."),
+    h("p", { class: "small muted" }, "Folders of apps shared with your Google account. Paste a folder's link; Google asks once to let the extension read files shared with you. Imports run nothing until you allow their scripts."),
     h("div", { class: "row" }, link, h("button", { type: "button", class: "primary", onclick: act(async () => {
       const host = await lib.addHost(link.value);
       link.value = "";
@@ -237,7 +237,7 @@ function hostsSection(): HTMLElement {
     }) }, "Add host repo")),
     h("details", {},
       h("summary", { class: "small" }, "Host your own repo"),
-      h("p", { class: "small muted" }, "Makes a folder in your Drive that you publish workflows to from here. Share it in Drive (Viewer) with the people who may import them, and send them its link."),
+      h("p", { class: "small muted" }, "Makes a folder in your Drive that you publish apps to from here. Share it in Drive (Viewer) with the people who may import them, and send them its link."),
       h("div", { class: "row" }, name, h("button", { type: "button", onclick: act(async () => {
         const host = await lib.createHost(name.value);
         name.value = "";
@@ -251,13 +251,13 @@ function privateSection(): HTMLElement {
   if (!folderId) {
     return h("section", { class: "stack" },
       h("h2", {}, "My Drive"),
-      h("p", { class: "small muted" }, `Keep your workflows in a private folder of your Drive ("Local LLM Workflows"): upload them here and pull them on another computer. Only you see it unless you share it.`),
+      h("p", { class: "small muted" }, `Keep your apps in a private folder of your Drive ("Local LLM Workflows"): upload them here and pull them on another computer. Only you see it unless you share it.`),
       h("div", { class: "row" }, h("button", { type: "button", class: "primary", onclick: act(async () => {
         await lib.linkPrivate();
         flash("Linked your Drive folder.");
       }) }, "Link my Drive folder")));
   }
-  const picker = workflowPicker("Workflow to upload");
+  const picker = workflowPicker("App to upload");
   privateEl.replaceChildren(listing(folderId, { where: "private" }));
   return h("section", { class: "stack" },
     h("div", { class: "row" },
@@ -281,7 +281,7 @@ async function renderAccount() {
   }
   if (!state.connected) {
     account.replaceChildren(
-      h("p", { class: "small muted" }, "Sign in with your Google account. The extension sees only the workflow files it made in your Drive, plus folders you add as host repos."),
+      h("p", { class: "small muted" }, "Sign in with your Google account. The extension sees only the app files it made in your Drive, plus folders you add as host repos."),
       h("button", { type: "button", class: "primary", onclick: act(async () => {
         const a = await lib.connect();
         flash(`Connected${a.email ? ` as ${a.email}` : ""}.`);
@@ -318,9 +318,9 @@ async function render() {
 app.append(
   h("header", { class: "stack" },
     h("div", { class: "row" }, modeTabs("workflows"), h("span", { class: "pg-spacer" }), h("a", { href: "options.html", class: "small panel-hide" }, "Settings")),
-    h("h1", {}, "Workflows"),
+    h("h1", {}, "Build"),
     workflowsTabs("drive"),
-    h("p", { class: "muted small" }, "Workflows in Google Drive: import them from host repos shared with you, and upload yours to your own Drive to pull them on another computer."),
+    h("p", { class: "muted small" }, "Apps in Google Drive: import them from host repos shared with you, and upload yours to your own Drive to pull them on another computer."),
     account,
     note),
   body,

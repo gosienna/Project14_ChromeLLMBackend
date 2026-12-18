@@ -45,10 +45,10 @@ async function download(url: string, host: string): Promise<string> {
     throw new AccessNeeded(url, host);
   }
   if (!res.ok) throw new Error(`${host} answered ${res.status}${res.statusText ? ` ${res.statusText}` : ""}. Check that the link opens the file itself.`);
-  if (Number(res.headers.get("content-length") ?? 0) > MAX_DOWNLOAD) throw new Error("That file is too large to be a workflow.");
+  if (Number(res.headers.get("content-length") ?? 0) > MAX_DOWNLOAD) throw new Error("That file is too large to be an app.");
   const text = await res.text();
-  if (text.length > MAX_DOWNLOAD) throw new Error("That file is too large to be a workflow.");
-  if (/^\s*</.test(text)) throw new Error("That link opens a web page, not a workflow file. Use the link to the .workflow.json file itself (on GitHub, the Raw button).");
+  if (text.length > MAX_DOWNLOAD) throw new Error("That file is too large to be an app.");
+  if (/^\s*</.test(text)) throw new Error("That link opens a web page, not an app file. Use the link to the .workflow.json file itself (on GitHub, the Raw button).");
   return text;
 }
 
@@ -78,7 +78,7 @@ export function addWorkflowBox(opts: AddBoxOptions): AddBox {
     } else if (choice === "removed") {
       say(`Removed "${wf.name}".`);
     } else {
-      say(`Added "${wf.name}" ${how}. It's in your workflows, not allowed to run yet.`);
+      say(`Added "${wf.name}" ${how}. It's in your apps, not allowed to run yet.`);
     }
   };
 
@@ -128,7 +128,7 @@ export function addWorkflowBox(opts: AddBoxOptions): AddBox {
           say("Adding the Drive folder…");
           const host = await drive.addHost(link.value);
           link.value = "";
-          say(`Added "${host.name}" to your Drive library. Pick a workflow from it there.`, false,
+          say(`Added "${host.name}" to your Drive library. Pick an app from it there.`, false,
             h("button", { type: "button", onclick: () => opts.openPage("drive.html") }, "Open Drive library"));
           return;
         }
@@ -153,12 +153,12 @@ export function addWorkflowBox(opts: AddBoxOptions): AddBox {
     }
   };
 
-  const input = h("input", { type: "file", accept: ".json,application/json", hidden: true, "aria-label": "Workflow file", onchange: () => {
+  const input = h("input", { type: "file", accept: ".json,application/json", hidden: true, "aria-label": "App file", onchange: () => {
     const file = input.files?.[0];
     input.value = "";
     void addFile(file);
   } }) as HTMLInputElement;
-  const link = h("input", { type: "url", class: "wf-add-link", placeholder: "https://… link to a .workflow.json, or a Google Drive link", "aria-label": "Workflow link",
+  const link = h("input", { type: "url", class: "wf-add-link", placeholder: "https://… link to a .workflow.json, or a Google Drive link", "aria-label": "App link",
     onkeydown: (e: Event) => { if ((e as KeyboardEvent).key === "Enter") void addLink(); } }) as HTMLInputElement;
   const addBtn = h("button", { type: "button", onclick: () => void addLink() }, "Add");
 
@@ -179,7 +179,7 @@ export function addWorkflowBox(opts: AddBoxOptions): AddBox {
   }
 
   const drop = h("div", {
-    class: "welcome-drop", tabindex: 0, role: "button", "aria-label": "Add a workflow file",
+    class: "welcome-drop", tabindex: 0, role: "button", "aria-label": "Add an app file",
     onclick: () => input.click(),
     onkeydown: (e: Event) => { if ((e as KeyboardEvent).key === "Enter" || (e as KeyboardEvent).key === " ") { e.preventDefault(); input.click(); } },
     ondragover: (e: Event) => { e.preventDefault(); drop.classList.add("over"); },

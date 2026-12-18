@@ -132,11 +132,11 @@ async function start() {
   blockId = reply.block;
   tabId = reply.tabId;
   const loaded = await getWorkflow(reply.wf);
-  if (!loaded) throw new Error("This block's workflow no longer exists");
+  if (!loaded) throw new Error("This block's app no longer exists");
   wf = loaded;
   const b = block();
-  if (!b) throw new Error("This block is no longer in its workflow");
-  if (wf.untrusted) throw new Error("This workflow was imported: allow its scripts in the workflow first");
+  if (!b) throw new Error("This block is no longer in its app");
+  if (wf.untrusted) throw new Error("This app was imported: allow its scripts in the app first");
   if (!isPageBlock(wf, b) || !b.page?.enabled) throw new Error("This block isn't switched on for web pages");
   document.title = `${b.title} · ${wf.name}`;
   connect();

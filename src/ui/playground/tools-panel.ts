@@ -11,7 +11,7 @@ const GROUPS: Array<{ id: ToolGroup; label: string; hint: string }> = [
   { id: "web", label: "Web", hint: "Needs a Tavily API key (options → Tools)." },
   { id: "browser", label: "Browser", hint: "Acts on your open tabs. Enabling asks Chrome for access to pages." },
   { id: "registry", label: "Tool registry", hint: "Lets the model list, create, edit and delete tools here." },
-  { id: "workflow", label: "Workflow", hint: "Build and run the open workflow: steps, global and private components. Offered on the workflow canvas only." },
+  { id: "workflow", label: "App", hint: "Build and run the open app: steps, global and private components. Offered on the app canvas only." },
   { id: "skills", label: "Skills", hint: "Read the chat's skills, run their scripts (in a sandbox), and create or edit skills. Offered when the chat has skills." },
   { id: "custom", label: "Your tools", hint: "Code runs in a sandbox without extension or page access; api.callTool() reaches other enabled tools." },
 ];

@@ -115,7 +115,7 @@ export async function addHost(link: string): Promise<DriveHost> {
     });
   }
   const folder = await drive().meta(folderId, scopesFor(s));
-  if (folder.mimeType !== FOLDER_MIME) throw new DriveError("That link is a file, not a folder. Use the link of the folder that holds the workflows.", 0);
+  if (folder.mimeType !== FOLDER_MIME) throw new DriveError("That link is a file, not a folder. Use the link of the folder that holds the apps.", 0);
   const host: DriveHost = { folderId, name: folder.name, addedAt: Date.now() };
   await update((x) => x.hosts.push(host));
   return host;
@@ -125,7 +125,7 @@ export async function addHost(link: string): Promise<DriveHost> {
 export async function createHost(name: string): Promise<DriveHost> {
   const s = await loadState();
   if (s.hosts.length >= MAX_HOSTS) throw new DriveError(`At most ${MAX_HOSTS} host repos.`, 0);
-  const folder = await drive().createFolder(name.trim() || "Shared workflows", "host", scopesFor(s));
+  const folder = await drive().createFolder(name.trim() || "Shared apps", "host", scopesFor(s));
   const host: DriveHost = { folderId: folder.id, name: folder.name, addedAt: Date.now(), own: true };
   await update((x) => x.hosts.push(host));
   return host;
@@ -168,8 +168,8 @@ export async function linkedWorkflow(fileId: string): Promise<Workflow | undefin
 
 /** A file's text, refusing files too large to be a workflow. */
 async function fetchText(file: DriveFile): Promise<string> {
-  if (isFolder(file)) throw new DriveError("That's a folder, not a workflow file.", 0);
-  if ((file.size ?? 0) > MAX_DOWNLOAD) throw new DriveError(`"${file.name}" is too large to be a workflow file.`, 0);
+  if (isFolder(file)) throw new DriveError("That's a folder, not an app file.", 0);
+  if ((file.size ?? 0) > MAX_DOWNLOAD) throw new DriveError(`"${file.name}" is too large to be an app file.`, 0);
   return drive().download(file.id, scopesFor(await loadState()));
 }
 
@@ -180,7 +180,7 @@ export async function summary(file: DriveFile): Promise<string> {
     const s = (JSON.parse(text) as { summary?: unknown }).summary;
     return typeof s === "string" ? s : "";
   } catch {
-    throw new DriveError(`"${file.name}" isn't a workflow file (not JSON).`, 0);
+    throw new DriveError(`"${file.name}" isn't an app file (not JSON).`, 0);
   }
 }
 
@@ -274,7 +274,7 @@ export async function pullFileLink(fileId: string, mode: PullMode = "auto"): Pro
     });
   }
   const file = await drive().meta(fileId, scopesFor(s));
-  if (file.mimeType === FOLDER_MIME) throw new DriveError("That link is a folder. Paste it again to add it as a host repo, or use the link of one workflow file.", 0);
+  if (file.mimeType === FOLDER_MIME) throw new DriveError("That link is a folder. Paste it again to add it as a host repo, or use the link of one app file.", 0);
   return pull(file, { where: "host", repo: "a shared link" }, mode);
 }
 
@@ -284,7 +284,7 @@ export async function pullFileLink(fileId: string, mode: PullMode = "auto"): Pro
  */
 export async function refresh(workflowId: string, mode: PullMode = "auto"): Promise<PullResult> {
   const wf = await getWorkflow(workflowId);
-  if (!wf?.drive) throw new DriveError("This workflow isn't linked to a Drive file.", 0);
+  if (!wf?.drive) throw new DriveError("This app isn't linked to a Drive file.", 0);
   const remote = await drive().meta(wf.drive.fileId, scopesFor(await loadState())).catch((e: unknown) => {
     if (e instanceof DriveError && e.status === 404) throw new DriveError("Its Drive file is gone, or you no longer have access to it.", 404);
     throw e;
@@ -303,7 +303,7 @@ export type UploadResult = { status: "created" | "updated"; file: DriveFile } | 
  */
 export async function upload(workflowId: string, folderId: string, where: DriveLink["where"], mode: UploadMode = "auto"): Promise<UploadResult> {
   const wf = await getWorkflow(workflowId);
-  if (!wf) throw new DriveError("That workflow no longer exists.", 0);
+  if (!wf) throw new DriveError("That app no longer exists.", 0);
   const scopes = scopesFor(await loadState());
   const content = JSON.stringify(exportWorkflow(wf), null, 2);
   const link = wf.drive && wf.drive.where === where && (wf.drive.folderId ?? folderId) === folderId ? wf.drive : undefined;
