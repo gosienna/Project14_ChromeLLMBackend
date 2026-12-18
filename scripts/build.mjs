@@ -25,7 +25,13 @@ const driveConfig = existsSync(join(root, "drive.config.json")) ? JSON.parse(rea
 // Host repos every install lists. Test builds list none, so the e2e tests start from a clean Drive view.
 const driveHosts = test ? [] : (driveConfig.hosts ?? []).filter((h) => /^[A-Za-z0-9_-]{10,200}$/.test(h?.folderId ?? "")).map((h) => ({ folderId: h.folderId, name: String(h.name ?? "Host repo").slice(0, 200) }));
 
+// The public workflow gallery (gallery.config.json): the only website that may message the
+// extension (externally_connectable). Test builds use a local one, served by the e2e web server.
+const galleryFile = existsSync(join(root, "gallery.config.json")) ? JSON.parse(readFileSync(join(root, "gallery.config.json"), "utf8")) : null;
+const gallery = test ? { origin: "http://localhost:8791", path: "/" } : galleryFile && { origin: galleryFile.origin, path: galleryFile.path };
+
 const define = {
+  __GALLERY__: JSON.stringify(JSON.stringify(gallery ?? { origin: "null", path: "/" })),
   __DRIVE_HOSTS__: JSON.stringify(JSON.stringify(driveHosts)),
   __TEST__: String(test),
   __LIVE__: String(live),
@@ -103,6 +109,9 @@ function copyStatic() {
     m.oauth2 = { client_id: client.clientId, scopes: ["https://www.googleapis.com/auth/drive.file"] };
     if (!store && client.key) m.key = client.key;
   }
+  // The gallery page may ping the extension and hand it a gallery workflow link (background/gallery.ts).
+  // A match pattern has no port, so the test build allows localhost; the worker checks the origin.
+  if (gallery) m.externally_connectable = { matches: [test ? "http://localhost/*" : `${gallery.origin}${gallery.path}*`] };
   if (test) {
     m.name += " (test)";
     m.host_permissions = ["http://localhost/*", "http://127.0.0.1/*", ...(live ? ["https://api.anthropic.com/*"] : [])];

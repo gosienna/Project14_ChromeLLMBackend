@@ -60,6 +60,19 @@ if (existsSync(driveConfig)) {
   }
 }
 
+// The gallery config: an https origin and a path, nothing else (it becomes externally_connectable).
+const galleryConfig = join(root, "gallery.config.json");
+if (existsSync(galleryConfig)) {
+  const g = JSON.parse(readFileSync(galleryConfig, "utf8"));
+  const extra = Object.keys(g).filter((k) => !["//", "origin", "path"].includes(k));
+  const okOrigin = typeof g.origin === "string" && /^https:\/\/[a-z0-9.-]+$/.test(g.origin);
+  const okPath = typeof g.path === "string" && /^\/([\w.-]+\/)*$/.test(g.path);
+  if (extra.length || !okOrigin || !okPath) {
+    console.error(`refusing to pack: gallery.config.json needs an https "origin" (no path) and a "path" that starts and ends with "/"${extra.length ? `; unknown keys: ${extra.join(", ")}` : ""}`);
+    process.exit(1);
+  }
+}
+
 const built = spawnSync(process.execPath, ["scripts/build.mjs", ...(unpacked ? [] : ["--store"])], { cwd: root, stdio: "inherit" });
 if (built.status !== 0) process.exit(built.status ?? 1);
 

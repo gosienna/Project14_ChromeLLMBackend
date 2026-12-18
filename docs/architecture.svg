@@ -57,6 +57,10 @@
   <path d="M600,215 L600,268" class="flow2"/>
   <text x="610" y="240" class="lbl">chrome.runtime port</text>
   <text x="610" y="255" class="lbl">(only port.sender.origin is trusted)</text>
+  <!-- gallery page -> worker (externally_connectable) -->
+  <text x="36" y="230" class="lbl">gallery page (GitHub Pages, gallery.config.json) → gallery.ts via</text>
+  <text x="36" y="243" class="lbl">externally_connectable: ping, or open one of its own workflow files</text>
+  <text x="36" y="256" class="lbl">→ My apps downloads it and shows the install review; nothing else</text>
 
   <!-- ============ Service worker ============ -->
   <rect x="20" y="270" width="760" height="265" rx="10" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.5"/>

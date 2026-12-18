@@ -81,6 +81,10 @@ Until it is published on the Chrome Web Store:
 
 To update, unzip the new release over the same folder and click the reload icon on the extension's card; workflows and settings stay. Maintainers publish a release by pushing a tag that matches `src/manifest.json`'s version (`git tag v1.0.1 && git push origin v1.0.1`): `.github/workflows/release.yml` builds both zips (`npm run pack:unpacked` for Load unpacked, `npm run pack` for the store) and attaches them.
 
+### The workflow gallery
+
+`docs/index.html` (served by GitHub Pages from `/docs`) is a public landing page: install steps, the release download, and sample workflows from `docs/gallery/`. With the extension connected it adds one in a click (**Open in extension** → My apps → the install review); otherwise each card has **Copy link** to paste into My apps. To add a workflow to the gallery, export it, put the file in `docs/gallery/` and list it in `docs/gallery/index.json` (`npm test` checks that every listed file imports). The page finds the extension by the ids in `docs/gallery/extension-ids.json` (empty until the store listing exists and `drive.config.json` `dev.key` is set); until then, unpacked users paste their extension's ID on the page once.
+
 ### From source
 
 ```bash

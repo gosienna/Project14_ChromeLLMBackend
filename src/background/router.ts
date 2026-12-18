@@ -2,6 +2,7 @@
 // applies the consent gate, rate limits and spend caps, ensures the offscreen host exists, and
 // routes requests to it. Pages never see keys, other tabs or anything but model output.
 
+import { installGallery } from "./gallery";
 import type { BridgeEnvelope } from "../bridge/bridge";
 import { findModel, type EngineId } from "../shared/catalog";
 import { BUILTIN_PROVIDERS, hostPatternFor, ollamaModelNames } from "../shared/providers";
@@ -788,6 +789,7 @@ async function refreshModelsAtStartup(): Promise<void> {
 // ---- Lifecycle ------------------------------------------------------------
 
 installPageBlocks();
+installGallery();
 
 // The toolbar icon opens the Chrome side panel (ui/sidepanel.html). Set on every worker start.
 void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});

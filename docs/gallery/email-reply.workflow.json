@@ -1,0 +1,49 @@
+{
+  "format": "agent-browser-toolkit/workflow",
+  "version": 2,
+  "exportedAt": "2026-12-18T00:00:00.000Z",
+  "summary": "# Email reply\n\nDraft a reply to an email: paste it, say what you want to answer, pick a tone.",
+  "requires": {
+    "backends": [],
+    "tools": []
+  },
+  "workflow": {
+    "name": "Email reply",
+    "description": "Draft a reply to an email: paste it, say what you want to answer, pick a tone.",
+    "schema": 2,
+    "view": {
+      "x": 0,
+      "y": 0,
+      "zoom": 1
+    },
+    "globals": [],
+    "edges": [],
+    "blocks": [
+      {
+        "id": "app",
+        "title": "Email reply",
+        "instruction": "Draft a reply to an email: paste it, say what you want to answer, pick a tone.",
+        "position": {
+          "x": 360,
+          "y": 80
+        },
+        "components": [
+          {
+            "name": "index.html",
+            "kind": "html",
+            "content": "<!doctype html><html><head><meta charset=\"utf-8\"><style>body{font:14px/1.45 system-ui,sans-serif;margin:0;padding:12px;color:#1b1e24;background:#fff}\n@media (prefers-color-scheme: dark){body{color:#e7e9ee;background:#17191d}textarea,select,input{background:#1f2228;color:inherit}}\nlabel{display:block;font-size:12px;opacity:.75;margin:10px 0 4px}\ntextarea,select,input{width:100%;box-sizing:border-box;font:inherit;padding:8px;border:1px solid #c9ced6;border-radius:8px}\ntextarea{min-height:120px;resize:vertical}\nbutton{margin-top:10px;font:inherit;padding:7px 14px;border-radius:8px;border:1px solid #3b5bdb;background:#3b5bdb;color:#fff;cursor:pointer}\nbutton:disabled{opacity:.5;cursor:default}\n#out{white-space:pre-wrap;margin-top:12px;padding:10px;border-radius:8px;background:rgba(127,127,127,.1);min-height:2em}\n#out:empty{display:none}\n.err{color:#c92a2a}</style></head><body><label for=\"mail\">The email you got</label><textarea id=\"mail\" placeholder=\"Paste the email\"></textarea>\n<label for=\"point\">What you want to say</label><input id=\"point\" placeholder=\"e.g. yes to Thursday, ask for the agenda\">\n<label for=\"tone\">Tone</label><select id=\"tone\"><option>friendly</option><option>formal</option><option>brief</option></select>\n<button id=\"go\">Draft reply</button><div id=\"out\" aria-live=\"polite\"></div><script src=\"app.js\"></script></body></html>"
+          },
+          {
+            "name": "app.js",
+            "kind": "script",
+            "content": "const out = document.getElementById(\"out\");\nconst go = document.getElementById(\"go\");\ngo.onclick = async () => {\n  const req = (() => { const m = document.getElementById(\"mail\").value.trim(); if (!m) return null; return { system: \"Write a \" + document.getElementById(\"tone\").value + \" reply to the email. Say what the user wants to say. Reply with the email body only, no subject line.\", prompt: \"Email:\\n\" + m + \"\\n\\nWhat I want to say: \" + (document.getElementById(\"point\").value.trim() || \"a suitable reply\") }; })();\n  if (!req) return;\n  go.disabled = true;\n  out.className = \"\";\n  out.textContent = \"Thinking…\";\n  try {\n    out.textContent = await api.llm(req);\n  } catch (e) {\n    out.className = \"err\";\n    out.textContent = \"The model couldn't answer: \" + (e && e.message ? e.message : e) + \". Check the model in the extension's Settings.\";\n  } finally {\n    go.disabled = false;\n  }\n};"
+          }
+        ]
+      }
+    ],
+    "app": {
+      "icon": "✉️",
+      "mainBlock": "app"
+    }
+  }
+}

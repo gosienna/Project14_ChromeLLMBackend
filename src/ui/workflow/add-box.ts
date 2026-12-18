@@ -52,7 +52,10 @@ async function download(url: string, host: string): Promise<string> {
   return text;
 }
 
-export function addWorkflowBox(opts: AddBoxOptions): HTMLElement {
+/** The box, plus `addUrl`: add from an https address now (the gallery handoff in My apps). */
+export type AddBox = HTMLElement & { addUrl(url: string, from: string): Promise<void> };
+
+export function addWorkflowBox(opts: AddBoxOptions): AddBox {
   const status = h("p", { class: "small wf-add-status", role: "status" });
   const extra = h("div", { class: "row" });
   const say = (text: string, error = false, ...actions: HTMLElement[]) => {
@@ -90,10 +93,10 @@ export function addWorkflowBox(opts: AddBoxOptions): HTMLElement {
     }
   };
 
-  const fromUrl = async (url: string, host: string) => {
-    say(`Downloading from ${host}…`);
+  const fromUrl = async (url: string, host: string, from = host) => {
+    say(`Downloading from ${from}…`);
     try {
-      await addText(await download(url, host), `from ${host}`);
+      await addText(await download(url, host), `from ${from}`);
       link.value = "";
     } catch (e) {
       if (e instanceof AccessNeeded) {
@@ -159,11 +162,20 @@ export function addWorkflowBox(opts: AddBoxOptions): HTMLElement {
     onkeydown: (e: Event) => { if ((e as KeyboardEvent).key === "Enter") void addLink(); } }) as HTMLInputElement;
   const addBtn = h("button", { type: "button", onclick: () => void addLink() }, "Add");
 
+  const withAdd = (el: HTMLElement): AddBox =>
+    Object.assign(el, {
+      addUrl: async (url: string, from: string) => {
+        const target = classifyWorkflowLink(url);
+        if (target.kind !== "https") return say(target.kind === "invalid" ? target.reason : "That link can't be added here.", true);
+        await fromUrl(target.url, target.host, from);
+      },
+    });
+
   if (opts.layout === "row") {
-    return h("div", { class: "stack wf-add" },
+    return withAdd(h("div", { class: "stack wf-add" },
       h("div", { class: "row" }, h("button", { type: "button", onclick: () => input.click() }, "Import file…"), input),
       h("div", { class: "row wf-add-row" }, link, addBtn),
-      status, extra);
+      status, extra));
   }
 
   const drop = h("div", {
@@ -178,5 +190,5 @@ export function addWorkflowBox(opts: AddBoxOptions): HTMLElement {
       void addFile((e as DragEvent).dataTransfer?.files?.[0]);
     },
   }, h("strong", {}, "Drop a .workflow.json file here"), h("span", { class: "small muted" }, "or click to choose one"));
-  return h("div", { class: "stack wf-add" }, drop, input, h("div", { class: "row wf-add-row" }, link, addBtn), status, extra);
+  return withAdd(h("div", { class: "stack wf-add" }, drop, input, h("div", { class: "row wf-add-row" }, link, addBtn), status, extra));
 }

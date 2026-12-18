@@ -3,6 +3,7 @@
 // came from a file or link and isn't allowed yet shows Review (the install review) instead.
 // Edit opens the canvas. Adding goes through the Add-a-workflow box and its review.
 
+import { galleryConfig, underGallery } from "../shared/gallery";
 import { h } from "./dom";
 import { inPanel, panelHref } from "./embed";
 import { addWorkflowBox } from "./workflow/add-box";
@@ -66,6 +67,18 @@ async function render() {
     : [h("p", { class: "muted" }, "No apps yet. Add a workflow someone shared with you below, or ", h("a", { href: "welcome.html", target: "_blank" }, "open the setup guide"), ".")]));
 }
 
+const addBox = addWorkflowBox({
+  layout: "row",
+  openWorkflow: (id) => go(editHref({ id } as Workflow)),
+  openInstalled: async (id) => {
+    const wf = (await listWorkflows()).find((w) => w.id === id);
+    if (wf && appEntryBlock(wf)) runApp(wf);
+    else go(editHref({ id } as Workflow));
+  },
+  openPage: (page) => go(page),
+  changed: () => void render(),
+});
+
 app.append(
   h("header", {},
     h("h1", {}, "My apps"),
@@ -73,19 +86,19 @@ app.append(
   grid,
   h("section", { class: "card apps-add" },
     h("h2", {}, "Add an app"),
-    addWorkflowBox({
-      layout: "row",
-      openWorkflow: (id) => go(editHref({ id } as Workflow)),
-      openInstalled: async (id) => {
-        const wf = (await listWorkflows()).find((w) => w.id === id);
-        if (wf && appEntryBlock(wf)) runApp(wf);
-        else go(editHref({ id } as Workflow));
-      },
-      openPage: (page) => go(page),
-      changed: () => void render(),
-    })),
+    addBox),
   h("p", { class: "small muted" }, h("a", { href: panelHref("workflows.html") }, "Build or edit workflows"), inPanel() ? "" : " · ", inPanel() ? "" : h("a", { href: "options.html" }, "Settings")),
 );
 
 onWorkflowChange(() => void render());
 render().catch((e) => app.append(h("p", { class: "warn" }, String(e))));
+
+// The gallery handoff: the worker opened this tab with `add=<a gallery workflow file>`. Checked
+// again here; the download and the install review are the same as for a pasted link.
+const handed = new URLSearchParams(location.search).get("add");
+if (handed) {
+  const url = new URL(location.href);
+  url.searchParams.delete("add");
+  history.replaceState(null, "", url);
+  if (underGallery(handed, galleryConfig())) void addBox.addUrl(handed, "the workflow gallery");
+}

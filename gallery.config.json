@@ -1,0 +1,5 @@
+{
+  "//": "The public workflow gallery (docs/index.html on GitHub Pages). Only pages under origin + path may talk to the extension (externally_connectable, checked again in background/gallery.ts), and only to ask whether it is installed or to open a workflow file that lives under the same origin + path. Public values only.",
+  "origin": "https://gosienna.github.io",
+  "path": "/Project14_ChromeLLMBackend/"
+}

@@ -1,0 +1,8 @@
+{
+  "//": "The workflows the gallery page (docs/index.html) lists, in order. Each file is a .workflow.json export.",
+  "workflows": [
+    "summarizer.workflow.json",
+    "translator.workflow.json",
+    "email-reply.workflow.json"
+  ]
+}

@@ -57,7 +57,11 @@ the Workflows list and reviewed on a canvas. This plan adds a path for people wh
 8. Optional export metadata `app: { icon, mainBlock }` (strict parser; older files fall back to the
    first block).
 
-## Phase 4 — public gallery (needs decisions)
+## Phase 4 — public gallery
+
+Decided 2026-12-18: direct handoff through `externally_connectable` limited to the Pages origin
+and path; `dev.key` not set yet, so `docs/gallery/extension-ids.json` stays empty and unpacked
+users paste their extension ID on the page once (kept in that browser's localStorage).
 
 9. Landing page `docs/index.html`: install button (store link once listed, else the Release zip
    with steps), gallery cards from `docs/gallery/*.workflow.json` summaries.

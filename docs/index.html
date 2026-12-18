@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chrome LLM platform: apps that run with your own model</title>
+    <meta name="description" content="A Chrome extension that runs a language model on your computer, or with your own API key, plus small apps (workflows) you can add with one click." />
+    <style>
+      :root { --bg: #fff; --fg: #1b1e24; --muted: #5f6672; --line: #e2e5ea; --panel: #f6f7f9; --accent: #3b5bdb; --accent-fg: #fff; --ok: #2b8a3e; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #17191d; --fg: #e7e9ee; --muted: #9aa1ad; --line: #2c3038; --panel: #1f2228; --accent: #748ffc; --accent-fg: #0b0d12; --ok: #69db7c; } }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+      main { max-width: 880px; margin: 0 auto; padding: 40px 20px 64px; display: flex; flex-direction: column; gap: 28px; }
+      h1 { font-size: 34px; line-height: 1.2; margin: 0 0 8px; }
+      h2 { font-size: 22px; margin: 0 0 12px; }
+      p { margin: 0; }
+      a { color: var(--accent); }
+      .muted { color: var(--muted); }
+      .small { font-size: 14px; }
+      .card { border: 1px solid var(--line); border-radius: 14px; padding: 20px; background: var(--bg); }
+      .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+      .button { display: inline-block; font: inherit; font-size: 15px; padding: 9px 16px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); cursor: pointer; text-decoration: none; }
+      .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+      .button:disabled { opacity: .6; cursor: default; }
+      .status { font-size: 14px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); }
+      .status.ok { color: var(--ok); border-color: currentColor; }
+      ol.steps { margin: 12px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+      code { font-family: ui-monospace, monospace; font-size: 14px; background: var(--panel); padding: 1px 5px; border-radius: 5px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
+      .app { display: flex; flex-direction: column; gap: 10px; }
+      .app-head { display: flex; gap: 12px; align-items: center; }
+      .icon { width: 46px; height: 46px; flex: none; border-radius: 12px; display: grid; place-items: center; font-size: 24px; background: var(--panel); border: 1px solid var(--line); }
+      .app h3 { margin: 0; font-size: 17px; }
+      .app .row { margin-top: auto; }
+      .note { font-size: 14px; min-height: 1.3em; }
+      .note.err { color: #c92a2a; }
+      details summary { cursor: pointer; }
+      input[type=text] { font: inherit; font-size: 14px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); width: 300px; max-width: 100%; }
+      footer { font-size: 14px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Apps that run with your own model</h1>
+        <p class="muted">Chrome LLM platform is a Chrome extension that runs a language model on your computer, or a cloud model with your own API key. Add small apps below with one click. Each one shows you what it uses before it runs.</p>
+      </header>
+
+      <section class="card" id="install" aria-labelledby="install-h">
+        <div class="row" style="justify-content: space-between">
+          <h2 id="install-h" style="margin: 0">1. Get the extension</h2>
+          <span class="status" id="ext-status" role="status">Checking…</span>
+        </div>
+        <div id="install-body">
+          <div class="row" style="margin-top: 14px">
+            <a class="button primary" id="store-link" hidden>Add to Chrome</a>
+            <a class="button primary" id="release-link" href="https://github.com/gosienna/Project14_ChromeLLMBackend/releases/latest">Download the latest release</a>
+          </div>
+          <ol class="steps" id="unpacked-steps">
+            <li>Download <code>chrome-llm-platform-…-unpacked.zip</code> from the release and unzip it.</li>
+            <li>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong> (top right).</li>
+            <li>Click <strong>Load unpacked</strong> and choose the unzipped folder. A welcome page helps you pick a model.</li>
+          </ol>
+          <details style="margin-top: 14px" class="small">
+            <summary>Already installed from a download? Connect this page to it</summary>
+            <p class="muted" style="margin: 8px 0">Copy the extension's ID from its card in <code>chrome://extensions</code> (32 letters) and paste it here. It's kept in this browser only.</p>
+            <div class="row"><input type="text" id="ext-id" placeholder="abcdefghijklmnopabcdefghijklmnop" aria-label="Extension ID" spellcheck="false" /><button class="button" id="ext-connect" type="button">Connect</button></div>
+          </details>
+        </div>
+      </section>
+
+      <section aria-labelledby="apps-h">
+        <h2 id="apps-h">2. Add an app</h2>
+        <p class="muted small" id="apps-hint" style="margin-bottom: 14px">With the extension connected, <strong>Open in extension</strong> adds an app in one click. Otherwise copy its link and paste it into the extension's <strong>My apps → Add an app</strong>.</p>
+        <div class="grid" id="apps" aria-live="polite"><p class="muted">Loading apps…</p></div>
+      </section>
+
+      <footer class="muted">
+        <a href="https://github.com/gosienna/Project14_ChromeLLMBackend">Source on GitHub</a> · <a href="privacy.html">Privacy</a> ·
+        Want to share your own? Export a workflow from the extension and open a pull request adding it to <code>docs/gallery/</code>.
+      </footer>
+    </main>
+    <script type="module" src="gallery.js"></script>
+  </body>
+</html>
