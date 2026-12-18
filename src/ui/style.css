@@ -523,3 +523,13 @@ html.pb, body.pb { background: transparent; height: 100%; overflow: hidden; colo
 .welcome-drop { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px; border: 2px dashed var(--line); border-radius: 10px; cursor: pointer; text-align: center; }
 .welcome-drop:hover, .welcome-drop:focus-visible, .welcome-drop.over { border-color: var(--accent); background: var(--panel); }
 .welcome progress { width: 100%; }
+
+/* ---- Add a workflow (file or link) and the install review ---- */
+.wf-add { gap: 8px; }
+.wf-add-row { flex-wrap: nowrap; }
+.wf-add-link { flex: 1 1 auto; min-width: 0; }
+.wf-add-status:empty { display: none; }
+.wf-review { gap: 10px; }
+.wf-review p { margin: 0; }
+.wf-review-title { font-size: 16px; }
+.wf-review-list { margin: 4px 0 4px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }

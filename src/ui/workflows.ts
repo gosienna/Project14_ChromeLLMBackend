@@ -7,7 +7,8 @@ import { inPanel, panelHref } from "./embed";
 import * as drive from "./drive/library";
 import { ask, conflictText, pullMessage } from "./drive/prompt";
 import { emptyWorkflow, type Workflow } from "./workflow/model";
-import { downloadWorkflow, readWorkflowFile } from "./workflow/files";
+import { downloadWorkflow } from "./workflow/files";
+import { addWorkflowBox } from "./workflow/add-box";
 import { deleteWorkflow, duplicateWorkflow, listWorkflows, onWorkflowChange, saveWorkflow } from "./workflow/store";
 
 const app = document.getElementById("app")!;
@@ -98,21 +99,13 @@ async function create() {
   await openWorkflow(wf.id);
 }
 
-const fileInput = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: async () => {
-  const file = fileInput.files?.[0];
-  fileInput.value = "";
-  if (!file) return;
-  try {
-    const wf = await readWorkflowFile(file);
-    await saveWorkflow(wf);
-    flash(`Imported "${wf.name}". Its scripts run only after you review them and click Allow scripts.`);
-    await render();
-    // On its canvas the backend check asks to turn on the LLM backends it needs (or use defaults).
-    await openWorkflow(wf.id);
-  } catch (e) {
-    flash(`Import failed: ${(e as Error).message}`, true);
-  }
-} });
+// Import a file or add from a link: both go through the install review (add-box.ts).
+const addBox = addWorkflowBox({
+  layout: "row",
+  openWorkflow: (id) => openWorkflow(id),
+  openPage: (page) => { location.href = inPanel() ? panelHref(page) : page; },
+  changed: () => void render(),
+});
 
 function card(wf: Workflow) {
   const components = wf.globals.length + wf.blocks.reduce((n, s) => n + s.components.length, 0);
@@ -166,9 +159,8 @@ app.append(
     h("p", { class: "muted small" },
       "A workflow is a canvas of blocks. Each block has its own scripts, datasets, HTML and CSS, and can open tabs, use the browser tools and call the LLM; global components are shared by every block. Build them by chatting with the model, run them, and export them as one file to share."),
     h("div", { class: "row" },
-      h("button", { type: "button", class: "primary", onclick: () => void create() }, "New workflow"),
-      h("button", { type: "button", onclick: () => fileInput.click() }, "Import…"),
-      fileInput),
+      h("button", { type: "button", class: "primary", onclick: () => void create() }, "New workflow")),
+    addBox,
     note),
   list,
 );

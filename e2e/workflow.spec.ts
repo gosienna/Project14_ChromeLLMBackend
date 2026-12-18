@@ -19,6 +19,14 @@ async function newWorkflow(context: BrowserContext, extId: string): Promise<{ li
 const shownApp = (page: Page, title?: string) =>
   (title ? page.locator(`.wf-frame-box:not(.wf-frame-hidden)[data-title="${title}"]`) : page.locator(".wf-frame-box:not(.wf-frame-hidden)")).frameLocator(".wf-block-frame").frameLocator("#app");
 
+/** Import a workflow file on the list page: the install review opens, and Look at the code first opens it untrusted. */
+async function importOnList(context: BrowserContext, list: Page, files: Parameters<Page["setInputFiles"]>[1]): Promise<Page> {
+  await list.locator('input[type="file"]').setInputFiles(files);
+  const review = list.getByRole("dialog", { name: "Review workflow" });
+  const [page] = await Promise.all([context.waitForEvent("page"), review.getByRole("button", { name: "Look at the code first" }).click()]);
+  return page;
+}
+
 async function say(page: Page, text: string) {
   const message = page.getByLabel("Message", { exact: true });
   await message.fill(text);
@@ -106,8 +114,8 @@ test("build, run, preview, export and import a workflow", async ({ context, sw }
   expect(file.summary).toContain("## Blocks (run order)");
   expect(JSON.stringify(file)).not.toContain("lastRun");
   // Importing opens the copy.
-  const [copy] = await Promise.all([context.waitForEvent("page"), list.locator('input[type="file"]').setInputFiles((await download.path())!)]);
-  await expect(list.locator('[role="status"]')).toContainText("Imported");
+  const copy = await importOnList(context, list, (await download.path())!);
+  await expect(list.locator(".wf-add-status")).toContainText('Added "');
   await expect(list.locator(".wf-card")).toHaveCount(2);
   // The canvas may save again after the import, so find the copy by its badge, not its place.
   const imported = list.locator(".wf-card", { hasText: "scripts not allowed yet" });
@@ -141,7 +149,7 @@ test("export one block and import it into another workflow", async ({ context, s
 
   // A block file isn't a workflow file.
   await list.locator('input[type="file"]').setInputFiles((await download.path())!);
-  await expect(list.locator('[role="status"]')).toContainText("block file");
+  await expect(list.locator(".wf-add-status")).toContainText("block file");
 
   // Import into a second workflow that already allows its scripts: it locks again.
   const [other] = await Promise.all([context.waitForEvent("page"), list.getByRole("button", { name: "New workflow" }).click()]);
@@ -1059,7 +1067,7 @@ test("an imported workflow starts nothing in a block's tab until scripts are all
   const { list, canvas } = await newWorkflow(context, extId);
   await blockByTools(canvas, "Clock", { mode: "live", location: "tab", components: { "main.js": 'api.out("time", "tick");' }, vars: [{ name: "time", io: "output", type: "text" }] });
   const [download] = await Promise.all([canvas.waitForEvent("download"), canvas.locator(".wf-head").getByRole("button", { name: "Export" }).click()]);
-  const [copy] = await Promise.all([context.waitForEvent("page"), list.locator('input[type="file"]').setInputFiles((await download.path())!)]);
+  const copy = await importOnList(context, list, (await download.path())!);
   await expect(copy.locator(".wf-head").getByRole("button", { name: "Run workflow" })).toBeDisabled();
   const blockId = await copy.evaluate(() => (document.querySelector(".wf-block") as HTMLElement).dataset.scope);
   const page = await context.newPage();
@@ -1099,7 +1107,7 @@ test("a version 1 workflow file imports as blocks and runs", async ({ context, s
       }],
     },
   };
-  const [old] = await Promise.all([context.waitForEvent("page"), list.locator('input[type="file"]').setInputFiles({ name: "old.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(v1)) })]);
+  const old = await importOnList(context, list, { name: "old.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(v1)) });
   await expect(list.locator(".wf-card", { hasText: "Old one" })).toContainText("2 blocks");
   await old.setViewportSize({ width: 1400, height: 900 });
   await expect(old.locator(".wf-block")).toHaveCount(2);
@@ -1194,7 +1202,7 @@ test("importing a workflow that needs other backends asks to turn them on, or us
       edges: [],
     },
   };
-  const [wf] = await Promise.all([context.waitForEvent("page"), list.locator('input[type="file"]').setInputFiles({ name: "needs.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)) })]);
+  const wf = await importOnList(context, list, { name: "needs.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)) });
   await wf.setViewportSize({ width: 1400, height: 900 });
 
   // The check opens by itself and says what each backend needs and where it is used.

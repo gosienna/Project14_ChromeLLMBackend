@@ -1,0 +1,22 @@
+{
+  "format": "agent-browser-toolkit/workflow",
+  "version": 2,
+  "exportedAt": "2026-12-18T00:00:00.000Z",
+  "summary": "",
+  "requires": { "backends": [], "tools": ["read_page"] },
+  "workflow": {
+    "name": "Page helper",
+    "description": "Reads the page and helps on docs pages.",
+    "schema": 2,
+    "view": { "x": 0, "y": 0, "zoom": 1 },
+    "globals": [],
+    "blocks": [
+      { "id": "b1", "title": "Read", "instruction": "", "position": { "x": 360, "y": 80 },
+        "components": [{ "name": "main.js", "kind": "script", "content": "const t = await api.tool(\"read_page\", {}); return t;" }] },
+      { "id": "b2", "title": "Docs helper", "instruction": "", "position": { "x": 360, "y": 300 }, "location": "page",
+        "page": { "matches": ["https://docs.example.com/*"] },
+        "components": [{ "name": "index.html", "kind": "html", "content": "<p>hi</p>" }] }
+    ],
+    "edges": []
+  }
+}

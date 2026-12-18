@@ -38,13 +38,14 @@ the Workflows list and reviewed on a canvas. This plan adds a path for people wh
 
 ## Phase 2 — adding and reviewing workflows
 
-4. **One "Add a workflow" box** (welcome page, Workflows list): file drop, https link (host
-   permission for that one origin, asked from the Add click; fetched in the extension page), Drive
-   link (existing library code).
+4. **One "Add a workflow" box** (welcome page, Workflows list): file drop, https link (fetched in
+   the extension page without cookies; when the site blocks cross-site reads, a second button asks
+   for host permission for that one origin from its click, then retries; http only for localhost),
+   Drive link (file: pulled with `drive.readonly`; folder: added as a host repo).
 5. **Install review screen** before the canvas: name, description, `requires` (backends through
    `backend-check.ts` with Turn on / Save key / Use default), page-block patterns, module references,
-   and a plain "contains scripts from the file's author" line. **Install & run** is the Allow-scripts
-   click; page blocks still switch on only through their own dialog.
+   and a plain "contains scripts from the file's author" line. **Install & open** is the Allow-scripts
+   click (running stays the user's Run click); page blocks still switch on only through their own dialog.
 
 ## Phase 3 — Apps home and Developer mode
 

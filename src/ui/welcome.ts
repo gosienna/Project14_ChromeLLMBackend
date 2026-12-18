@@ -1,15 +1,14 @@
 // First-run setup, opened by the worker when the extension is installed (and from Settings →
 // Setup guide). Three steps for people who just want to use it: pick a model, open the side
-// panel, add a workflow. Nothing here changes a trust rule: an imported workflow comes in
-// `untrusted` like any other import and is reviewed on its canvas.
+// panel, add a workflow. Nothing here changes a trust rule: an added workflow comes in `untrusted`
+// like any other import and goes through the install review.
 
 import { CATALOG, findModel, type DeviceCaps } from "../shared/catalog";
 import type { HostStatus } from "../shared/host-protocol";
 import { fmtDownload, recommendModel, type Recommendation } from "../shared/onboarding";
 import { effectiveMaxContext, getSettings, saveSettings } from "../shared/settings";
 import { h, send } from "./dom";
-import { readWorkflowFile } from "./workflow/files";
-import { saveWorkflow } from "./workflow/store";
+import { addWorkflowBox } from "./workflow/add-box";
 
 const app = document.getElementById("app")!;
 const NO_CAPS: DeviceCaps = { webgpu: false, maxBufferMB: 0, jspi: false, mem64: false };
@@ -118,41 +117,16 @@ function panelStep(): HTMLElement {
 // ---- 3. Workflow -----------------------------------------------------------------
 
 function workflowStep(): HTMLElement {
-  const msg = h("p", { class: "small", role: "status" });
-  const importFile = async (file: File | undefined) => {
-    if (!file) return;
-    try {
-      const wf = await saveWorkflow(await readWorkflowFile(file));
-      msg.textContent = `Added "${wf.name}". Its page opens next: review it, then click Allow scripts to run it.`;
-      open(`workflow.html?id=${encodeURIComponent(wf.id)}`);
-    } catch (e) {
-      msg.textContent = `That file couldn't be added: ${(e as Error).message}`;
-    }
-  };
-  const input = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: () => {
-    const file = input.files?.[0];
-    input.value = "";
-    void importFile(file);
-  } }) as HTMLInputElement;
-  const drop = h("div", {
-    class: "welcome-drop", tabindex: 0, role: "button", "aria-label": "Add a workflow file",
-    onclick: () => input.click(),
-    onkeydown: (e: Event) => { if ((e as KeyboardEvent).key === "Enter" || (e as KeyboardEvent).key === " ") { e.preventDefault(); input.click(); } },
-    ondragover: (e: Event) => { e.preventDefault(); drop.classList.add("over"); },
-    ondragleave: () => drop.classList.remove("over"),
-    ondrop: (e: Event) => {
-      e.preventDefault();
-      drop.classList.remove("over");
-      void importFile((e as DragEvent).dataTransfer?.files?.[0]);
-    },
-  }, h("strong", {}, "Drop a .workflow.json file here"), h("span", { class: "small muted" }, "or click to choose one"));
   return step(3, "Add a workflow",
-    h("p", { class: "muted" }, "Workflows are small apps someone shared as a .workflow.json file. Scripts in a file you add don't run until you've looked at it and clicked Allow scripts."),
-    drop, input,
+    h("p", { class: "muted" }, "Workflows are small apps someone shared as a .workflow.json file or a link. You see what one uses before its scripts may run."),
+    addWorkflowBox({
+      layout: "drop",
+      openWorkflow: (id) => open(`workflow.html?id=${encodeURIComponent(id)}`),
+      openPage: open,
+    }),
     h("div", { class: "row" },
       h("button", { type: "button", onclick: () => open("drive.html") }, "Browse shared workflows (Google Drive)…"),
-      h("button", { type: "button", onclick: () => open("workflows.html") }, "Build your own…")),
-    msg);
+      h("button", { type: "button", onclick: () => open("workflows.html") }, "Build your own…")));
 }
 
 // ---- Page ------------------------------------------------------------------------

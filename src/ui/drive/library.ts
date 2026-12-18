@@ -260,6 +260,25 @@ export async function pull(file: DriveFile, source: PullSource, mode: PullMode =
 }
 
 /**
+ * Bring in one workflow file from its Drive link (the Add-a-workflow box). Reading a file someone
+ * shared takes drive.readonly, which Google asks the user for here (from their click).
+ */
+export async function pullFileLink(fileId: string, mode: PullMode = "auto"): Promise<PullResult> {
+  if (!configured()) throw new DriveError("Google Drive isn't set up in this build of the extension. Download the file from Drive and add it as a file instead.", 0);
+  let s = await loadState();
+  if (!s.readonly) {
+    await drive().connect([SCOPE_FILE, SCOPE_READONLY]);
+    s = await update((x) => {
+      x.connected = true;
+      x.readonly = true;
+    });
+  }
+  const file = await drive().meta(fileId, scopesFor(s));
+  if (file.mimeType === FOLDER_MIME) throw new DriveError("That link is a folder. Paste it again to add it as a host repo, or use the link of one workflow file.", 0);
+  return pull(file, { where: "host", repo: "a shared link" }, mode);
+}
+
+/**
  * Check a linked workflow's Drive file and pull it when it changed (the Workflows list's Refresh).
  * Throws when the file is gone from Drive or the user can't read it any more.
  */

@@ -265,3 +265,27 @@ test("the Workflows list tags where each workflow comes from and refreshes pulle
   expect(all.filter((w) => w.name.startsWith("Shared flow"))).toHaveLength(2);
   expect(all.find((w) => w.name === "Shared flow")).toMatchObject({ description: "v4" });
 });
+
+test("the Add-a-workflow box takes a Drive file link (review, then opened) and a folder link (host repo)", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extId}/ui/welcome.html`);
+  await seed(page);
+  const link = page.getByLabel("Workflow link");
+
+  await link.fill("https://drive.google.com/file/d/shared000001/view?usp=sharing");
+  await link.press("Enter");
+  const review = page.getByRole("dialog", { name: "Review workflow" });
+  await expect(review).toContainText("Shared flow");
+  const [wf] = await Promise.all([context.waitForEvent("page"), review.getByRole("button", { name: "Look at the code first" }).click()]);
+  await expect(wf).toHaveURL(/ui\/workflow\.html\?id=/);
+  await expect(page.locator(".wf-add-status")).toContainText('Added "Shared flow" from Google Drive');
+  const [stored] = await workflowsInStore(page);
+  expect(stored).toMatchObject({ name: "Shared flow", untrusted: true, drive: { where: "host" } });
+
+  // A folder link becomes a host repo in the Drive library.
+  await link.fill(`https://drive.google.com/drive/folders/${HOST}`);
+  await link.press("Enter");
+  await expect(page.locator(".wf-add-status")).toContainText('Added "Team flows" to your Drive library');
+  await expect(page.getByRole("button", { name: "Open Drive library" })).toBeVisible();
+});

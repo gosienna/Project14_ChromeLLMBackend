@@ -30,7 +30,7 @@
   <rect x="20" y="72" width="270" height="114" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
   <text x="36" y="95" class="h">Workflows list</text>
   <text x="36" y="114" class="t">ui/workflows.html · workflows.ts</text>
-  <text x="36" y="131" class="t">create, rename, delete, import,</text>
+  <text x="36" y="131" class="t">create, delete; add a file or a link (add-box.ts)</text>
   <text x="36" y="148" class="t">open in a tab, or in the Chrome side panel</text>
   <text x="36" y="165" class="t">Upload to Drive · Drive tab (drive.ts):</text>
   <text x="36" y="180" class="t">host repos, my Drive folder</text>
@@ -47,8 +47,8 @@
   <text x="806" y="95" class="hs">export / import</text>
   <text x="716" y="114" class="t">.workflow.json: the whole workflow · .block.json: one block plus globals · v1 files converted</text>
   <text x="716" y="131" class="t">carries module references (name, version, https URLs), never code, keys, settings or file bytes</text>
-  <text x="716" y="148" class="t">imports and Drive pulls stay untrusted until the user clicks Allow scripts; autoRun never travels</text>
-  <text x="716" y="165" class="t">backend check (backend-check.ts): turn on the backend · model ids it names, or use defaults</text>
+  <text x="716" y="148" class="t">imports stay untrusted until Allow scripts, or Install &amp; open in the install review (review.ts)</text>
+  <text x="716" y="165" class="t">backend check (backend-check.ts): turn on what it names, or use defaults · autoRun never travels</text>
 
   <path d="M290,120 L330,120" class="flow2"/>
   <path d="M660,120 L700,120" class="flow2"/>
