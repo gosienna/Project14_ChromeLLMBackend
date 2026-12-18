@@ -509,3 +509,17 @@ html.pb, body.pb { background: transparent; height: 100%; overflow: hidden; colo
 .drive-summary { white-space: pre-wrap; background: var(--panel); border-left: 3px solid var(--line); padding: 4px 8px; max-height: 16em; overflow: auto; }
 .wf-tag { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted, inherit); white-space: nowrap; }
 .wf-tag-shared { border-color: var(--accent); color: var(--accent); }
+
+/* ---- Welcome (first-run setup) ---- */
+.welcome { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; display: flex; flex-direction: column; gap: 16px; }
+.welcome header h1 { margin: 0 0 4px; }
+.welcome-step { display: flex; flex-direction: column; gap: 10px; }
+.welcome-step h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 17px; }
+.welcome-step p { margin: 0; }
+.welcome-num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-size: 14px; flex: none; }
+.welcome-choice { display: flex; gap: 12px; align-items: center; justify-content: space-between; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--panel); }
+.welcome-choice > div { min-width: 0; }
+.welcome-choice button { flex: none; }
+.welcome-drop { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px; border: 2px dashed var(--line); border-radius: 10px; cursor: pointer; text-align: center; }
+.welcome-drop:hover, .welcome-drop:focus-visible, .welcome-drop.over { border-color: var(--accent); background: var(--panel); }
+.welcome progress { width: 100%; }

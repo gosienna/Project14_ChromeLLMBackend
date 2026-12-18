@@ -17,6 +17,7 @@
     "test:live": "node scripts/build.mjs --live && playwright test -c playwright.live.config.ts",
     "fetch:webllm-libs": "node scripts/fetch-webllm-libs.mjs",
     "pack": "node scripts/pack.mjs",
+    "pack:unpacked": "node scripts/pack.mjs --unpacked",
     "demo": "http-server demo -p 8787 -c-1"
   },
   "devDependencies": {

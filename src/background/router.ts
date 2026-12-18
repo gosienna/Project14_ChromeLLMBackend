@@ -791,8 +791,11 @@ installPageBlocks();
 // The toolbar icon opens the Chrome side panel (ui/sidepanel.html). Set on every worker start.
 void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(({ reason }) => {
   void syncRegistrations();
+  // First install: the welcome page walks through picking a model, the side panel and adding a
+  // workflow. Not in test builds, whose tests open their own pages.
+  if (reason === "install" && !__TEST__) void chrome.tabs.create({ url: chrome.runtime.getURL("ui/welcome.html") });
   if (!__TEST__) void refreshModelsAtStartup().catch(() => {});
 });
 chrome.runtime.onStartup.addListener(() => {

@@ -1,7 +1,10 @@
 // Build a Chrome Web Store zip. The archive root is the extension (manifest.json at the top),
 // not a dist/ folder. Run `npm run fetch:webllm-libs` first so model libraries are inside the package.
 //
-//   node scripts/pack.mjs
+//   node scripts/pack.mjs             -> release/local-llm-<version>.zip (Web Store upload; no "key")
+//   node scripts/pack.mjs --unpacked  -> release/chrome-llm-platform-<version>-unpacked.zip (GitHub
+//                                        Release download for Load unpacked; the dev OAuth client and
+//                                        drive.config.json dev.key, when set, so the id is stable)
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -9,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const unpacked = process.argv.includes("--unpacked");
 const manifest = JSON.parse(readFileSync(join(root, "src/manifest.json"), "utf8"));
 
 const permissions = [...(manifest.permissions ?? []), ...(manifest.optional_permissions ?? [])];
@@ -56,7 +60,7 @@ if (existsSync(driveConfig)) {
   }
 }
 
-const built = spawnSync(process.execPath, ["scripts/build.mjs", "--store"], { cwd: root, stdio: "inherit" });
+const built = spawnSync(process.execPath, ["scripts/build.mjs", ...(unpacked ? [] : ["--store"])], { cwd: root, stdio: "inherit" });
 if (built.status !== 0) process.exit(built.status ?? 1);
 
 const dist = join(root, "dist");
@@ -67,7 +71,7 @@ if (!existsSync(join(dist, "ui/privacy.html"))) {
 
 const outDir = join(root, "release");
 mkdirSync(outDir, { recursive: true });
-const zip = join(outDir, `local-llm-${manifest.version}.zip`);
+const zip = join(outDir, unpacked ? `chrome-llm-platform-${manifest.version}-unpacked.zip` : `local-llm-${manifest.version}.zip`);
 rmSync(zip, { force: true });
 // -X strips extra file attributes so the archive is just the extension files.
 const packed = spawnSync("zip", ["-r", "-X", zip, "."], { cwd: dist, stdio: "inherit" });

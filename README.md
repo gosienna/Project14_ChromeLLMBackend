@@ -71,7 +71,17 @@ Code written for Chrome's native Prompt API runs unchanged on the extension, and
 
 ## Installing the extension
 
-Until it is published on the Chrome Web Store, build and load it unpacked:
+### From a release (no build tools)
+
+Until it is published on the Chrome Web Store:
+
+1. Download `chrome-llm-platform-<version>-unpacked.zip` from the repository's [Releases](https://github.com/gosienna/Project14_ChromeLLMBackend/releases) page and unzip it.
+2. Open `chrome://extensions`, turn on **Developer mode** and click **Load unpacked**, then choose the unzipped folder.
+3. A welcome page opens with three steps: pick a model (it suggests one for your computer and downloads it), open the side panel, and add a `.workflow.json` someone shared with you. It's also under Settings → **Setup guide**.
+
+To update, unzip the new release over the same folder and click the reload icon on the extension's card; workflows and settings stay. Maintainers publish a release by pushing a tag that matches `src/manifest.json`'s version (`git tag v1.0.1 && git push origin v1.0.1`): `.github/workflows/release.yml` builds both zips (`npm run pack:unpacked` for Load unpacked, `npm run pack` for the store) and attaches them.
+
+### From source
 
 ```bash
 npm install                 # .npmrc sets ignore-scripts (skips onnxruntime-node's binary download)

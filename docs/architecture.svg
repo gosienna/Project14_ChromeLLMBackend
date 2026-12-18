@@ -189,9 +189,9 @@
   <text x="892" y="164" class="t">this site; frames every page</text>
 
   <rect x="1065" y="110" width="175" height="62" rx="6" class="inner"/>
-  <text x="1077" y="130" class="b">options</text>
-  <text x="1077" y="148" class="t">sites, backends, keys,</text>
-  <text x="1077" y="164" class="t">Tools · Modules bank</text>
+  <text x="1077" y="130" class="b">options · welcome</text>
+  <text x="1077" y="148" class="t">sites, backends, keys, tools</text>
+  <text x="1077" y="164" class="t">welcome.html: first-run steps</text>
 
   <rect x="880" y="182" width="360" height="62" rx="6" class="inner"/>
   <text x="892" y="202" class="b">playground</text>

@@ -80,6 +80,7 @@ const esm = {
     "ui/drive": "src/ui/drive.ts",
     "ui/workflow": "src/ui/workflow/entry.ts",
     "ui/page-block": "src/ui/workflow/page-block.ts",
+    "ui/welcome": "src/ui/welcome.ts",
   },
   outdir: out,
   format: "esm",
@@ -108,7 +109,7 @@ function copyStatic() {
   writeFileSync(join(out, "manifest.json"), JSON.stringify(m, null, 2));
   cpSync(join(root, "src/icons"), join(out, "icons"), { recursive: true });
   cpSync(join(root, "src/offscreen/host.html"), join(out, "offscreen/host.html"));
-  for (const page of ["options", "site", "sidepanel", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox", "skills", "page-block", "drive"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
+  for (const page of ["options", "site", "sidepanel", "consent", "playground", "tool-sandbox", "workflows", "workflow", "app-sandbox", "skills", "page-block", "drive", "welcome"]) cpSync(join(root, `src/ui/${page}.html`), join(out, `ui/${page}.html`));
   cpSync(join(root, "docs/privacy.html"), join(out, "ui/privacy.html"));
   cpSync(join(root, "src/ui/style.css"), join(out, "ui/style.css"));
   // KaTeX for math in playground replies: its stylesheet (unminified) and the woff2 fonts it uses first.

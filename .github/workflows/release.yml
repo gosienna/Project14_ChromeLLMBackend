@@ -1,0 +1,52 @@
+name: Release
+
+# Push a tag like v1.0.1 to publish a GitHub Release with two zips:
+#   chrome-llm-platform-<version>-unpacked.zip  for "Load unpacked" (unzip, then load the folder)
+#   local-llm-<version>.zip                     the Chrome Web Store upload
+# The tag must match the version in src/manifest.json.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Tag matches the manifest version
+        run: |
+          v=$(node -p "require('./src/manifest.json').version")
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then echo "tag $GITHUB_REF_NAME does not match manifest version $v"; exit 1; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run fetch:webllm-libs
+      - run: npm run pack:unpacked
+      - run: npm run pack
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<NOTES
+          ## Install (until the Chrome Web Store listing is live)
+
+          1. Download **chrome-llm-platform-${VERSION}-unpacked.zip** below and unzip it.
+          2. Open \`chrome://extensions\` and turn on **Developer mode** (top right).
+          3. Click **Load unpacked** and choose the unzipped folder.
+          4. A welcome page opens: pick a model, open the side panel, add a workflow.
+
+          To update, unzip the new version over the same folder and click the reload icon on the extension's card. Your workflows and settings stay.
+
+          \`local-llm-${VERSION}.zip\` is the Chrome Web Store upload; it is not meant for Load unpacked.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --title "Chrome LLM platform ${VERSION}" --notes-file notes.md \
+            "release/chrome-llm-platform-${VERSION}-unpacked.zip" "release/local-llm-${VERSION}.zip"

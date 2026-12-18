@@ -1020,6 +1020,7 @@ async function render() {
         ...[["sites", "Sites"], ["backends", "Backends"], ["tools", "Tools"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
         h("a", { href: "playground.html", class: "panel-hide" }, "Playground →"),
         h("a", { href: "workflows.html", class: "panel-hide" }, "Workflows →"),
+        h("a", { href: "welcome.html", target: "_blank" }, "Setup guide"),
         h("a", { href: "privacy.html" }, "Privacy"))),
     ...parts,
   );
