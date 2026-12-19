@@ -1,5 +1,5 @@
 {
   "//": "Extension ids the gallery page talks to (32 letters a-p, from chrome://extensions). store: the Chrome Web Store item, once listed. unpacked: the Load-unpacked build, once drive.config.json dev.key fixes its id. Empty: the page asks unpacked users to paste theirs.",
-  "store": "",
+  "store": "chhoefopddonlgkjdgcgkdmiofkpjmof",
   "unpacked": ""
 }

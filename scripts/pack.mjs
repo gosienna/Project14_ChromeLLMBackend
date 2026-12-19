@@ -54,6 +54,9 @@ if (existsSync(driveConfig)) {
       bad.push(`${k}.${f}`);
     }
   }
+  if (!unpacked && !cfg.store?.clientId) {
+    console.warn("note: drive.config.json has no store.clientId, so this package has no oauth2 and no identity permission: Google Drive is off in the store build.");
+  }
   if (bad.length) {
     console.error(`refusing to pack: drive.config.json may hold only store.clientId, dev.clientId and dev.key (an OAuth client id, a public key); found ${bad.join(", ")}. Never put a client secret, key file or token there.`);
     process.exit(1);

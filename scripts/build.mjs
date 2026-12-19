@@ -111,6 +111,10 @@ function copyStatic() {
   if (!test && client?.clientId) {
     m.oauth2 = { client_id: client.clientId, scopes: ["https://www.googleapis.com/auth/drive.file"] };
     if (!store && client.key) m.key = client.key;
+  } else if (!test) {
+    // No OAuth client: Drive sign-in is off (GoogleDrive.configured() is false), so don't declare
+    // `identity` either; reviewers flag a permission the build can't use. Test builds keep it (fake Drive).
+    m.optional_permissions = (m.optional_permissions ?? []).filter((p) => p !== "identity");
   }
   // The gallery page may ping the extension and hand it a gallery workflow link (background/gallery.ts).
   // A match pattern has no port, so the test build allows localhost; the worker checks the origin.
