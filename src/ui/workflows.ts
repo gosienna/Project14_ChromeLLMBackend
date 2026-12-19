@@ -10,6 +10,8 @@ import { emptyWorkflow, type Workflow } from "./workflow/model";
 import { downloadWorkflow } from "./workflow/files";
 import { addWorkflowBox } from "./workflow/add-box";
 import { deleteWorkflow, duplicateWorkflow, listWorkflows, onWorkflowChange, saveWorkflow } from "./workflow/store";
+import { onAnyFolderChange, onWorkspaceStatus, startFolderSync } from "./workflow/folder-sync";
+import { folderTag, saveToWorkspaceFlow, workspaceNames, workspacesSection } from "./workflow/folder-ui";
 
 const app = document.getElementById("app")!;
 const list = h("div", { class: "wf-list" });
@@ -107,6 +109,8 @@ const addBox = addWorkflowBox({
   changed: () => void render(),
 });
 
+let names = new Map<string, string>();
+
 function card(wf: Workflow) {
   const components = wf.globals.length + wf.blocks.reduce((n, s) => n + s.components.length, 0);
   return h("article", { class: "card wf-card" },
@@ -116,7 +120,8 @@ function card(wf: Workflow) {
         void openWorkflow(wf.id);
       } }, wf.name)),
       wf.untrusted ? h("span", { class: "small warn-text" }, "imported · scripts not allowed yet") : "",
-      originTag(wf)),
+      originTag(wf),
+      folderTag(wf, names) ?? ""),
     wf.description ? h("p", { class: "small" }, wf.description) : "",
     h("p", { class: "small muted" }, `${wf.blocks.length} block${wf.blocks.length === 1 ? "" : "s"} · ${components} component${components === 1 ? "" : "s"} · updated ${fmtTime(wf.updatedAt)}`),
     h("div", { class: "row" },
@@ -128,6 +133,7 @@ function card(wf: Workflow) {
       h("button", { type: "button", onclick: () => downloadWorkflow(wf) }, "Export"),
       wf.drive ? h("button", { type: "button", title: "Pull the newer version from Google Drive, if there is one", onclick: () => void refreshFromDrive(wf) }, "Refresh") : "",
       wf.drive?.where !== "host" ? h("button", { type: "button", onclick: () => void uploadToDrive(wf) }, "Upload to Drive") : "",
+      names.size && (!wf.folder || wf.folder.missing) ? h("button", { type: "button", title: "Write this app as a new folder of a linked workspace folder, and keep the two in step", onclick: () => void saveToWorkspaceFlow(wf, flash).then(render) }, "Save to workspace") : "",
       h("button", { type: "button", class: "danger", onclick: async (e: Event) => {
         const btn = e.currentTarget as HTMLButtonElement;
         // Two clicks, no modal dialog.
@@ -147,6 +153,7 @@ function card(wf: Workflow) {
 }
 
 async function render() {
+  names = await workspaceNames();
   const all = await listWorkflows();
   list.replaceChildren(...(all.length ? all.map(card) : [h("p", { class: "muted" }, "No apps yet. Create one, or import a .workflow.json file someone shared.")]));
 }
@@ -162,8 +169,12 @@ app.append(
       h("button", { type: "button", class: "primary", onclick: () => void create() }, "New app")),
     addBox,
     note),
+  workspacesSection(flash, () => void render()),
   list,
 );
 
 onWorkflowChange(() => void render());
+onWorkspaceStatus(() => void render());
+onAnyFolderChange(() => void render());
+startFolderSync();
 render().catch((e) => flash(String(e), true));

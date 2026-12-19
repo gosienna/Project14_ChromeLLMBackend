@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1200" width="1280" height="1200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1340" width="1280" height="1340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
   <defs>
     <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
@@ -22,7 +22,7 @@
     </style>
   </defs>
 
-  <rect width="1280" height="1200" fill="#f8fafc"/>
+  <rect width="1280" height="1340" fill="#f8fafc"/>
   <text x="20" y="34" class="title">Build mode: design</text>
   <text x="20" y="54" class="sub">An app is one canvas of blocks: code with an optional UI, run once or live, on the canvas, in the side panel, in a tab of its own or on web pages. Blocks run only in sandbox frames.</text>
 
@@ -35,12 +35,13 @@
   <text x="36" y="165" class="t">Upload to Drive · Drive tab (drive.ts):</text>
   <text x="36" y="180" class="t">host repos, my Drive · apps.ts (+ shared)</text>
 
-  <rect x="330" y="72" width="330" height="96" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
+  <rect x="330" y="72" width="330" height="106" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
   <text x="346" y="95" class="h">store.ts</text>
   <text x="414" y="95" class="hs">IndexedDB "local-llm-workflows"</text>
   <text x="346" y="114" class="t">store "workflows": one record per app (schema 2)</text>
   <text x="346" y="131" class="t">files: one Blob per file ("wfId:fileId")</text>
   <text x="346" y="148" class="t">migrate() converts schema 1 steps on read</text>
+  <text x="346" y="165" class="t">workspaces, folders: linked folders, last synced state</text>
 
   <rect x="700" y="72" width="560" height="114" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
   <text x="716" y="95" class="h">portable.ts</text>
@@ -52,8 +53,8 @@
 
   <path d="M290,120 L330,120" class="flow2"/>
   <path d="M660,120 L700,120" class="flow2"/>
-  <path d="M495,168 L495,198" class="flow2"/>
-  <text x="505" y="188" class="lbl">load / save</text>
+  <path d="M495,178 L495,198" class="flow2"/>
+  <text x="505" y="192" class="lbl">load / save</text>
 
   <!-- ============ Canvas tab ============ -->
   <rect x="20" y="200" width="880" height="610" rx="10" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.5"/>
@@ -316,10 +317,46 @@
   <path d="M620,1106 L640,1106" class="flow"/>
   <path d="M930,1106 L950,1106" class="dash2"/>
 
+  <!-- ============ Workspace folders ============ -->
+  <text x="20" y="1186" class="h">Workspace folders</text>
+  <text x="166" y="1186" class="hs">apps as files on disk, edited in an IDE or by a coding agent, kept in step both ways while an extension page is open (folder-*.ts)</text>
+
+  <rect x="20" y="1198" width="290" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="32" y="1218" class="b">1. Link (user only)</text>
+  <text x="32" y="1236" class="t">Build → Link workspace folder…: Chrome's folder</text>
+  <text x="32" y="1252" class="t">picker, then the extension's confirmation = Allow</text>
+  <text x="32" y="1268" class="t">scripts for every app in it; handle in IndexedDB;</text>
+  <text x="32" y="1284" class="t">no permission; option: save my apps into it</text>
+
+  <rect x="330" y="1198" width="290" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="342" y="1218" class="b">2. App folder (folder-format.ts)</text>
+  <text x="342" y="1236" class="t">&lt;app&gt;/app.json · globals/ · blocks/&lt;f&gt;/block.json</text>
+  <text x="342" y="1252" class="t">+ component files · files/ binaries; never on disk:</text>
+  <text x="342" y="1268" class="t">untrusted, autoRun, page.enabled, values, keys;</text>
+  <text x="342" y="1284" class="t">reads strict, all or nothing; ids kept by name</text>
+
+  <rect x="640" y="1198" width="290" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="652" y="1218" class="b">3. Sync (folder-sync.ts)</text>
+  <text x="652" y="1236" class="t">one page per workspace (Web Lock); disk → app:</text>
+  <text x="652" y="1252" class="t">saveMerged vs last synced; app → disk: changed</text>
+  <text x="652" y="1268" class="t">files only, removes only its own; new folder →</text>
+  <text x="652" y="1284" class="t">new app, renamed → relinked, gone → missing</text>
+
+  <rect x="950" y="1198" width="310" height="96" rx="8" fill="#ffffff" stroke="#8b5cf6"/>
+  <text x="962" y="1218" class="b">4. Back to the IDE</text>
+  <text x="962" y="1236" class="t">workflow-folders channel: pages pull, restart the</text>
+  <text x="962" y="1252" class="t">blocks whose files changed, run tests if asked;</text>
+  <text x="962" y="1268" class="t">.runs/: sync.json, blocks/&lt;f&gt;.json (error at</text>
+  <text x="962" y="1284" class="t">blocks/&lt;f&gt;/main.js:2:7), tests.json / tests.md</text>
+
+  <path d="M310,1246 L330,1246" class="flow2"/>
+  <path d="M620,1246 L640,1246" class="flow2"/>
+  <path d="M930,1246 L950,1246" class="flow"/>
+
   <!-- Legend -->
-  <path d="M24,1180 L64,1180" class="flow2"/>
-  <text x="72" y="1184" class="t">calls / data</text>
-  <path d="M170,1180 L210,1180" class="dash2"/>
-  <text x="218" y="1184" class="t">sandboxed iframe (postMessage)</text>
-  <text x="440" y="1184" class="t">App tools exist only on the canvas; blocks can't call them. Auto-run is set only by the user and ignored while untrusted.</text>
+  <path d="M24,1320 L64,1320" class="flow2"/>
+  <text x="72" y="1324" class="t">calls / data</text>
+  <path d="M170,1320 L210,1320" class="dash2"/>
+  <text x="218" y="1324" class="t">sandboxed iframe (postMessage)</text>
+  <text x="440" y="1324" class="t">App tools exist only on the canvas; blocks can't call them. Auto-run is set only by the user and ignored while untrusted.</text>
 </svg>

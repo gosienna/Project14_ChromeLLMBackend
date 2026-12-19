@@ -70,10 +70,14 @@ async function seed(context: BrowserContext, sw: Worker, seeds: Seed[], index?: 
   await page.goto(`chrome-extension://${extId}/ui/workflows.html`);
   await page.evaluate(async (wfs) => {
     const db = await new Promise<IDBDatabase>((res, rej) => {
-      const r = indexedDB.open("local-llm-workflows", 2);
+      const r = indexedDB.open("local-llm-workflows", 3);
       r.onupgradeneeded = () => {
-        r.result.createObjectStore("workflows", { keyPath: "id" });
-        r.result.createObjectStore("files");
+        // As store.ts makes it (the page may have made it already).
+        const have = r.result.objectStoreNames;
+        if (!have.contains("workflows")) r.result.createObjectStore("workflows", { keyPath: "id" });
+        if (!have.contains("files")) r.result.createObjectStore("files");
+        if (!have.contains("workspaces")) r.result.createObjectStore("workspaces", { keyPath: "id" });
+        if (!have.contains("folders")) r.result.createObjectStore("folders", { keyPath: "id" });
       };
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);
@@ -111,7 +115,7 @@ async function readVar(context: BrowserContext, sw: Worker, wfId: string, name: 
   if (!page.url().startsWith("chrome-extension")) await page.goto(`chrome-extension://${extId}/ui/workflows.html`);
   return page.evaluate(async ({ wfId, name }) => {
     const db = await new Promise<IDBDatabase>((res) => {
-      const r = indexedDB.open("local-llm-workflows", 2);
+      const r = indexedDB.open("local-llm-workflows", 3);
       r.onsuccess = () => res(r.result);
     });
     const wf = await new Promise<any>((res) => (db.transaction("workflows").objectStore("workflows").get(wfId).onsuccess = (e) => res((e.target as IDBRequest).result)));
@@ -336,7 +340,7 @@ test("✕ on a page block's badge stops it and switches it off, so reloads don't
   const ext = context.pages().find((p) => p.url().startsWith(`chrome-extension://${extId}`))!;
   const enabled = await ext.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((res) => {
-      const r = indexedDB.open("local-llm-workflows", 2);
+      const r = indexedDB.open("local-llm-workflows", 3);
       r.onsuccess = () => res(r.result);
     });
     const wf = await new Promise<any>((res) => (db.transaction("workflows").objectStore("workflows").get("wfOff").onsuccess = (e) => res((e.target as IDBRequest).result)));

@@ -226,6 +226,18 @@ export interface Workflow {
   drive?: DriveLink;
   /** How My apps shows it: an icon and the block it opens (app-meta.ts). Exported. */
   app?: { icon?: string; mainBlock?: string };
+  /** The workspace folder it is kept in step with (folder-sync.ts). This browser only: never exported. */
+  folder?: FolderLink;
+}
+
+/** An app linked to a folder of a linked workspace: `<workspace>/<dir>/`. */
+export interface FolderLink {
+  /** The workspace's id (store.ts `workspaces`). */
+  workspace: string;
+  /** Its folder's name in the workspace. */
+  dir: string;
+  /** The folder was deleted or moved out: the app is no longer kept in step. */
+  missing?: true;
 }
 
 /** Where a workflow lives in Google Drive: the file, and its checksum when this browser last pushed or pulled it. */
@@ -1202,7 +1214,7 @@ const mergeFile = (b: FileMeta | undefined, l: FileMeta, s: FileMeta): FileMeta 
  */
 export function mergeWorkflow(base: Workflow, local: Workflow, stored: Workflow): Workflow {
   const out: Workflow = { ...local };
-  for (const k of ["name", "description", "defaultBackend", "llms", "backendsReviewed", "blockLocation", "modules", "untrusted", "autoRun", "drive", "edges", "app"] as const) {
+  for (const k of ["name", "description", "defaultBackend", "llms", "backendsReviewed", "blockLocation", "modules", "untrusted", "autoRun", "drive", "folder", "edges", "app"] as const) {
     const v = pick(base[k], local[k], stored[k]);
     if (v === undefined) delete out[k];
     else (out as unknown as Record<string, unknown>)[k] = v;

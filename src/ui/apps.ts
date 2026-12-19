@@ -13,6 +13,7 @@ import { addWorkflowBox } from "./workflow/add-box";
 import { appEntryBlock, appIcon } from "./workflow/app-meta";
 import { blockEntry, blockLocation, type Block, type Workflow } from "./workflow/model";
 import { reviewWorkflow } from "./workflow/review";
+import { onAnyFolderChange, startFolderSync } from "./workflow/folder-sync";
 import { deleteWorkflow, getWorkflow, listWorkflows, onWorkflowChange, saveMerged } from "./workflow/store";
 
 const app = document.getElementById("app")!;
@@ -176,6 +177,9 @@ const renderAll = async () => {
 };
 
 onWorkflowChange(() => void renderAll());
+// Linked workspace folders stay in step while My apps is open too (the side panel's first view).
+onAnyFolderChange(() => void renderAll());
+startFolderSync();
 render()
   .then(() => sharedAppsSection({ workflows: () => workflows, run: runApp, edit: (id) => void editWorkflow(id), changed: render }))
   .then((s) => {

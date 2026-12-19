@@ -21,6 +21,7 @@ import { claimBlock, Presence, workflowTabUrl } from "./presence";
 import { Runtime, type BlockState } from "./runtime";
 import { getWorkflow, onWorkflowChange, TAB_ID } from "./store";
 import { WorkflowSync } from "./sync";
+import { onFolderChange, startFolderSync } from "./folder-sync";
 
 const app = document.getElementById("app")!;
 const params = new URLSearchParams(location.search);
@@ -233,6 +234,15 @@ async function start() {
       return;
     }
     void sync.pull();
+  });
+  // Workspace folders: sync from here too; when this block's files change on disk, run it again.
+  startFolderSync();
+  onFolderChange(wf.id, (blocks, o) => {
+    void sync.pull().then(() => {
+      if (!o.hotReload || wf.untrusted || !blocks.includes(blockId) || !runtime.runner.get(blockId)?.running) return;
+      runtime.stopBlock(blockId);
+      void run();
+    });
   });
   addEventListener("pagehide", () => {
     runtime.stop();
