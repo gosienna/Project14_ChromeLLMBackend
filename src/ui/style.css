@@ -266,6 +266,7 @@ button.pg-link:hover { text-decoration: underline; }
 .wf-main.wf-resizing { cursor: col-resize; user-select: none; }
 .wf-main.wf-resizing iframe { pointer-events: none; }
 .wf-canvas {
+  container-type: inline-size;   /* the hint below goes by the canvas's width, not the window's */
   position: relative; overflow: hidden; outline: none; cursor: default; touch-action: none; user-select: none;
   background-color: var(--bg);
   background-image: radial-gradient(circle, var(--line) 1.2px, transparent 1.3px);
@@ -282,9 +283,10 @@ button.pg-link:hover { text-decoration: underline; }
 .wf-canvas:hover .wf-edge-remove { opacity: 0.85; }
 .wf-toolbar { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; }
 .wf-toolbar button { padding: 3px 9px; }
-.wf-hint { position: absolute; right: 12px; bottom: 8px; margin: 0; pointer-events: none; }
-/* Too narrow for the hint beside the zoom bar (the Chrome side panel). */
-@media (max-width: 700px) { .wf-hint { display: none; } }
+.wf-hint { position: absolute; left: 290px; right: 12px; bottom: 8px; margin: 0; text-align: right; pointer-events: none; }
+/* Only beside the zoom bar, never over it (left: past the bar's width): hidden when the canvas
+   is too narrow for it, as in the Chrome side panel or beside a wide App tab or chat. */
+@container (max-width: 760px) { .wf-hint { display: none; } }
 .wf-node { position: absolute; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08); padding: 8px 10px 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; user-select: none; }
 /* Nothing on a card may widen it: long names, descriptions and urls wrap or truncate. */
 .wf-node > * { min-width: 0; }

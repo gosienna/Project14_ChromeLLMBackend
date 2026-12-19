@@ -156,6 +156,26 @@ test("a page block starts on its page, reads and changes it through api.page, an
   await expect.poll(() => page.frames().some((f) => f.url().includes("page-block.html"))).toBe(false);
 });
 
+test("api.page.on('pointer') gives the block where the mouse is in the window, throttled", async ({ context, sw }) => {
+  const html = `<!doctype html><html><body style="margin:0"><button id="go">.</button><div id="o">-</div><script>
+let n = 0;
+api.page.on("pointer", (e) => { n++; const o = document.getElementById("o"); o.textContent = JSON.stringify(e); o.dataset.n = String(n); });
+api.page.on("pointer", "p", () => {}).catch((e) => { document.body.dataset.err = e.message; });
+api.page.surface.fit();
+</script></body></html>`;
+  await seed(context, sw, [{ id: "wfP", matches: ["http://localhost:*/article.html"], html }]);
+  const page = await context.newPage();
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.goto(ARTICLE);
+  const doc = await blockDoc(page);
+  await expect(doc.locator("body")).toHaveAttribute("data-err", /pointer takes no selector/);
+  // Many moves in a burst: a few events, the last one where the mouse ended up.
+  await page.mouse.move(10, 10);
+  for (let i = 0; i <= 20; i++) await page.mouse.move(400 + i * 5, 300);
+  await expect.poll(async () => JSON.parse((await doc.locator("#o").textContent()) || "null"), { timeout: 5_000 }).toEqual({ x: 500, y: 300, w: 900, h: 600 });
+  expect(Number(await doc.locator("#o").getAttribute("data-n"))).toBeLessThan(10);
+});
+
 test("a launcher starts a button page block; strict CSP pages work too", async ({ context, sw }) => {
   await seed(context, sw, [{ id: "wfB", matches: ["http://localhost:*/strict.html"], start: "button" }]);
   const page = await context.newPage();

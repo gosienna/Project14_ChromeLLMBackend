@@ -20,6 +20,7 @@ type Target = string | undefined;
 const FRAME_URL = chrome.runtime.getURL("ui/page-block.html");
 const MAX_TEXT = 100_000;
 const MAX_ITEMS = 500;
+const POINTER_MS = 100;   // api.page.on("pointer"): at most ten a second
 
 
 function start() {
@@ -617,8 +618,31 @@ class Surface {
       case "navigate":
         off = () => {};
         break;
+      case "pointer": {
+        // Where the mouse is in the window: coordinates and the window's size only (nothing about
+        // what is under it), at most every POINTER_MS, the last position always sent. The block's
+        // own frame sees the mouse over itself; the page doesn't, so neither does this.
+        if (selector) throw new Error("api.page.on: pointer takes no selector");
+        let t: ReturnType<typeof setTimeout> | undefined;
+        let at = 0;
+        let pos: { x: number; y: number } | null = null;
+        const flush = () => {
+          t = undefined;
+          if (!pos) return;
+          at = Date.now();
+          send({ x: Math.round(pos.x), y: Math.round(pos.y), w: innerWidth, h: innerHeight });
+          pos = null;
+        };
+        const h = (e: PointerEvent) => {
+          pos = { x: e.clientX, y: e.clientY };
+          if (t === undefined) t = setTimeout(flush, Math.max(0, POINTER_MS - (Date.now() - at)));
+        };
+        document.addEventListener("pointermove", h, { capture: true, passive: true });
+        off = () => (document.removeEventListener("pointermove", h, { capture: true }), clearTimeout(t));
+        break;
+      }
       default:
-        throw new Error("api.page.on: event is click, input, change, submit, selection, mutation or navigate");
+        throw new Error("api.page.on: event is click, input, change, submit, selection, mutation, navigate or pointer");
     }
     this.subs.set(id, { event, selector, preventDefault, off });
     return id;
