@@ -5,11 +5,16 @@ import { expect, test } from "./fixtures";
 
 const GALLERY = "http://localhost:8791/index.html";
 
+/** Serve the gallery's extension-ids.json with these ids (the checked-in file names the store item). */
+const withIds = (page: import("@playwright/test").Page, ids: { store?: string; unpacked?: string }) =>
+  page.route("**/gallery/extension-ids.json", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ store: "", unpacked: "", ...ids }) }));
+
 test("the gallery detects the extension, hands it an app, and My apps reviews and runs it", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
 
   // Not detected without an id: install steps and Copy link.
+  await withIds(page, {});
   await page.goto(GALLERY);
   await expect(page.locator("#ext-status")).toHaveText("Not detected");
   await expect(page.locator("#unpacked-steps")).toBeVisible();
@@ -67,10 +72,20 @@ test("only the gallery's origin may message the extension, and only about its ow
   expect(context.pages().length).toBe(tabs);
 });
 
-test("without a Web Store id the gallery offers only the release download", async ({ context }) => {
+test("without a Web Store id the gallery offers only the release download; with one, Add to Chrome", async ({ context }) => {
   const page = await context.newPage();
+  await withIds(page, {});
   await page.goto(GALLERY);
   await expect(page.locator("#ext-status")).toHaveText("Not detected");
   await expect(page.getByRole("link", { name: "Add to Chrome" })).toBeHidden();
+  await expect(page.locator("#unpacked-steps")).toBeVisible();
   await expect(page.getByRole("link", { name: "Download the latest release" })).toHaveAttribute("href", "https://github.com/gosienna/Project14_ChromeLLMBackend/releases/latest");
+
+  const store = "chhoefopddonlgkjdgcgkdmiofkpjmof";
+  await page.unrouteAll();
+  await withIds(page, { store });
+  await page.reload();
+  await expect(page.getByRole("link", { name: "Add to Chrome" })).toHaveAttribute("href", `https://chromewebstore.google.com/detail/${store}`);
+  await expect(page.locator("#unpacked-steps")).toBeHidden();
+  await expect(page.getByRole("link", { name: "Download the latest release" })).toBeVisible();
 });

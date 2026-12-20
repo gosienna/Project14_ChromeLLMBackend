@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    # Pinned like CI: ubuntu-latest moved to 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,14 +38,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<NOTES
-          ## Install (until the Chrome Web Store listing is live)
+          ## Install
+
+          From the Chrome Web Store: https://chromewebstore.google.com/detail/chhoefopddonlgkjdgcgkdmiofkpjmof
+
+          Or load it unpacked:
 
           1. Download **chrome-llm-platform-${VERSION}-unpacked.zip** below and unzip it.
           2. Open \`chrome://extensions\` and turn on **Developer mode** (top right).
           3. Click **Load unpacked** and choose the unzipped folder.
-          4. A welcome page opens: pick a model, open the side panel, add a workflow.
+          4. My apps opens in a tab. Click the extension's toolbar icon for the side panel: My apps, Chat and Build, with Settings behind the gear.
 
-          To update, unzip the new version over the same folder and click the reload icon on the extension's card. Your workflows and settings stay.
+          To update, unzip the new version over the same folder and click the reload icon on the extension's card. Your apps and settings stay.
 
           \`local-llm-${VERSION}.zip\` is the Chrome Web Store upload; it is not meant for Load unpacked.
           NOTES
