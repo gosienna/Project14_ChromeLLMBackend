@@ -189,18 +189,18 @@
 
   <rect x="880" y="110" width="175" height="62" rx="6" class="inner"/>
   <text x="892" y="130" class="b">Chrome side panel</text>
-  <text x="892" y="148" class="t">toolbar icon · My apps home;</text>
-  <text x="892" y="164" class="t">dev mode: Site, Playground…</text>
+  <text x="892" y="148" class="t">My apps · Chat · Build · ⚙</text>
+  <text x="892" y="164" class="t">same in every build</text>
 
   <rect x="1065" y="110" width="175" height="62" rx="6" class="inner"/>
-  <text x="1077" y="130" class="b">options · welcome</text>
-  <text x="1077" y="148" class="t">sites, backends, keys, tools</text>
-  <text x="1077" y="164" class="t">welcome.html: first-run steps</text>
+  <text x="1077" y="130" class="b">options (⚙)</text>
+  <text x="1077" y="148" class="t">this site, Google account,</text>
+  <text x="1077" y="164" class="t">sites, backends, keys, tools</text>
 
   <rect x="880" y="182" width="360" height="62" rx="6" class="inner"/>
-  <text x="892" y="202" class="b">playground</text>
-  <text x="892" y="220" class="t">chat + attachments, raw I/O, extension-only tools</text>
-  <text x="892" y="236" class="t">(browser, web search, custom code, registry) · skills</text>
+  <text x="892" y="202" class="b">playground (Chat)</text>
+  <text x="892" y="220" class="t">every backend, setup + API key under the picker;</text>
+  <text x="892" y="236" class="t">Advanced: raw I/O, extension-only tools, skills</text>
 
   <rect x="880" y="254" width="360" height="98" rx="6" class="inner"/>
   <text x="892" y="274" class="b">Build mode</text>
@@ -214,10 +214,10 @@
   <text x="890" y="395" class="t">shared chat UI</text>
   <rect x="1003" y="360" width="114" height="44" rx="6" class="inner"/>
   <text x="1013" y="378" class="b">skills.html</text>
-  <text x="1013" y="395" class="t">skill bank</text>
+  <text x="1013" y="395" class="t">Build → Skills</text>
   <rect x="1126" y="360" width="114" height="44" rx="6" class="inner"/>
   <text x="1136" y="378" class="b">drive.html</text>
-  <text x="1136" y="395" class="t">app library</text>
+  <text x="1136" y="395" class="t">Build → Drive</text>
 
   <text x="880" y="421" class="lbl">llm-playground port: only from the playground, the</text>
   <text x="880" y="436" class="lbl">app pages and page-block frames; may name the</text>

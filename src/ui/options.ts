@@ -26,6 +26,8 @@ import { fmtMB, fmtTime, h, send } from "./dom";
 import { listModules } from "../shared/module-store";
 import { moduleBankView } from "./module-bank-view";
 import "./embed";
+import { driveAccountChip } from "./drive/account-chip";
+import { siteView } from "./site-view";
 import { grantLevel, withGrant, type GrantLevel } from "../shared/modules";
 
 const app = document.getElementById("app")!;
@@ -35,6 +37,18 @@ let modelLists: ProviderModelLists = {};
 
 const section = (id: string, title: string, ...body: Array<Node | string | null>) =>
   h("section", { id, class: "card" }, h("h2", {}, title), ...body);
+
+// This site and the Google account: built once (they follow the active tab and the sign-in by
+// themselves) and kept across the page's re-renders.
+const siteBody = h("div", { class: "stack site-view" });
+siteView(siteBody, { title: false });
+const siteSection = section("site", "This site", siteBody);
+const chip = driveAccountChip({ access: "readonly" });
+const accountSection = chip
+  ? section("account", "Google account",
+      h("p", { class: "small muted" }, "Sign in to see the apps shared with you in Google Drive (My apps) and to keep your own apps in your Drive (Build → Drive). Each person signs in with their own account."),
+      chip.el)
+  : null;
 
 async function save(patch: (s: Settings) => void) {
   patch(settings);
@@ -981,11 +995,6 @@ function limitsSection(): HTMLElement {
       onchange: (e) => save((s) => (s.overrideNative = (e.target as HTMLInputElement).checked)),
     }), "Override Chrome's native LanguageModel on enabled sites")),
     h("p", { class: "small muted" }, "Off by default: if the browser already provides LanguageModel, the extension leaves it alone. Changes apply after reloading the site."),
-    h("div", { class: "row", style: "margin-top:12px" }, h("label", {}, h("input", {
-      type: "checkbox", checked: settings.developerMode,
-      onchange: (e) => save((s) => (s.developerMode = (e.target as HTMLInputElement).checked)),
-    }), "Developer mode")),
-    h("p", { class: "small muted" }, "Shows Site, Playground, Build (where you make and edit apps) and Skills in the side panel next to My apps. Off for new installs."),
   );
 }
 
@@ -1022,16 +1031,20 @@ async function render() {
       h("h1", {}, "Chrome LLM platform"),
       h("p", { class: "muted" }, "Serves a language model to the websites you approve through the standard window.LanguageModel API."),
       h("nav", {},
-        ...[["sites", "Sites"], ["backends", "Backends"], ["tools", "Tools"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
-        h("a", { href: "playground.html", class: "panel-hide" }, "Playground →"),
+        ...[["site", "This site"], ...(accountSection ? [["account", "Google account"]] : []), ["sites", "Sites"], ["backends", "Backends"], ["tools", "Tools"], ["limits", "Limits"], ["usage", "Usage"]].map(([id, t]) => h("a", { href: `#${id}` }, t)),
+        h("a", { href: "playground.html", class: "panel-hide" }, "Chat →"),
         h("a", { href: "workflows.html", class: "panel-hide" }, "Build →"),
-        h("a", { href: "welcome.html", target: "_blank" }, "Setup guide"),
         h("a", { href: "privacy.html" }, "Privacy"))),
+    siteSection,
+    accountSection ?? "",
     ...parts,
   );
   if (location.hash === "#modules" && !scrolledToModules) {
     scrolledToModules = true;
     document.getElementById("tools")?.scrollIntoView();
+  } else if (location.hash && location.hash !== "#modules" && !scrolledToModules) {
+    scrolledToModules = true;
+    document.getElementById(location.hash.slice(1))?.scrollIntoView();
   }
 }
 

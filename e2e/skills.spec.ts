@@ -6,7 +6,7 @@ import { expect, test } from "./fixtures";
 async function createSkill(context: BrowserContext, extId: string): Promise<Page> {
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extId}/ui/skills.html`);
-  await expect(page.locator("h1")).toHaveText("Skills");
+  await expect(page.getByRole("navigation", { name: "Build" }).getByRole("link", { name: "Skills" })).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "New skill" }).click();
   await page.getByLabel("Skill name").fill("demo-skill");
   await page.getByLabel("Description").fill("Answer like a pirate");
@@ -40,6 +40,7 @@ test("the playground lists skills that are on, reads them, and drops them when s
   await expect(page.locator(".pg-assistant > .pg-text").last()).toContainText("Say arr before every answer.");
 
   // Switched off: no longer listed, and skill_read isn't offered.
+  await page.locator(".pg-advanced > summary").click();
   await page.locator(".pg-skills-box > summary").click();
   await page.getByLabel("Use skill demo-skill").uncheck();
   await expect(page.locator(".pg-skills-box > summary")).toHaveText("Skills · 0/1 on");
@@ -75,10 +76,13 @@ test("an app block has no skills until the user adds one in its Skills tab", asy
   await expect(canvas.locator(".pg-assistant > .pg-text").last()).toContainText("Say arr before every answer.");
 });
 
-test("the side panel has a Skills view", async ({ context, sw }) => {
+test("Skills is a tab of the side panel's Build view", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extId}/ui/sidepanel.html`);
-  await page.locator(".sp-nav").getByRole("button", { name: "Skills" }).click();
-  await expect(page.frameLocator('iframe[title="Skills"]').locator("h1")).toHaveText("Skills");
+  await page.locator(".sp-nav").getByRole("button", { name: "Build" }).click();
+  const build = page.frameLocator('iframe[title="Build"]');
+  await build.getByRole("navigation", { name: "Build" }).getByRole("link", { name: "Skills" }).click();
+  await expect(build.getByRole("button", { name: "New skill" })).toBeVisible();
+  await expect(build.getByRole("navigation", { name: "Build" }).getByRole("link", { name: "Skills" })).toHaveAttribute("aria-current", "page");
 });

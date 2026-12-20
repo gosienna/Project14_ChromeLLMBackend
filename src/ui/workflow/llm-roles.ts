@@ -88,7 +88,7 @@ export function rolePicker(deps: RolePickerDeps, scope: Scope, where = "settings
     });
     const draft = drafts.get(key) ?? { name: "", focused: false };
     drafts.set(key, draft);
-    let pick: string | undefined = draft.pick && options.some(([id]) => id === draft.pick) ? draft.pick : options[0]?.[0];
+    let pick: string | undefined = draft.pick && options.some(([id]) => id === draft.pick) ? draft.pick : options.find((o) => !o[3])?.[0];
     const name: HTMLInputElement = h("input", { placeholder: "new role, e.g. extract", "aria-label": "New role name", size: 14, value: draft.name,
       oninput: () => (draft.name = name.value),
       onfocus: () => (draft.focused = true),

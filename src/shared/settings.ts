@@ -45,12 +45,6 @@ export interface Limits {
 
 export interface Settings {
   overrideNative: boolean;
-  /**
-   * Developer mode: the side panel shows Site, Playground, Workflows and Skills next to My apps.
-   * On unless the user turned it off; a new install turns it off (router onInstalled), so existing
-   * installs keep the views they had.
-   */
-  developerMode: boolean;
   local: {
     modelId: string;
     /** Per-model engine pin; missing or "auto" means auto-select. */
@@ -105,7 +99,6 @@ export interface UsageEntry {
 
 export const DEFAULT_SETTINGS: Settings = {
   overrideNative: false,
-  developerMode: true,
   local: { modelId: "qwen2.5-0.5b-instruct", enginePin: {}, reasoning: true },
   providers: Object.fromEntries(
     BUILTIN_PROVIDERS.map((p) => [p.id, {

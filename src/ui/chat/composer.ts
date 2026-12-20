@@ -56,5 +56,19 @@ export class Composer {
     this.busy = on;
     this.sendBtn.textContent = on ? "Stop" : "Send";
     this.sendBtn.classList.toggle("primary", !on);
+    this.applyBlocked();
+  }
+
+  /** Why Send can't be used now (the backend isn't set up), or null. Stop stays usable. */
+  private blocked: string | null = null;
+
+  setBlocked(reason: string | null) {
+    this.blocked = reason;
+    this.applyBlocked();
+  }
+
+  private applyBlocked() {
+    this.sendBtn.disabled = !this.busy && !!this.blocked;
+    this.sendBtn.title = !this.busy && this.blocked ? this.blocked : "";
   }
 }

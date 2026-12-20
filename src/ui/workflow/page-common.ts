@@ -15,7 +15,9 @@ export function fallbackBackend(backends: BackendOption[]): string {
   } catch {
     /* storage unavailable */
   }
-  return backends.some(([b]) => b === saved) ? saved! : (backends[0]?.[0] ?? "local");
+  // Never a provider that is switched off (the chat lists those too, to set them up).
+  const on = backends.filter((o) => !o[3]);
+  return on.some(([b]) => b === saved) ? saved! : (on[0]?.[0] ?? "local");
 }
 
 /** I/O cards edit variables and show files of the workflow `wf()` returns. */

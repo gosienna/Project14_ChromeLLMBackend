@@ -65,8 +65,8 @@ test("Drive: connect, import from a host repo, upload and pull the private folde
   await seed(page);
 
   // Connect.
-  await page.getByRole("button", { name: "Connect Google Drive" }).click();
-  await expect(page.locator(".drive-account")).toContainText("Connected as test@example.com");
+  await page.locator(".drive-chip").getByRole("button", { name: "Sign in" }).click();
+  await expect(page.locator(".drive-account")).toContainText("Signed in as test@example.com");
 
   // A folder not shared with this user says so; a shared one lists its workflow files only.
   const link = page.getByLabel("Host repo folder link");
@@ -130,8 +130,8 @@ test("Drive: connect, import from a host repo, upload and pull the private folde
   await expect(mine.locator(".drive-entry")).toHaveCount(1);
 
   // Disconnect: the sign-in is gone, Drive keeps the files.
-  await page.getByRole("button", { name: "Disconnect" }).click();
-  await expect(page.getByRole("button", { name: "Connect Google Drive" })).toBeVisible();
+  await page.locator(".drive-chip").getByRole("button", { name: "Sign out" }).click();
+  await expect(page.locator(".drive-chip").getByRole("button", { name: "Sign in" })).toBeVisible();
 });
 
 test("Drive is a tab of Build in the side panel; the list uploads to Drive", async ({ context, sw }) => {
@@ -155,7 +155,7 @@ test("Drive is a tab of Build in the side panel; the list uploads to Drive", asy
   await wf.getByRole("status").getByRole("link", { name: "Open Drive" }).click();
   const tabs = wf.getByRole("navigation", { name: "Build" });
   await expect(tabs.getByRole("link", { name: "Drive" })).toHaveAttribute("aria-current", "page");
-  await wf.getByRole("button", { name: "Connect Google Drive" }).click();
+  await wf.locator(".drive-chip").getByRole("button", { name: "Sign in" }).click();
   await wf.getByRole("button", { name: "Link my Drive folder" }).click();
   await expect(wf.getByText("No .workflow.json files here yet.")).toBeVisible();
 
@@ -212,7 +212,7 @@ test("the Build list tags where each app comes from and refreshes pulled ones, a
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extId}/ui/drive.html`);
   await seed(page);
-  await page.getByRole("button", { name: "Connect Google Drive" }).click();
+  await page.locator(".drive-chip").getByRole("button", { name: "Sign in" }).click();
   await page.getByLabel("Host repo folder link").fill(HOST);
   await page.getByRole("button", { name: "Add host repo" }).click();
   const [opened] = await Promise.all([context.waitForEvent("page"), page.locator(".wf-card", { hasText: "Team flows" }).getByRole("button", { name: "Import" }).click()]);
@@ -269,7 +269,7 @@ test("the Build list tags where each app comes from and refreshes pulled ones, a
 test("the Add-an-app box takes a Drive file link (review, then opened) and a folder link (host repo)", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
-  await page.goto(`chrome-extension://${extId}/ui/welcome.html`);
+  await page.goto(`chrome-extension://${extId}/ui/workflows.html`);
   await seed(page);
   const link = page.getByLabel("App link");
 

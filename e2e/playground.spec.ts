@@ -196,6 +196,7 @@ test("the transcript keeps the newest reply in view, also with panels open", asy
   await expect.poll(atEnd).toBe(true);
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("button", { name: "Show raw" }).click();
+  await page.locator(".pg-advanced > summary").click();
   await page.locator(".pg-tools-box > summary").click();
   await expect.poll(atEnd).toBe(true);
 });
@@ -220,7 +221,7 @@ test("replies render Markdown and LaTeX, with a plain-text option", async ({ con
   expect(await page.evaluate(() => document.fonts.check("16px KaTeX_Main"))).toBe(true);
   expect(failed).toEqual([]);
 
-  await page.locator(".pg-head details summary", { hasText: "Session options" }).click();
+  await page.locator(".pg-advanced > summary").click();
   await page.getByLabel("Render Markdown and math in replies").uncheck();
   await expect(answer.locator("h1")).toHaveCount(0);
   await expect(answer).toContainText("# Title");
@@ -240,4 +241,37 @@ test("Markdown images load through the playground, not as remote <img> loads", a
   expect(await answer.locator("img.pg-md-img").evaluate((img: HTMLImageElement) => img.decode().then(() => img.naturalWidth))).toBe(1);
   // A missing image becomes a link.
   await expect(answer.locator(".pg-img-failed a")).toHaveAttribute("href", "http://localhost:8790/missing.png");
+});
+
+test("the chat lists every provider; one that isn't set up shows its setup under the picker and Send waits", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extId}/ui/playground.html`);
+  await expect(page.locator(".pg-head")).toContainText("on dummy");
+  const picker = page.getByLabel("Backend", { exact: true });
+  const setup = page.locator(".pg-setup");
+  const sendBtn = page.getByRole("button", { name: "Send" });
+  await expect(setup).toBeHidden();
+
+  // A cloud provider that is off: listed, with Turn on, and Send disabled.
+  await expect(picker.locator('optgroup[label="Anthropic (needs setup)"]')).toHaveCount(1);
+  await picker.selectOption("anthropic");
+  await expect(setup).toBeVisible();
+  await expect(setup.getByRole("button", { name: "Turn on Anthropic" })).toBeVisible();
+  await expect(sendBtn).toBeDisabled();
+
+  // Enter doesn't send either; it says why.
+  const message = page.getByLabel("Message", { exact: true });
+  await message.fill("hello");
+  await message.press("Enter");
+  await expect(page.locator(".pg-composer .pg-note")).toContainText("isn't set up yet");
+  await expect(page.locator(".pg-assistant")).toHaveCount(0);
+
+  // Back to a backend that is ready: the setup goes, and Send works.
+  await picker.selectOption({ index: 0 });
+  await expect(setup).toBeHidden();
+  await expect(sendBtn).toBeEnabled();
+  await message.fill("hello");
+  await message.press("Enter");
+  await expect(page.locator(".pg-assistant .pg-text").first()).toHaveText("Echo #1: hello");
 });

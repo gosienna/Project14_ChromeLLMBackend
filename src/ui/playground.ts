@@ -1,4 +1,6 @@
-// Playground: chat with the configured backends from inside the extension, with image input,
+// Playground (the side panel's Chat): chat with any backend from inside the extension. Every
+// provider is listed; one that isn't set up gets its setup (Turn on, an API key field) under the
+// picker, and Send waits for it. Image input,
 // the extension's own tools (registry in IndexedDB, tools/*) and raw views of every request and
 // response (playground/raw.ts). Talks to the router over its own port; the router skips site
 // consent here since this is extension UI, but keys still never reach this page.
@@ -11,7 +13,10 @@ import { showAnswer as renderAnswer, streamReply, type ToolCallEvent } from "./c
 import type { ToolCard } from "./chat/tool-card";
 import { showUsage } from "./chat/usage";
 import { h, send as uiSend } from "./dom";
-import { backendOptions, LlmClient, type Handlers, type Request } from "./llm-client";
+import { backendOptions, LlmClient, type BackendOption, type Handlers, type Request } from "./llm-client";
+import { backendStatus, statusText } from "../shared/backend-status";
+import { setupControls } from "./backend-setup";
+import { gatherFacts } from "./workflow/backend-check";
 import { backendOptionNodes } from "./workflow/llm-roles";
 import { modeTabs } from "./modes";
 import "./embed";
@@ -59,6 +64,12 @@ let skills: Skill[] = [];
 
 const backendSel = h("select", { "aria-label": "Backend", onchange: () => void switchBackend(backendSel.value) });
 const status = h("span", { class: "small muted" });
+/** The chosen backend's setup when it isn't ready: what is missing and the controls to fix it. */
+const setupBar = h("div", { class: "pg-setup warn", hidden: true });
+/** The options as last listed (every provider, switched off ones included). */
+let backendList: BackendOption[] = [];
+/** Why the chosen backend can't run yet, or null. */
+let blocked: string | null = null;
 const systemInput = h("textarea", { rows: 2, placeholder: "Optional system prompt", "aria-label": "System prompt", onchange: () => newChat() });
 /** Render replies as Markdown and math (on by default; remembered in this browser). */
 let renderMd = (() => {
@@ -107,7 +118,7 @@ function flash(text: string) {
 // ---- Backends -----------------------------------------------------------------
 
 async function loadBackends() {
-  const options = await backendOptions(client);
+  const options = (backendList = await backendOptions(client, { all: true }));
   let saved: string | null = null;
   try {
     saved = localStorage.getItem(BACKEND_KEY);
@@ -118,7 +129,38 @@ async function loadBackends() {
   backendSel.replaceChildren(...backendOptionNodes(options, backendId));
 }
 
+/** Whether the chosen backend can run here; if not, its setup under the picker and Send blocked. */
+async function checkSetup(): Promise<boolean> {
+  const id = backendId;
+  const facts = await gatherFacts(backendList);
+  if (id !== backendId) return !blocked;
+  const st = backendStatus(id, facts);
+  if (st === "ok") {
+    blocked = null;
+    setupBar.hidden = true;
+    setupBar.replaceChildren();
+  } else {
+    const label = backendSel.selectedOptions[0]?.textContent ?? id;
+    blocked = `${label} isn't set up yet`;
+    const note = h("span", { class: "small pg-note", role: "status" });
+    setupBar.replaceChildren(
+      h("p", { class: "small" }, h("strong", {}, label), `: ${statusText(id, st, facts)}. `, st === "no-key" ? "Paste your API key to chat with it. It stays in this browser and is used only for calls to that provider." : ""),
+      h("div", { class: "row" }, ...setupControls(id, st, facts.settings, note, async () => {
+        await loadBackends();
+        await describeBackend();
+      }), note));
+    setupBar.hidden = false;
+  }
+  composer.setBlocked(blocked);
+  return !blocked;
+}
+
 async function describeBackend() {
+  if (!(await checkSetup())) {
+    status.textContent = "";
+    attachments.setAccepts(["text"]);
+    return;
+  }
   status.textContent = "Checking backend…";
   try {
     const [info, avail] = await Promise.all([
@@ -230,6 +272,7 @@ async function submit() {
     if (generating) abort(generating);
     return;
   }
+  if (blocked) return flash(`${blocked}: set it up above, or pick another backend.`);
   const edited = pendingRaw.override;
   const text = edited ? edited.messages.at(-1)!.content : input.value.trim();
   if (!text && !(edited ? 0 : attachments.count)) return;
@@ -319,8 +362,14 @@ async function main() {
     previewTimer = setTimeout(() => void pendingRaw.refresh(), 250);
   });
   attachments.bind(input, document);
+  // A key saved, a provider switched on, a permission granted: the setup bar follows.
+  chrome.permissions.onAdded.addListener(() => void describeBackend());
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !("settings" in changes) || busy) return;
+    if (area !== "local" || busy) return;
+    if (!("settings" in changes)) {
+      if (blocked) void describeBackend();
+      return;
+    }
     const before = backendSel.selectedOptions[0]?.textContent;
     void loadBackends().then(() => {
       // A different backend or model invalidates the open session.
@@ -335,17 +384,18 @@ async function main() {
         modeTabs("playground"),
         h("span", { class: "pg-spacer" }),
         h("a", { href: "options.html", class: "small panel-hide" }, "Settings")),
-      h("h1", {}, "Playground"),
+      h("h1", { class: "panel-hide" }, "Chat"),
       h("div", { class: "row" }, backendSel, status),
-      h("details", {},
-        h("summary", { class: "small muted" }, "Session options"),
+      setupBar,
+      h("details", { class: "pg-advanced" },
+        h("summary", { class: "small muted" }, "Advanced"),
         h("div", { class: "stack", style: "margin-top:8px" },
           systemInput,
           h("label", { class: "small" }, "Temperature ", tempInput),
           h("label", { class: "small" }, markdownToggle, " Render Markdown and math in replies"),
-          h("p", { class: "small muted" }, "Changing these starts a new chat. Conversations here are not tied to any website and are not saved."))),
-      toolsBox,
-      skillsPanel.box),
+          h("p", { class: "small muted" }, "Changing these starts a new chat. Conversations here are not tied to any website and are not saved."),
+          toolsBox,
+          skillsPanel.box))),
     chatLog.element,
     composer.element,
   );

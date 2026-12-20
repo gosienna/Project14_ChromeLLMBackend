@@ -29,7 +29,6 @@ import {
   effectiveMaxOutput,
   findProvider,
   getSettings,
-  saveSettings,
   getSite,
   getUsage,
   originPattern,
@@ -796,14 +795,9 @@ void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(
 
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   void syncRegistrations();
-  // First install: developer mode off (the side panel shows My apps and Settings), and the welcome
-  // page walks through picking a model, the side panel and adding a workflow. Not in test builds,
-  // whose tests open their own pages and use every view.
-  if (reason === "install" && !__TEST__) {
-    void getSettings()
-      .then((s) => saveSettings({ ...s, developerMode: false }))
-      .finally(() => chrome.tabs.create({ url: chrome.runtime.getURL("ui/welcome.html") }));
-  }
+  // First install: My apps in a tab (the side panel needs the user's click on the toolbar icon).
+  // Not in test builds, whose tests open their own pages.
+  if (reason === "install" && !__TEST__) void chrome.tabs.create({ url: chrome.runtime.getURL("ui/apps.html") });
   if (!__TEST__) void refreshModelsAtStartup().catch(() => {});
 });
 chrome.runtime.onStartup.addListener(() => {

@@ -5,9 +5,10 @@
 // Nothing here runs workflow code.
 
 import { backendStatus, defaultFor, statusText, type BackendFacts, type BackendStatus } from "../../shared/backend-status";
-import { keystoreStatus, setKey } from "../../shared/keystore";
+import { keystoreStatus } from "../../shared/keystore";
 import { getProviderModelLists } from "../../shared/provider-models";
-import { allProviders, findProvider, getSettings, saveSettings, splitBackendId } from "../../shared/settings";
+import { allProviders, getSettings } from "../../shared/settings";
+import { setupControls } from "../backend-setup";
 import { h } from "../dom";
 import { backendLabel, type BackendOption } from "../llm-client";
 import { backendUses, replaceBackend, type Workflow } from "./model";
@@ -97,46 +98,8 @@ export function backendCheckModal(deps: BackendCheckDeps, blocks?: Set<string>):
       return to ? backendLabel(deps.options(), to) : `your default (${backendLabel(deps.options(), deps.fallback())})`;
     };
     const row = (id: string, uses: string[], status: BackendStatus) => {
-      const { provider } = splitBackendId(id);
       const note = h("span", { class: "small pg-note", role: "status" });
-      const actions: HTMLElement[] = [];
-      const settings = facts!.settings;
-      if (status === "off" || status === "no-permission") {
-        actions.push(h("button", { type: "button", class: "primary small", onclick: (e: Event) => {
-          const btn = e.currentTarget as HTMLButtonElement;
-          const p = findProvider(settings, provider);
-          if (!p) return;
-          btn.disabled = true;
-          // Straight from the click: Chrome shows its permission prompt only for a user gesture.
-          chrome.permissions.request({ origins: [p.hostPattern] }).then(async (ok) => {
-            if (!ok) {
-              note.textContent = "Permission not granted";
-              btn.disabled = false;
-              return;
-            }
-            const s = await getSettings();
-            s.providers[provider] = { ...(s.providers[provider] ?? { model: p.defaultModel, monthlyTokenCap: 2_000_000, monthlyTokenUnlimited: true }), enabled: true };
-            await saveSettings(s);
-            await refresh();
-          }, (err: Error) => {
-            note.textContent = err.message;
-            btn.disabled = false;
-          });
-        } }, `Turn on ${findProvider(settings, provider)?.name ?? provider}`));
-      } else if (status === "no-key") {
-        const key = h("input", { type: "password", placeholder: "API key", "aria-label": `API key for ${provider}`, size: 18 });
-        actions.push(key, h("button", { type: "button", class: "primary small", onclick: async () => {
-          if (!key.value.trim()) return;
-          try {
-            await setKey(provider, key.value.trim());
-            await refresh();
-          } catch (err) {
-            note.textContent = (err as Error).message;
-          }
-        } }, "Save key"));
-      } else if (status === "keystore-locked" || status === "unknown-provider" || status === "local-missing") {
-        actions.push(h("button", { type: "button", class: "small", title: "Unlock keys, add providers, connect Ollama and download local models in Settings", onclick: () => void chrome.runtime.openOptionsPage() }, "Open Settings"));
-      }
+      const actions: HTMLElement[] = setupControls(id, status, facts!.settings, note, refresh);
       if (status !== "ok") actions.push(h("button", { type: "button", class: "small", title: "Rewrite the app to use this instead", onclick: () => useDefault(id) }, `Use ${replacement(id)}`));
       return h("div", { class: `card stack wf-bc-row${status === "ok" ? " ready" : ""}`, "data-backend": id },
         h("div", { class: "row" }, h("code", {}, id), h("span", { class: `small ${status === "ok" ? "ok-text" : "warn-text"}` }, status === "ok" ? "✓ Ready" : statusText(id, status, facts!))),

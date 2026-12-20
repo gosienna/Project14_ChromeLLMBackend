@@ -17,6 +17,8 @@ import { activeModulesWithCode } from "./modules";
 import { cardHost, confirmModal, fallbackBackend } from "./page-common";
 import { rolesButton } from "./llm-roles";
 import { gatherFacts, missingBackends } from "./backend-check";
+import { statusText } from "../../shared/backend-status";
+import { setupControls } from "../backend-setup";
 import { claimBlock, Presence, workflowTabUrl } from "./presence";
 import { Runtime, type BlockState } from "./runtime";
 import { getWorkflow, onWorkflowChange, TAB_ID } from "./store";
@@ -50,13 +52,26 @@ const banner = h("div", { class: "warn", hidden: true });
 /** Backends this block names that can't run here (fixed in the workflow tab's backend check). */
 const backendNote = h("div", { class: "small warn-text wf-block-note wf-backend-note", hidden: true });
 
+/** Backends this block names that can't run here, each with its setup (Turn on, an API key field). */
 async function updateBackendNote() {
   const b = block();
-  const missing = b ? missingBackends(wf, await gatherFacts(backends), new Set([b.id])) : [];
+  const facts = await gatherFacts(backends);
+  const missing = b ? missingBackends(wf, facts, new Set([b.id])) : [];
   backendNote.hidden = !missing.length;
+  const note = h("span", { class: "small pg-note", role: "status" });
   backendNote.replaceChildren(
-    `${missing.map((m) => m.id).join(", ")} ${missing.length === 1 ? "isn't" : "aren't"} ready here, so its LLM calls will fail. `,
-    h("a", { href: workflowTabUrl(wfId) }, "Turn on or use defaults in the editor tab"));
+    h("p", {}, missing.length === 1 ? "This app needs a model that isn't ready here, so its LLM calls will fail until you set it up:" : "This app needs models that aren't ready here, so its LLM calls will fail until you set them up:"),
+    ...missing.map((m) => h("div", { class: "row", "data-backend": m.id },
+      h("code", {}, m.id),
+      h("span", {}, statusText(m.id, m.status, facts)),
+      ...setupControls(m.id, m.status, facts.settings, note, refreshBackends))),
+    note,
+    h("p", { class: "muted" }, "Or ", h("a", { href: workflowTabUrl(wfId) }, "use your default model instead"), " (in the editor)."));
+}
+
+async function refreshBackends() {
+  backends = await backendOptions(client, { all: true });
+  await updateBackendNote();
 }
 const slot = h("div", { class: "wf-block-view-slot" });
 const cardBox = h("div", { class: "wf-block-view-card" });
@@ -189,7 +204,7 @@ async function start() {
     },
   });
   await seedBuiltins();
-  backends = await backendOptions(client);
+  backends = await backendOptions(client, { all: true });
   runtime = new Runtime(
     {
       get: () => wf,
@@ -274,8 +289,9 @@ async function start() {
   render();
   void updateBackendNote();
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local") void backendOptions(client).then((b) => ((backends = b), updateBackendNote()));
+    if (area === "local") void refreshBackends();
   });
+  chrome.permissions.onAdded.addListener(() => void refreshBackends());
   // My apps: the tile's Run click starts it (only an allowed workflow; a block another page runs
   // is said so by run()).
   const b = block();

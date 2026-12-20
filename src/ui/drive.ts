@@ -9,6 +9,7 @@ import { fileUrl, folderUrl, type DriveFile, type DriveHost, type DriveState, ty
 import { fmtTime, h } from "./dom";
 import { inPanel, panelHref } from "./embed";
 import { modeTabs, workflowsTabs } from "./modes";
+import { driveAccountChip } from "./drive/account-chip";
 import * as lib from "./drive/library";
 import { ask, conflictText, pullMessage } from "./drive/prompt";
 import { listWorkflows, onWorkflowChange } from "./workflow/store";
@@ -274,31 +275,18 @@ function privateSection(): HTMLElement {
     privateEl);
 }
 
-async function renderAccount() {
-  if (!lib.configured()) {
+/** The account chip, shared with My apps and Settings (one sign-in for all three). */
+const chip = driveAccountChip({ access: "file", changed: () => listings.clear() });
+
+function renderAccount() {
+  if (!chip) {
     account.replaceChildren(h("p", { class: "small warn-text" }, "Google Drive isn't set up in this build of the extension (it has no OAuth client)."));
     return false;
   }
-  if (!state.connected) {
-    account.replaceChildren(
-      h("p", { class: "small muted" }, "Sign in with your Google account. The extension sees only the app files it made in your Drive, plus folders you add as host repos."),
-      h("button", { type: "button", class: "primary", onclick: act(async () => {
-        const a = await lib.connect();
-        flash(`Connected${a.email ? ` as ${a.email}` : ""}.`);
-      }) }, "Connect Google Drive"));
-    return false;
-  }
-  const who = h("span", { class: "small" }, "Connected");
-  lib.account().then(
-    (a) => (who.textContent = `Connected as ${a.email ?? a.name ?? "your Google account"}`),
-    (e) => (who.textContent = message(e)),
-  );
-  account.replaceChildren(who, h("span", { class: "pg-spacer" }), h("button", { type: "button", onclick: act(async () => {
-    await lib.disconnect();
-    listings.clear();
-    flash("Disconnected. Your files in Drive are unchanged.");
-  }) }, "Disconnect"));
-  return true;
+  account.replaceChildren(
+    ...(state.connected ? [] : [h("p", { class: "small muted" }, "Sign in with your Google account. The extension sees only the app files it made in your Drive, plus folders you add as host repos.")]),
+    chip.el);
+  return !!state.connected;
 }
 
 const body = h("div", { class: "stack" });
@@ -306,7 +294,7 @@ const body = h("div", { class: "stack" });
 async function render() {
   state = await lib.loadState();
   workflows = await listWorkflows();
-  const connected = await renderAccount();
+  const connected = renderAccount();
   if (!connected) {
     body.replaceChildren();
     return;

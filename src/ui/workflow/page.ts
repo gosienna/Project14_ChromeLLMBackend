@@ -513,8 +513,9 @@ const workflowHost: WorkflowHost = {
   openTab: (blockId, url) => openBlockTab(blockId, url),
   previewBlock: (blockId) => previewBlock(blockId),
   runTests: (opts) => runTests(opts),
-  backends: async () => backends.map(([b]) => b),
-  backendChoices: async () => backends,
+  // The chat's llm_backends: only what can run (switched-off providers are listed for the user to set up).
+  backends: async () => backends.filter((o) => !o[3]).map(([b]) => b),
+  backendChoices: async () => backends.filter((o) => !o[3]).map(([id, label, group]): [string, string, string | undefined] => [id, label, group]),
   fileBlob: (fileId) => getFileBlob(wf.id, fileId),
   deleteFile: (s, name) => deleteFile(wf, s, name, commit),
   modulesChanged: () => modulesChanged(),
@@ -822,7 +823,7 @@ async function start() {
     void tools.render();
   });
   await seedBuiltins();
-  backends = await backendOptions(client);
+  backends = await backendOptions(client, { all: true });
   bank = await listModules().catch(() => []);
   skillBank = await listSkills().catch(() => []);
   onSkillsChange(() => {
@@ -839,7 +840,7 @@ async function start() {
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !("settings" in changes || PROVIDER_MODELS_KEY in changes)) return;
-    void backendOptions(client).then((b) => {
+    void backendOptions(client, { all: true }).then((b) => {
       backends = b;
       panel.render();
       chat.forgetBackendInfo();

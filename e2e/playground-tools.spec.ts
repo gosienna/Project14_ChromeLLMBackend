@@ -69,6 +69,7 @@ test("an edited request replaces the conversation for the next Send", async ({ c
 
 test("a custom tool from the Tools panel runs in the sandbox, after asking", async ({ context, sw }) => {
   const page = await openPlayground(context, new URL(sw.url()).host);
+  await page.locator(".pg-advanced > summary").click();
   await page.locator(".pg-tools-box > summary").click();
   await page.getByRole("button", { name: "Add tool" }).click();
   await page.getByLabel("Tool name").fill("add");

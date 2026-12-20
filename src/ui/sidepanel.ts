@@ -4,28 +4,27 @@
 
 import { h } from "./dom";
 import { unpanelledUrl } from "./embed";
-import { getSettings } from "../shared/settings";
 
-// My apps and Settings are always there; the rest only in developer mode (Settings → Limits and
-// compatibility → Developer mode), which new installs start without.
+// The same three views and the gear in every build: My apps (the default), Chat (the playground)
+// and Build; Settings behind the gear. Site lives in Settings, Skills under Build.
 const VIEWS = [
   { id: "apps", label: "My apps", page: "apps.html" },
-  { id: "site", label: "Site", page: "site.html" },
-  { id: "playground", label: "Playground", page: "playground.html" },
+  { id: "playground", label: "Chat", page: "playground.html" },
   { id: "workflows", label: "Build", page: "workflows.html" },
-  { id: "skills", label: "Skills", page: "skills.html" },
   { id: "settings", label: "Settings", page: "options.html" },
 ] as const;
 type ViewId = (typeof VIEWS)[number]["id"];
-const ALWAYS: ReadonlySet<ViewId> = new Set(["apps", "settings"]);
-let developer = true;
-const visible = (id: ViewId) => developer || ALWAYS.has(id);
+/** Views that moved: Site into Settings, Skills into Build. */
+const MOVED: Record<string, { view: ViewId; page?: string }> = {
+  site: { view: "settings", page: "options.html#site" },
+  skills: { view: "workflows", page: "skills.html" },
+};
 
 const nav = document.querySelector<HTMLElement>(".sp-nav")!;
 const host = document.querySelector<HTMLElement>(".sp-views")!;
 const frames = new Map<ViewId, HTMLIFrameElement>();
 const buttons = new Map<ViewId, HTMLButtonElement>();
-let current: ViewId = "site";
+let current: ViewId = "apps";
 
 function frameFor(id: ViewId): HTMLIFrameElement {
   let frame = frames.get(id);
@@ -72,19 +71,34 @@ async function openInTab() {
 }
 
 for (const v of VIEWS) {
+  if (v.id === "settings") continue;
   const b = h("button", { type: "button", class: "sp-tab", onclick: () => show(v.id) }, v.label) as HTMLButtonElement;
   buttons.set(v.id, b);
   nav.append(b);
 }
-nav.append(h("span", { class: "pg-spacer" }), h("button", { type: "button", class: "sp-tab", title: "Open this view in a browser tab", onclick: () => void openInTab() }, "Open in tab ↗"));
+const gear = h("button", { type: "button", class: "sp-tab sp-gear", title: "Settings", "aria-label": "Settings", onclick: () => show("settings") }, "⚙") as HTMLButtonElement;
+buttons.set("settings", gear);
+nav.append(
+  h("span", { class: "pg-spacer" }),
+  h("button", { type: "button", class: "sp-tab", title: "Open this view in a browser tab", "aria-label": "Open in tab", onclick: () => void openInTab() }, "↗"),
+  gear);
 
-/**
- * My apps' Edit: the Workflows view with that workflow's canvas. A canvas of the same workflow
- * already there stays as it is; without developer mode there is no Workflows view, so a tab.
- */
+/** Show `id` with its frame at `page` (a moved view's page), unless it is there already. */
+function showAt(id: ViewId, page: string) {
+  const frame = frameFor(id);
+  const [path, hash] = page.split("#");
+  let there = "";
+  try {
+    there = new URL(frame.contentWindow?.location.href ?? frame.src, location.href).pathname;
+  } catch {}
+  if (!there.endsWith(`/${path}`)) frame.src = `${path}?panel=1${hash ? `#${hash}` : ""}`;
+  else if (hash) frame.contentWindow?.document.getElementById(hash)?.scrollIntoView();
+  show(id);
+}
+
+/** My apps' Edit: the Build view with that workflow's canvas. A canvas of the same workflow already there stays as it is. */
 function editWorkflow(id: string) {
   const href = `workflow.html?id=${encodeURIComponent(id)}`;
-  if (!visible("workflows")) return void chrome.tabs.create({ url: chrome.runtime.getURL(`ui/${href}`) });
   const frame = frameFor("workflows");
   let there: URL | null = null;
   try {
@@ -103,26 +117,12 @@ window.addEventListener("message", (e) => {
     if (typeof data.id === "string" && data.id.length > 0 && data.id.length <= 200) editWorkflow(data.id);
     return;
   }
-  const view = (e.data as { type?: string; view?: string })?.type === "panel:view" ? e.data.view : null;
-  if (VIEWS.some((v) => v.id === view) && visible(view as ViewId)) show(view as ViewId);
+  const view = (e.data as { type?: string; view?: string })?.type === "panel:view" ? (e.data as { view?: string }).view : null;
+  if (typeof view !== "string") return;
+  const moved = MOVED[view];
+  if (moved) showAt(moved.view, moved.page!);
+  else if (VIEWS.some((v) => v.id === view)) show(view as ViewId);
 });
 
-/** Show the views developer mode allows; leave a view that went away. */
-function applyMode() {
-  for (const [id, b] of buttons) b.hidden = !visible(id);
-  if (!visible(current)) show("apps");
-}
-
-developer = (await getSettings()).developerMode;
-applyMode();
-const saved = sessionStorage.getItem("sp-view") as ViewId | null;
-// Developer mode opens on Site, as it always has; otherwise on My apps.
-show(saved && VIEWS.some((v) => v.id === saved) && visible(saved) ? saved : developer ? "site" : "apps");
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local" || !changes.settings) return;
-  void getSettings().then((s) => {
-    if (s.developerMode === developer) return;
-    developer = s.developerMode;
-    applyMode();
-  });
-});
+const saved = sessionStorage.getItem("sp-view");
+show(VIEWS.some((v) => v.id === saved) ? (saved as ViewId) : MOVED[saved ?? ""]?.view ?? "apps");

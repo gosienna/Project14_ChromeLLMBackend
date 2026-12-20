@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 
-// My apps (the side panel's home), developer mode, and a workflow opened as an app.
+// My apps (the side panel's home), its Drive apps and account chip, and a workflow opened as an app.
 
 const appFile = {
   format: "agent-browser-toolkit/workflow",
@@ -26,24 +26,19 @@ const appFile = {
 
 const shownApp = (page: Page) => page.locator(".wf-frame-box:not(.wf-frame-hidden)").frameLocator(".wf-block-frame").frameLocator("#app");
 
-test("without developer mode the side panel shows My apps and Settings; the switch brings the rest back", async ({ context, sw }) => {
-  await sw.evaluate(() => chrome.storage.local.set({ settings: { local: { modelId: "echo-test", enginePin: {} }, developerMode: false } }));
+test("the side panel has My apps, Chat, Build and the gear, the same in every build", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
   await page.setViewportSize({ width: 420, height: 800 });
   await page.goto(`chrome-extension://${extId}/ui/sidepanel.html`);
   const nav = page.locator(".sp-nav");
   await expect(nav.getByRole("button", { name: "My apps" })).toHaveAttribute("aria-pressed", "true");
-  await expect(nav.locator(".sp-tab:visible")).toHaveText(["My apps", "Settings", "Open in tab ↗"]);
+  await expect(nav.locator(".sp-tab:visible")).toHaveText(["My apps", "Chat", "Build", "↗", "⚙"]);
   await expect(page.frameLocator('iframe[title="My apps"]').locator("h1")).toHaveText("My apps");
-
   await nav.getByRole("button", { name: "Settings" }).click();
-  await page.frameLocator('iframe[title="Settings"]').getByLabel("Developer mode").check();
-  await expect(nav.locator(".sp-tab:visible")).toHaveText(["My apps", "Site", "Playground", "Build", "Skills", "Settings", "Open in tab ↗"]);
-  await page.frameLocator('iframe[title="Settings"]').getByLabel("Developer mode").uncheck();
-  await expect(nav.locator(".sp-tab:visible")).toHaveText(["My apps", "Settings", "Open in tab ↗"]);
-  // Settings stays shown; a hidden view's frame isn't.
-  await expect(nav.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-pressed", "true");
+  const settings = page.frameLocator('iframe[title="Settings"]');
+  await expect(settings.locator("#site h2")).toHaveText("This site");
+  await expect(settings.getByLabel("Developer mode")).toHaveCount(0);
 });
 
 test("My apps: add, review, install and run an app; its main block opens with its own UI", async ({ context, sw }) => {
@@ -86,6 +81,20 @@ test("My apps: add, review, install and run an app; its main block opens with it
   await expect(page.locator(".apps-tile")).toHaveCount(0);
 });
 
+test("the install review asks to set up a model the app needs, right there", async ({ context, sw }) => {
+  const needsClaude = { ...appFile, workflow: { ...appFile.workflow, name: "Claude app", llms: { chat: "anthropic" } } };
+  const extId = new URL(sw.url()).host;
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extId}/ui/apps.html?panel=1`);
+  await page.getByLabel("App file", { exact: true }).setInputFiles({ name: "claude.workflow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(needsClaude)) });
+  const review = page.getByRole("dialog", { name: "Review app" });
+  const row = review.locator('.wf-review-setup-row[data-backend="anthropic"]');
+  await expect(row).toBeVisible();
+  await expect(review.locator(".wf-review-setup")).toContainText("One model isn't ready here");
+  await expect(row.getByRole("button", { name: "Turn on Anthropic" })).toBeVisible();
+  await review.getByRole("button", { name: "Not now" }).click();
+});
+
 test("the canvas sets the app icon and the block My apps opens, and exports carry them", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const list = await context.newPage();
@@ -113,7 +122,7 @@ test("the canvas sets the app icon and the block My apps opens, and exports carr
   expect(file.workflow.app).toEqual({ icon: "🧪", mainBlock: second });
 });
 
-test("My apps lists the built-in shared Drive repo: connect, add an app, review, run; Added and Update", async ({ context, sw }) => {
+test("My apps lists the built-in Drive repo's apps after sign-in: Get, review, run; Update; the chip says who is signed in", async ({ context, sw }) => {
   const t = "2026-12-01T00:00:00.000Z";
   const file = (name: string) => JSON.stringify({ ...appFile, workflow: { ...appFile.workflow, name } });
   await sw.evaluate(([t, content]) => chrome.storage.local.set({
@@ -133,22 +142,28 @@ test("My apps lists the built-in shared Drive repo: connect, add an app, review,
   await page.setViewportSize({ width: 480, height: 900 });
   await page.goto(`chrome-extension://${extId}/ui/apps.html?panel=1`);
 
-  const shared = page.locator(".apps-shared");
-  await expect(shared.locator("h3")).toHaveText("Shared apps");
-  await shared.getByRole("button", { name: "Connect Google Drive" }).click();
-  const entry = shared.locator(".drive-entry", { hasText: "Greeter" });
-  await expect(entry).toBeVisible();
+  const chip = page.locator(".apps-head .drive-chip");
+  await expect(chip).toHaveAttribute("data-state", "out");
+  await expect(chip).toContainText("Not signed in to Google Drive");
+  await expect(page.locator(".apps-grid")).toContainText("Sign in to Google Drive");
+  await chip.getByRole("button", { name: "Sign in" }).click();
+  await expect(chip).toHaveAttribute("data-state", "in");
+  await expect(chip).toContainText("Signed in as test@example.com");
+  const driveTile = page.locator(".apps-drive-tile", { hasText: "Greeter" });
+  await expect(driveTile).toContainText("In Shared apps");
 
-  // Add → the install review → Install & open runs it as an app.
-  await entry.getByRole("button", { name: "Add" }).click();
+  // Get → the install review → Install & open runs it as an app.
+  await driveTile.getByRole("button", { name: "Get" }).click();
   await page.getByRole("dialog", { name: "Review app" }).getByRole("button", { name: "Install & open" }).click();
   await expect(page).toHaveURL(/workflow\.html\?id=.*&block=.*&app=1&panel=1/);
   await expect(shownApp(page).locator("#hello")).toHaveText("Hello from the app");
 
-  // Back in My apps: its tile runs, and the shared entry says Added.
+  // Back in My apps: one tile, which runs, and says where it came from.
   await page.getByRole("link", { name: "← My apps" }).click();
-  await expect(page.locator(".apps-tile", { hasText: "Greeter" }).getByRole("button", { name: "Run" })).toBeVisible();
-  await expect(entry).toContainText("Added");
+  const tile = page.locator(".apps-tile", { hasText: "Greeter" });
+  await expect(tile.getByRole("button", { name: "Run" })).toBeVisible();
+  await expect(tile).toContainText("From Shared apps");
+  await expect(page.locator(".apps-drive-tile")).toHaveCount(0);
 
   // A newer version in Drive: Update brings it in untrusted, through the review again.
   await sw.evaluate(() => chrome.storage.local.get("testDriveFake").then((v) => {
@@ -157,21 +172,27 @@ test("My apps lists the built-in shared Drive repo: connect, add an app, review,
     return chrome.storage.local.set({ testDriveFake: s });
   }));
   await page.reload();
-  await page.locator(".apps-shared .drive-entry").getByRole("button", { name: "Update" }).click();
+  await expect(tile).toContainText("a newer version is in Drive");
+  await tile.getByRole("button", { name: "Update" }).click();
   await page.getByRole("dialog", { name: "Review app" }).getByRole("button", { name: "Not now" }).click();
-  const tile = page.locator(".apps-tile", { hasText: "Greeter 2" });
-  await expect(tile).toContainText("Not installed yet");
+  const updated = page.locator(".apps-tile", { hasText: "Greeter 2" });
+  await expect(updated).toContainText("Not installed yet");
   await expect(page.locator(".apps-tile")).toHaveCount(1);
-  await expect(page.locator(".apps-shared .drive-entry")).toContainText("Added");
+
+  // Sign out: the chip says so, and the local app stays.
+  await chip.getByRole("button", { name: "Sign out" }).click();
+  await expect(chip).toHaveAttribute("data-state", "out");
+  await expect(updated).toBeVisible();
 });
 
-test("My apps shows no Shared apps section when the build lists no shared repo", async ({ context, sw }) => {
+test("My apps without a shared repo: no Drive tiles, and the Add box is folded away", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extId}/ui/apps.html?panel=1`);
   await expect(page.locator("h1")).toHaveText("My apps");
   await expect(page.locator(".apps-add")).toBeVisible();
-  await expect(page.locator(".apps-shared")).toHaveCount(0);
+  await expect(page.locator(".apps-add")).not.toHaveAttribute("open");
+  await expect(page.locator(".apps-drive-tile")).toHaveCount(0);
 });
 
 test("an app with only a page block shows where it runs and switches it on and off from its tile", async ({ context, sw }) => {
@@ -210,8 +231,8 @@ test("an app with only a page block shows where it runs and switches it on and o
   await expect.poll(indexed, { timeout: 10_000 }).toBe(0);
 });
 
-async function panelWithGreeter(context: import("@playwright/test").BrowserContext, sw: import("@playwright/test").Worker, developerMode: boolean) {
-  await sw.evaluate((dev) => chrome.storage.local.set({ settings: { local: { modelId: "echo-test", enginePin: {} }, developerMode: dev } }), developerMode);
+async function panelWithGreeter(context: import("@playwright/test").BrowserContext, sw: import("@playwright/test").Worker) {
+  await sw.evaluate(() => chrome.storage.local.set({ settings: { local: { modelId: "echo-test", enginePin: {} } } }));
   const extId = new URL(sw.url()).host;
   const panel = await context.newPage();
   await panel.setViewportSize({ width: 420, height: 900 });
@@ -224,8 +245,8 @@ async function panelWithGreeter(context: import("@playwright/test").BrowserConte
   return { panel, apps };
 }
 
-test("in developer mode, My apps' Edit switches the side panel to Build with that app's canvas", async ({ context, sw }) => {
-  const { panel, apps } = await panelWithGreeter(context, sw, true);
+test("My apps' Edit switches the side panel to Build with that app's canvas", async ({ context, sw }) => {
+  const { panel, apps } = await panelWithGreeter(context, sw);
   // From the app view.
   await apps.getByRole("link", { name: "Edit" }).click();
   const nav = panel.locator(".sp-nav");
@@ -242,16 +263,10 @@ test("in developer mode, My apps' Edit switches the side panel to Build with tha
   await expect(canvas.locator(".wf-block")).toHaveCount(2);
 });
 
-test("without developer mode, My apps' Edit opens the canvas in a tab and the My apps view stays on My apps", async ({ context, sw }) => {
-  const { panel, apps } = await panelWithGreeter(context, sw, false);
+test("the My apps button brings a frame that strayed back to My apps", async ({ context, sw }) => {
+  const { panel, apps } = await panelWithGreeter(context, sw);
   await apps.getByRole("link", { name: "← My apps" }).click();
-  const tile = apps.locator(".apps-tile", { hasText: "Greeter" });
-  const [canvas] = await Promise.all([context.waitForEvent("page"), tile.getByRole("link", { name: "Edit" }).click()]);
-  await expect(canvas).toHaveURL(/\/ui\/workflow\.html\?id=[^&]+$/);
-  await canvas.close();
   await expect(apps.locator("h1")).toHaveText("My apps");
-
-  // Should the frame end up elsewhere, the My apps button brings it back.
   const frame = panel.frame({ url: /apps\.html/ })!;
   await frame.evaluate(() => (location.href = "workflows.html?panel=1"));
   await expect.poll(() => panel.frames().some((f) => /workflows\.html/.test(f.url()))).toBe(true);

@@ -300,15 +300,23 @@ export async function collectDiagnostics(client?: LlmClient): Promise<{ text: st
   return { text: `${header}\n\n${timeline(dumps)}`, dumps };
 }
 
-/** One backend choice: [id, label, group]. The group is the provider (or "Local"), for an <optgroup>. */
-export type BackendOption = [id: string, label: string, group?: string];
+/**
+ * One backend choice: [id, label, group, off]. The group is the provider (or "Local"), for an
+ * <optgroup>; `off`: the provider is switched off in Settings (listed with `all`, never a default).
+ */
+export type BackendOption = [id: string, label: string, group?: string, off?: boolean];
 
 /**
  * Every backend the extension UI can use: downloaded local models, then for each enabled provider
  * its model from settings (the bare provider id) followed by every model it offers as
  * "<provider>:<model>" (curated, fetched, and for Ollama the server's tags).
  */
-export async function backendOptions(client: LlmClient): Promise<BackendOption[]> {
+/**
+ * The backends to choose from: local models, then each provider switched on in Settings with its
+ * models. `all`: also the providers that are off, grouped as "needs setup" (the chat and Build show
+ * them, with the setup next to the picker or in the backend check).
+ */
+export async function backendOptions(client: LlmClient, opts: { all?: boolean } = {}): Promise<BackendOption[]> {
   const [settings, lists] = await Promise.all([getSettings(), getProviderModelLists().catch(() => ({}) as ProviderModelLists)]);
   // Every downloaded local model ("local:<catalog id>"); the configured one is first.
   const local = await client.request<ModelInfo[]>({ kind: "models" }).promise.catch(() => [] as ModelInfo[]);
@@ -320,13 +328,16 @@ export async function backendOptions(client: LlmClient): Promise<BackendOption[]
   }
   for (const p of allProviders(settings)) {
     const cfg = settings.providers[p.id];
-    if (!cfg?.enabled) continue;
-    const id = cfg.model || p.defaultModel;
+    if (!cfg?.enabled && !opts.all) continue;
+    const group = cfg?.enabled ? p.name : `${p.name} (needs setup)`;
+    const id = cfg?.model || p.defaultModel;
     const models = mergedCloudModels(p.id, lists[p.id]).filter((m) => m.offered !== false && m.id !== id);
-    options.push([p.id, `${p.name} · ${findMergedCloudModel(p.id, id, lists[p.id])?.name ?? id} (settings)`, p.name]);
-    for (const m of models) options.push([`${p.id}:${m.id}`, `${p.name} · ${m.name}`, p.name]);
+    const off = !cfg?.enabled;
+    if (id) options.push([p.id, `${p.name} · ${findMergedCloudModel(p.id, id, lists[p.id])?.name ?? id}${off ? "" : " (settings)"}`, group, off]);
+    else options.push([p.id, p.name, group, off]);
+    for (const m of models) options.push([`${p.id}:${m.id}`, `${p.name} · ${m.name}`, group, off]);
     if (p.id === "ollama") {
-      for (const tag of settings.ollama.models) if (tag !== id && !models.some((m) => m.id === tag)) options.push([`ollama:${tag}`, `${p.name} · ${tag}`, p.name]);
+      for (const tag of settings.ollama.models) if (tag !== id && !models.some((m) => m.id === tag)) options.push([`ollama:${tag}`, `${p.name} · ${tag}`, group, off]);
     }
   }
   return options;
