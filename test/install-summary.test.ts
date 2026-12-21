@@ -30,6 +30,6 @@ describe("installSummary", () => {
   });
 
   it("is empty for an empty workflow", () => {
-    expect(installSummary(emptyWorkflow())).toMatchObject({ blocks: 0, scripts: 0, usesLlm: false, backends: [], tools: [], pageBlocks: [], modules: [] });
+    expect(installSummary(emptyWorkflow())).toMatchObject({ blocks: 0, scripts: 0, usesLlm: false, backends: [], tools: [], pageBlocks: [], modules: [], files: { count: 0, bytes: 0 } });
   });
 });

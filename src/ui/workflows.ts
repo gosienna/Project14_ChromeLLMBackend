@@ -6,7 +6,8 @@ import { modeTabs, workflowsTabs } from "./modes";
 import { inPanel, panelHref } from "./embed";
 import * as drive from "./drive/library";
 import { ask, conflictText, pullMessage } from "./drive/prompt";
-import { emptyWorkflow, type Workflow } from "./workflow/model";
+import { allFiles, emptyWorkflow, type Workflow } from "./workflow/model";
+import { askIncludeFiles } from "./workflow/export-dialog";
 import { downloadWorkflow } from "./workflow/files";
 import { addWorkflowBox } from "./workflow/add-box";
 import { deleteWorkflow, duplicateWorkflow, listWorkflows, onWorkflowChange, saveWorkflow } from "./workflow/store";
@@ -32,13 +33,16 @@ export async function openWorkflow(id: string) {
 }
 
 /** Upload to the user's private Drive folder (linked in the Drive tab), asking on a conflict. */
-async function uploadToDrive(wf: Workflow, mode: drive.UploadMode = "auto") {
+async function uploadToDrive(wf: Workflow, mode: drive.UploadMode = "auto", files?: boolean) {
   const s = await drive.loadState();
   if (!drive.configured() || !s.connected || !s.privateFolderId) {
     return needDrive("Connect Google Drive and link your Drive folder first:");
   }
+  // Asked once: the answer holds for Overwrite and Keep both.
+  const include = files ?? (await askIncludeFiles(wf.name, allFiles(wf).map((f) => f.file), "Upload"));
+  if (include === null) return;
   try {
-    const r = await drive.upload(wf.id, s.privateFolderId, "private", mode);
+    const r = await drive.upload(wf.id, s.privateFolderId, "private", mode, include);
     if (r.status !== "conflict") {
       // This page doesn't hear its own store announcements: show the link now.
       await render();
@@ -48,9 +52,9 @@ async function uploadToDrive(wf: Workflow, mode: drive.UploadMode = "auto") {
     note.classList.add("warn-text");
     note.replaceChildren(
       `"${r.remote.name}" changed in Drive since this browser last uploaded or pulled it. `,
-      h("button", { type: "button", onclick: () => void uploadToDrive(wf, "overwrite") }, "Overwrite"),
+      h("button", { type: "button", onclick: () => void uploadToDrive(wf, "overwrite", include) }, "Overwrite"),
       " ",
-      h("button", { type: "button", onclick: () => void uploadToDrive(wf, "new") }, "Keep both"),
+      h("button", { type: "button", onclick: () => void uploadToDrive(wf, "new", include) }, "Keep both"),
       " ",
       h("button", { type: "button", onclick: () => flash("Upload cancelled.") }, "Cancel"),
     );
@@ -130,7 +134,7 @@ function card(wf: Workflow) {
         await duplicateWorkflow(wf.id);
         await render();
       } }, "Duplicate"),
-      h("button", { type: "button", onclick: () => downloadWorkflow(wf) }, "Export"),
+      h("button", { type: "button", onclick: () => void downloadWorkflow(wf).catch((e: Error) => flash(`Export failed: ${e.message}`, true)) }, "Export"),
       wf.drive ? h("button", { type: "button", title: "Pull the newer version from Google Drive, if there is one", onclick: () => void refreshFromDrive(wf) }, "Refresh") : "",
       wf.drive?.where !== "host" ? h("button", { type: "button", onclick: () => void uploadToDrive(wf) }, "Upload to Drive") : "",
       names.size && (!wf.folder || wf.folder.missing) ? h("button", { type: "button", title: "Write this app as a new folder of a linked workspace folder, and keep the two in step", onclick: () => void saveToWorkspaceFlow(wf, flash).then(render) }, "Save to workspace") : "",

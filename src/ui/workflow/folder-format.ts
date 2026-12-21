@@ -20,9 +20,11 @@
 // either: untrusted, auto-run, the Drive and folder links, a page block's switch, variable values,
 // run records, keys and settings. Reading keeps ids stable: blocks by folder, the rest by name.
 
-import { exportWorkflow, importWorkflow, summarize, FORMAT, VERSION } from "./portable";
+import { exportWorkflow, importApp, importWorkflow, summarize, FORMAT, VERSION, type FileData } from "./portable";
+import { guessMime } from "./file-bytes";
 
-export { importWorkflow };
+// For scripts/app-folder.mjs.
+export { guessMime, importApp, importWorkflow };
 import { COMPONENT_KINDS, LIMITS, newId, validateName, type Block, type Component, type ComponentKind, type FileMeta, type Variable, type Workflow } from "./model";
 
 export const APP_FOLDER_FORMAT = "agent-browser-toolkit/app-folder";
@@ -464,11 +466,15 @@ export function withAppJsonId(text: string, id: string): string {
   return json({ format, version, id, ...rest });
 }
 
-/** A Workflow from a folder (the CLI's pack): an exportable copy with no id of its own. */
-export function folderToExport(input: FolderIn): ReturnType<typeof exportWorkflow> {
+/**
+ * An app file from a folder (the CLI's pack): an exportable copy with no id of its own. `read` gives
+ * a binary file's bytes in base64, by path; without it files are left out.
+ */
+export function folderToExport(input: FolderIn, read?: (path: string) => string): ReturnType<typeof exportWorkflow> {
   const r = fromFolder(input);
   if (!r.ok) throw new Error(r.errors.join("\n"));
-  return exportWorkflow(r.workflow);
+  const files: FileData | undefined = read && new Map(r.blobs.map((b) => [b.fileId, read(b.path)]));
+  return exportWorkflow(r.workflow, files);
 }
 
 /** The starter app a new workspace gets: one UI block that calls the model. */

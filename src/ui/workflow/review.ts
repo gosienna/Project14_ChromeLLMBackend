@@ -11,8 +11,10 @@ import type { HostStatus } from "../../shared/host-protocol";
 import { setupControls } from "../backend-setup";
 import { h, send } from "../dom";
 import { gatherFacts } from "./backend-check";
+import { formatBytes } from "./file-bytes";
 import { installSummary } from "./install-summary";
 import type { Workflow } from "./model";
+import { leftOutText } from "./portable";
 import { deleteWorkflow, getWorkflow, saveWorkflow } from "./store";
 
 export type ReviewChoice = "installed" | "inspect" | "removed" | "later";
@@ -30,8 +32,11 @@ async function backendFacts(): Promise<BackendFacts | null> {
 
 const item = (label: string, ...body: Array<Node | string | null>) => h("li", {}, h("strong", {}, label), " ", ...body);
 
-/** Show the review for a workflow that was just saved `untrusted`. Resolves with what the user chose. */
-export async function reviewWorkflow(wf: Workflow): Promise<ReviewChoice> {
+/**
+ * Show the review for a workflow that was just saved `untrusted`; `leftOut` names files its app file
+ * says it doesn't carry. Resolves with what the user chose.
+ */
+export async function reviewWorkflow(wf: Workflow, leftOut: string[] = []): Promise<ReviewChoice> {
   const s = installSummary(wf);
   let facts = s.backends.length ? await backendFacts() : null;
   /** The models line and the setup rows, redrawn when a key, a switch or a permission changes. */
@@ -108,7 +113,8 @@ export async function reviewWorkflow(wf: Workflow): Promise<ReviewChoice> {
       h("div", { class: "card stack wf-modal-box wf-review" },
         h("strong", { class: "wf-review-title" }, wf.name || "Untitled app"),
         wf.description ? h("p", { class: "small" }, wf.description) : null,
-        h("p", { class: "small muted" }, `${s.blocks} block${s.blocks === 1 ? "" : "s"} · ${s.scripts} script${s.scripts === 1 ? "" : "s"} written by the file's author`),
+        h("p", { class: "small muted" }, `${s.blocks} block${s.blocks === 1 ? "" : "s"} · ${s.scripts} script${s.scripts === 1 ? "" : "s"} written by the file's author${s.files.count ? ` · ${s.files.count} file${s.files.count === 1 ? "" : "s"} (${formatBytes(s.files.bytes)})` : ""}`),
+        leftOut.length ? h("p", { class: "small warn-text wf-review-missing" }, leftOutText(leftOut)) : null,
         needs.childElementCount ? h("div", {}, h("p", { class: "small" }, "It uses:"), needs) : h("p", { class: "small" }, "It uses no models, tools or websites."),
         setup,
         h("p", { class: "small" },

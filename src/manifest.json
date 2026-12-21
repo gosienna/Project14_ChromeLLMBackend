@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chrome LLM platform",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "Provides an on-device language model to websites the user approves.",
   "minimum_chrome_version": "116",
   "background": {

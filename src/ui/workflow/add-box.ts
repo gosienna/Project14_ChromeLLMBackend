@@ -7,14 +7,13 @@
 // click (chrome.permissions needs the click), and the download is tried again.
 
 import { classifyWorkflowLink, originPermission } from "../../shared/workflow-link";
-import { MAX_DOWNLOAD } from "../../shared/drive";
 import { h } from "../dom";
 import * as drive from "../drive/library";
 import { pullMessage } from "../drive/prompt";
-import { importWorkflow } from "./portable";
+import { saveImported } from "./data-files";
+import { importApp } from "./portable";
 import { reviewWorkflow, type ReviewChoice } from "./review";
 import type { Workflow } from "./model";
-import { saveWorkflow } from "./store";
 
 export interface AddBoxOptions {
   /** "drop": a big drop zone (welcome page); "row": a compact Import… button and link field (Workflows list). */
@@ -45,9 +44,7 @@ async function download(url: string, host: string): Promise<string> {
     throw new AccessNeeded(url, host);
   }
   if (!res.ok) throw new Error(`${host} answered ${res.status}${res.statusText ? ` ${res.statusText}` : ""}. Check that the link opens the file itself.`);
-  if (Number(res.headers.get("content-length") ?? 0) > MAX_DOWNLOAD) throw new Error("That file is too large to be an app.");
   const text = await res.text();
-  if (text.length > MAX_DOWNLOAD) throw new Error("That file is too large to be an app.");
   if (/^\s*</.test(text)) throw new Error("That link opens a web page, not an app file. Use the link to the .workflow.json file itself (on GitHub, the Raw button).");
   return text;
 }
@@ -65,9 +62,9 @@ export function addWorkflowBox(opts: AddBoxOptions): AddBox {
   };
 
   /** A workflow was saved untrusted: review it, then do what the user chose. */
-  const review = async (wf: Workflow, how: string) => {
+  const review = async (wf: Workflow, how: string, leftOut: string[]) => {
     opts.changed?.();
-    const choice: ReviewChoice = await reviewWorkflow(wf);
+    const choice: ReviewChoice = await reviewWorkflow(wf, leftOut);
     opts.changed?.();
     if (choice === "installed") {
       say(`Installed "${wf.name}".`);
@@ -82,7 +79,10 @@ export function addWorkflowBox(opts: AddBoxOptions): AddBox {
     }
   };
 
-  const addText = async (text: string, how: string) => review(await saveWorkflow(importWorkflow(text)), how);
+  const addText = async (text: string, how: string) => {
+    const app = importApp(text);
+    await review(await saveImported(app), how, app.leftOut);
+  };
 
   const addFile = async (file: File | undefined) => {
     if (!file) return;
@@ -143,7 +143,7 @@ export function addWorkflowBox(opts: AddBoxOptions): AddBox {
             say(pullMessage(r));
             await opts.openWorkflow(r.workflow.id);
           } else {
-            await review(r.workflow, "from Google Drive");
+            await review(r.workflow, "from Google Drive", r.leftOut);
           }
           return;
         }

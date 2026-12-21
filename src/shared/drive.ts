@@ -22,8 +22,8 @@ export const APP_PROPERTY = "localLlm";
 export const MAX_DEPTH = 3;
 export const MAX_FILES = 500;
 export const MAX_HOSTS = 10;
-/** A workflow file larger than this isn't downloaded (the store's own cap is smaller). */
-export const MAX_DOWNLOAD = 20_000_000;
+/** Google takes simple and multipart uploads up to 5 MB; larger ones need a resumable session. */
+export const MAX_SIMPLE_UPLOAD = 5_000_000;
 
 /** chrome.storage.local key of the library's state (this browser only; never exported). */
 export const DRIVE_STATE_KEY = "driveLibrary";
@@ -135,6 +135,10 @@ export const metaUrl = (id: string) => `${DRIVE_API}/files/${encodeURIComponent(
 export const mediaUrl = (id: string) => `${DRIVE_API}/files/${encodeURIComponent(id)}?${new URLSearchParams({ alt: "media", ...ALL_DRIVES })}`;
 export const createUrl = () => `${DRIVE_UPLOAD}/files?${new URLSearchParams({ uploadType: "multipart", fields: FILE_FIELDS, ...ALL_DRIVES })}`;
 export const updateMediaUrl = (id: string) => `${DRIVE_UPLOAD}/files/${encodeURIComponent(id)}?${new URLSearchParams({ uploadType: "media", fields: FILE_FIELDS, ...ALL_DRIVES })}`;
+/** Start a resumable upload: of a new file, or of new content for file `id`. */
+export const resumableUrl = (id?: string) => `${DRIVE_UPLOAD}/files${id ? `/${encodeURIComponent(id)}` : ""}?${new URLSearchParams({ uploadType: "resumable", fields: FILE_FIELDS, ...ALL_DRIVES })}`;
+/** Whether an upload session's address is Google's own (it gets the user's token and the app). */
+export const isSessionUrl = (url: string | null): url is string => !!url && url.startsWith(`${DRIVE_UPLOAD}/files`);
 export const patchUrl = (id: string) => `${DRIVE_API}/files/${encodeURIComponent(id)}?${new URLSearchParams({ fields: FILE_FIELDS, ...ALL_DRIVES })}`;
 export const folderCreateUrl = () => `${DRIVE_API}/files?${new URLSearchParams({ fields: FILE_FIELDS, ...ALL_DRIVES })}`;
 export const ABOUT_URL = `${DRIVE_API}/about?fields=user(displayName,emailAddress)`;

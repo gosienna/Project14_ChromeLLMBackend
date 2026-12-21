@@ -2,7 +2,7 @@
 // what it would use. Pure: read from the workflow alone (the review adds backend readiness).
 
 import { ALL_SITES, effectiveMatches } from "../../shared/page-blocks";
-import type { Workflow } from "./model";
+import { allFiles, totalFileBytes, type Workflow } from "./model";
 import { backendsUsed, toolsUsed } from "./portable";
 
 export interface InstallSummary {
@@ -19,6 +19,8 @@ export interface InstallSummary {
   pageBlocks: Array<{ title: string; sites: string[]; everySite: boolean }>;
   /** Module-bank libraries it uses (references only: code isn't in the file). */
   modules: string[];
+  /** Binary files that came with it. */
+  files: { count: number; bytes: number };
 }
 
 export function installSummary(wf: Workflow): InstallSummary {
@@ -34,5 +36,6 @@ export function installSummary(wf: Workflow): InstallSummary {
       return { title: b.title, sites, everySite: ALL_SITES.every((p) => sites.includes(p)) };
     }),
     modules: (wf.modules ?? []).map((m) => (m.version ? `${m.name} ${m.version}` : m.name)),
+    files: { count: allFiles(wf).length, bytes: totalFileBytes(wf) },
   };
 }

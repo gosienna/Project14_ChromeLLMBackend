@@ -12,7 +12,6 @@ import {
   emptyDriveState,
   FOLDER_MIME,
   isFolder,
-  MAX_DOWNLOAD,
   MAX_HOSTS,
   parseDriveState,
   parseFolderLink,
@@ -27,9 +26,10 @@ import {
   type DriveState,
   type RepoEntry,
 } from "../../shared/drive";
-import { contentKey, exportWorkflow, importWorkflow } from "../workflow/portable";
+import { collectFiles, saveImported } from "../workflow/data-files";
+import { contentKey, exportWorkflow, importApp } from "../workflow/portable";
 import { allFiles, type DriveLink, type Workflow } from "../workflow/model";
-import { deleteFileBlobs, getWorkflow, listWorkflows, saveMerged, saveWorkflow } from "../workflow/store";
+import { deleteFileBlobs, getWorkflow, listWorkflows, saveMerged } from "../workflow/store";
 import { drive, DriveError, type DriveAccount } from "./client";
 
 declare const __DRIVE_HOSTS__: string;
@@ -166,10 +166,9 @@ export async function linkedWorkflow(fileId: string): Promise<Workflow | undefin
   return (await listWorkflows()).find((w) => w.drive?.fileId === fileId);
 }
 
-/** A file's text, refusing files too large to be a workflow. */
+/** A file's text. */
 async function fetchText(file: DriveFile): Promise<string> {
   if (isFolder(file)) throw new DriveError("That's a folder, not an app file.", 0);
-  if ((file.size ?? 0) > MAX_DOWNLOAD) throw new DriveError(`"${file.name}" is too large to be an app file.`, 0);
   return drive().download(file.id, scopesFor(await loadState()));
 }
 
@@ -186,10 +185,12 @@ export async function summary(file: DriveFile): Promise<string> {
 
 /**
  * A fingerprint of what a workflow carries in its file (exportWorkflow, without the canvas view):
- * stored on its Drive link at each pull and upload, so a later change here shows as a local edit.
+ * plus which version of each binary file it has; stored on its Drive link at each pull and upload,
+ * so a later change here shows as a local edit.
  */
 export async function contentHash(wf: Workflow): Promise<string> {
-  const bytes = new TextEncoder().encode(contentKey(wf));
+  const files = allFiles(wf).map(({ file, scope }) => [scope, file.name, file.mime, file.size, file.updatedAt]);
+  const bytes = new TextEncoder().encode(contentKey(wf) + (files.length ? JSON.stringify(files) : ""));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return [...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -202,6 +203,18 @@ export async function editedHere(wf: Workflow): Promise<boolean> {
   return !wf.drive?.localHash || (await contentHash(wf)) !== wf.drive.localHash;
 }
 
+/**
+ * Whether the linked copy is the Drive file's current version. Not when the file carries binary
+ * files the copy lacks: extensions up to 1.1.4 dropped them on import, so the same version has to be
+ * pulled again. Told by size: the file is clearly larger than the copy without files would be.
+ */
+export function isCurrent(linked: Workflow, file: Pick<DriveFile, "md5" | "size">): boolean {
+  if (changedSince(file.md5, linked.drive?.md5)) return false;
+  if (allFiles(linked).length || file.size === undefined) return true;
+  const text = new TextEncoder().encode(JSON.stringify(exportWorkflow(linked), null, 2)).length;
+  return file.size <= text * 1.1 + 200;
+}
+
 /** Where a pull came from, for the link (shown as the workflow's tag). */
 export interface PullSource {
   where: DriveLink["where"];
@@ -212,8 +225,9 @@ export interface PullSource {
 export type PullMode = "auto" | "replace" | "keep-both";
 
 export type PullResult =
-  | { status: "imported" | "replaced"; workflow: Workflow }
-  | { status: "kept-both"; workflow: Workflow; mine: Workflow }
+  // leftOut: files the app uses that the Drive file doesn't carry and this browser doesn't have.
+  | { status: "imported" | "replaced"; workflow: Workflow; leftOut: string[] }
+  | { status: "kept-both"; workflow: Workflow; mine: Workflow; leftOut: string[] }
   | { status: "up-to-date"; workflow: Workflow; edited: boolean }
   | { status: "conflict"; workflow: Workflow; remote: DriveFile };
 
@@ -231,9 +245,10 @@ async function linkFor(file: DriveFile, source: PullSource, wf: Workflow): Promi
 /**
  * Bring a Drive workflow into this browser. Not linked here yet: a new workflow. Linked to a local
  * workflow:
- * - the file is the version this browser last saw: nothing changes (`up-to-date`);
- * - it changed and the local copy didn't: the local copy takes the file's content (same id; its
- *   global files stay, block files go, since exports carry none);
+ * - the file is the version this browser last saw (isCurrent): nothing changes (`up-to-date`);
+ * - it changed and the local copy didn't: the local copy takes the file's content (same id).
+ *   Binary files the file carries replace the local ones; when it carries none, the local ones stay
+ *   (a block's, while one block here and one there have its title);
  * - both changed: `conflict` (mode "auto"), and the caller asks the user: "replace" (their edits
  *   go) or "keep-both" (their copy stays, unlinked and renamed "… (my edits)"; the file comes in
  *   as a new linked workflow).
@@ -241,22 +256,36 @@ async function linkFor(file: DriveFile, source: PullSource, wf: Workflow): Promi
  */
 export async function pull(file: DriveFile, source: PullSource, mode: PullMode = "auto"): Promise<PullResult> {
   const linked = await linkedWorkflow(file.id);
-  if (linked && !changedSince(file.md5, linked.drive?.md5)) return { status: "up-to-date", workflow: linked, edited: await editedHere(linked) };
+  if (linked && isCurrent(linked, file)) return { status: "up-to-date", workflow: linked, edited: await editedHere(linked) };
   if (linked && mode === "auto" && (await editedHere(linked))) return { status: "conflict", workflow: linked, remote: file };
-  const imported = importWorkflow(await fetchText(file));
+  const { workflow: imported, blobs, leftOut } = importApp(await fetchText(file));
   if (!linked || mode === "keep-both") {
     imported.drive = await linkFor(file, source, imported);
-    const workflow = await saveWorkflow(imported);
-    if (!linked) return { status: "imported", workflow };
+    const workflow = await saveImported({ workflow: imported, blobs });
+    if (!linked) return { status: "imported", workflow, leftOut };
     // The user's edited copy: no longer linked, so later pulls and uploads leave it alone.
     const mine = await saveMerged(structuredClone(linked), { ...linked, name: `${linked.name} (my edits)`.slice(0, 200), drive: undefined });
-    return { status: "kept-both", workflow, mine };
+    return { status: "kept-both", workflow, mine, leftOut };
   }
-  const blockFiles = allFiles(linked).filter((f) => f.scope !== "global").map((f) => f.file.id);
-  const replaced: Workflow = { ...imported, id: linked.id, createdAt: linked.createdAt, ...(linked.files?.length ? { files: linked.files } : {}), untrusted: true };
+  const replaced: Workflow = { ...imported, id: linked.id, createdAt: linked.createdAt, untrusted: true };
+  if (!blobs.size) {
+    if (linked.files?.length) replaced.files = linked.files;
+    const only = (wf: Workflow, title: string) => {
+      const same = wf.blocks.filter((b) => b.title === title);
+      return same.length === 1 ? same[0] : undefined;
+    };
+    for (const b of replaced.blocks) {
+      const files = only(replaced, b.title) && only(linked, b.title)?.files;
+      if (files?.length) b.files = files;
+    }
+  }
   replaced.drive = await linkFor(file, source, replaced);
-  if (blockFiles.length) await deleteFileBlobs(linked.id, blockFiles);
-  return { status: "replaced", workflow: await saveWorkflow(replaced) };
+  const workflow = await saveImported({ workflow: replaced, blobs });
+  // Only once the new version is saved: the bytes nothing names any more.
+  const kept = allFiles(replaced);
+  const gone = allFiles(linked).map((f) => f.file.id).filter((id) => !kept.some((k) => k.file.id === id));
+  if (gone.length) await deleteFileBlobs(linked.id, gone);
+  return { status: "replaced", workflow, leftOut: leftOut.filter((n) => !kept.some((k) => k.file.name === n)) };
 }
 
 /**
@@ -299,13 +328,14 @@ export type UploadResult = { status: "created" | "updated"; file: DriveFile } | 
 /**
  * Upload a workflow to a folder. When it is already linked to a file in that folder, that file is
  * updated, unless it changed in Drive since this browser last saw it: then `conflict`, and the
- * caller asks the user to overwrite or keep both ("new").
+ * caller asks the user to overwrite or keep both ("new"). `includeFiles`: its binary files go along
+ * (the user's answer, export-dialog.ts).
  */
-export async function upload(workflowId: string, folderId: string, where: DriveLink["where"], mode: UploadMode = "auto"): Promise<UploadResult> {
+export async function upload(workflowId: string, folderId: string, where: DriveLink["where"], mode: UploadMode = "auto", includeFiles = false): Promise<UploadResult> {
   const wf = await getWorkflow(workflowId);
   if (!wf) throw new DriveError("That app no longer exists.", 0);
   const scopes = scopesFor(await loadState());
-  const content = JSON.stringify(exportWorkflow(wf), null, 2);
+  const content = JSON.stringify(exportWorkflow(wf, includeFiles ? await collectFiles(wf, allFiles(wf).map((f) => f.file)) : undefined), null, 2);
   const link = wf.drive && wf.drive.where === where && (wf.drive.folderId ?? folderId) === folderId ? wf.drive : undefined;
   let file: DriveFile | undefined;
   let status: "created" | "updated" = "created";

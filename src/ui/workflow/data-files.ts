@@ -2,44 +2,12 @@
 // Blobs, guessing types, and save/read/delete over the model's metadata plus store.ts's bytes.
 // Used by the runtime (api.files, workflowApi.files), the Data tab and the file tools.
 
+import { base64Bytes, bytesToBase64, guessMime } from "./file-bytes";
 import { removeFileMeta, resolveFile, scopeFiles, upsertFileMeta, type FileMeta, type Scope, type Workflow } from "./model";
-import { deleteFileBlobs, getFileBlob, putFileBlob } from "./store";
+import type { ImportedApp } from "./portable";
+import { deleteFileBlobs, getFileBlob, putFileBlob, saveWorkflow } from "./store";
 
-const EXT_MIME: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  avif: "image/avif",
-  bmp: "image/bmp",
-  svg: "image/svg+xml",
-  ico: "image/x-icon",
-  mp3: "audio/mpeg",
-  wav: "audio/wav",
-  ogg: "audio/ogg",
-  m4a: "audio/mp4",
-  flac: "audio/flac",
-  webm: "video/webm",
-  mp4: "video/mp4",
-  mov: "video/quicktime",
-  pdf: "application/pdf",
-  json: "application/json",
-  csv: "text/csv",
-  txt: "text/plain",
-  md: "text/markdown",
-  html: "text/html",
-  xml: "application/xml",
-  zip: "application/zip",
-};
-
-/** The file's type: what the data says, else by the name's extension, else octet-stream. */
-export function guessMime(name: string, given?: string): string {
-  const g = given?.trim().toLowerCase();
-  if (g && /^[\w.+-]+\/[\w.+-]+$/.test(g)) return g;
-  const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
-  return (ext && EXT_MIME[ext]) || "application/octet-stream";
-}
+export { base64Bytes, bytesToBase64, formatBytes, guessMime } from "./file-bytes";
 
 /** An uploaded file's name as a component-style name: invalid characters become "_", the extension is kept. */
 export function fileNameFor(raw: string): string {
@@ -53,16 +21,6 @@ export function fileNameFor(raw: string): string {
 }
 
 export const isImage = (mime: string) => mime.startsWith("image/");
-
-/** Bytes of a base64 string (standard or URL-safe, whitespace ignored). Throws if it isn't base64. */
-export function base64Bytes(b64: string): Uint8Array {
-  const clean = b64.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
-  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new Error("The data is not base64 or a data: URL");
-  const bin = atob(clean);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
 
 /**
  * A Blob from what a script, app or tool passes: a Blob, an ArrayBuffer, a typed array, a `data:`
@@ -84,13 +42,6 @@ export function toBlob(data: unknown, mime?: string): Blob {
   throw new Error("File data must be a Blob, bytes, a data: URL or base64 text");
 }
 
-/** Base64 of bytes, in chunks (String.fromCharCode can't take millions of arguments). */
-export function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
 /** PNG, JPEG, GIF or WebP from the first bytes, or null. */
 export function sniffImageMime(b: Uint8Array): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null {
   const at = (i: number, ...xs: number[]) => xs.every((x, k) => b[i + k] === x);
@@ -109,8 +60,6 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
     r.readAsDataURL(blob);
   });
 }
-
-export const formatBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 /** What scripts, apps and the model see about a file. */
 export function describeFile(f: FileMeta, scope: Scope) {
@@ -155,4 +104,36 @@ export async function deleteFile(wf: Workflow, scope: Scope, name: string, commi
   removeFileMeta(wf, found.scope, name);
   commit();
   await deleteFileBlobs(wf.id, [found.file.id]);
+}
+
+/** The bytes of some of a workflow's files as base64, by file id: what an export carries. */
+export async function collectFiles(wf: Workflow, files: FileMeta[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const f of files) {
+    const blob = await getFileBlob(wf.id, f.id);
+    if (!blob) throw new Error(`The bytes of "${f.name}" are missing. Add the file again, or leave files out.`);
+    out.set(f.id, bytesToBase64(new Uint8Array(await blob.arrayBuffer())));
+  }
+  return out;
+}
+
+/** Store imported files' bytes under a workflow, all or none. */
+export async function putBlobs(wfId: string, blobs: ReadonlyMap<string, Blob>): Promise<void> {
+  try {
+    for (const [id, blob] of blobs) await putFileBlob(wfId, id, blob);
+  } catch (e) {
+    await deleteFileBlobs(wfId, [...blobs.keys()]).catch(() => {});
+    throw e;
+  }
+}
+
+/** Save an imported app: its files' bytes, then the app. A failed save leaves no bytes behind. */
+export async function saveImported({ workflow, blobs }: Pick<ImportedApp, "workflow" | "blobs">): Promise<Workflow> {
+  await putBlobs(workflow.id, blobs);
+  try {
+    return await saveWorkflow(workflow);
+  } catch (e) {
+    await deleteFileBlobs(workflow.id, [...blobs.keys()]).catch(() => {});
+    throw e;
+  }
 }

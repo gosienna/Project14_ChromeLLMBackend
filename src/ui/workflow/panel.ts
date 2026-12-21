@@ -714,7 +714,7 @@ export class SidePanel {
         h("span", { class: "pg-spacer" }),
         picker,
         h("button", { type: "button", onclick: () => picker.click() }, "Upload files")),
-      h("p", { class: "small muted" }, "Images, audio, PDFs or any other data, up to 25 MB each. Blocks save them with api.files.save() and read them with api.files. Exports leave files out."),
+      h("p", { class: "small muted" }, "Images, audio, PDFs or any other data, up to 25 MB each. Blocks save them with api.files.save() and read them with api.files. Exports ask whether to include them."),
       previewed ? this.filePreview(previewed.file, previewed.scope) : "",
       own.length ? h("ul", { class: "wf-file-grid" }, ...own.map((f) => this.fileCard(f, scope))) : h("p", { class: "small muted" }, "No files yet."),
       inherited.length ? h("details", { class: "wf-inherited", open: true },

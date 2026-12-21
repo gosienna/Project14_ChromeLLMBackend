@@ -634,3 +634,17 @@ Plan: `docs/2026-12-20-2222-one-simple-ui.md`.
 - Figures: `architecture.svg` (side panel nav, options with This site and the Google account, Chat, Build → Skills / Drive), re-rendered and checked.
 - Tests: `e2e/apps.spec.ts` (nav and gear; Drive tiles with the chip: Not signed in → Sign in → Signed in as → Get → review → run → Update → Sign out; the review's inline setup; the Add box folded), `e2e/playground.spec.ts` (every provider listed; the setup bar; Send and Enter wait; back to local, it sends), plus `sidepanel`, `skills`, `drive`, `playground-tools` updated to the new nav and the Advanced fold.
 - **Store build needs `store.clientId`** in `drive.config.json` (the OAuth client registered to `chhoefopddonlgkjdgcgkdmiofkpjmof`). Without it, My apps shows local apps only, with one line saying shared apps aren't available in this build, and no chip.
+
+## Exports carry an app's binary files — done (unit + e2e tested)
+
+Plan: `docs/2026-12-21-1644-include-files-in-exports.md`.
+
+- **Why:** `capybara-buddy` loaded from Drive showed no capybara: its export had no sprite sheets.
+- **App files carry files.** Export, Export block and Drive uploads of an app with binary files ask first (`export-dialog.ts`: names, sizes, **Include files** on by default). The bytes go as base64 in `requires.files`; `version` stays 2 and nothing else in the file changes, so 1.1.4 still loads new exports, without the files. Import restores them with new ids, under the usual limits (25 MB per file, 200 per scope, 250 MB per app).
+- **Files left out are named** in the install review, the Drive status line and after a block import. This works for older exports too (read from the summary).
+- **No size cap** on downloading or importing an app file (it was 20 MB); an app's code and text stay under 20 MB. 1.1.4 still refuses files over 20 MB from Drive or a link, and about 30 MB from disk.
+- **Drive:** uploads over 5 MB use a resumable session. An update replaces local files with the ones it carries, and keeps the local ones when it carries none. A changed file counts as a local edit, so an app with files linked before this change asks once on its next update.
+- **After updating from 1.1.4:** a linked app that 1.1.4 imported without its files shows **Update** and pulls the same Drive version again (`library.ts` `isCurrent`, told by the file's size).
+- **CLI:** `pack` includes files (`--no-files` leaves them out), `unpack` writes them.
+- Tests: `test/workflow-files.test.ts`, `test/drive-files.test.ts`, `test/drive.test.ts` (resumable), `e2e/app-files.spec.ts`. Checked by hand: five real apps packed and unpacked byte for byte, and `capybara-buddy` drawn on a page from its packed file, limited to localhost.
+- Not yet verified: a real Google Drive upload over 5 MB.

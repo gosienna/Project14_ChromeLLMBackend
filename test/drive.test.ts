@@ -227,6 +227,33 @@ describe("GoogleDrive client", () => {
     expect(String(calls[0].init?.body)).toContain(`"parents":["${ID}0"]`);
   });
 
+  it("sends more than 5 MB through a resumable session, for new files and updates", async () => {
+    const big = "x".repeat(5_000_001);
+    const session = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=abc";
+    const start = () => new Response(null, { status: 200, headers: { Location: session } });
+    const done = json({ id: ID, name: "x.workflow.json", mimeType: "application/json", md5Checksum: "m" });
+    stub([start, done, start, done]);
+    expect((await new GoogleDrive().create(`${ID}0`, "x.workflow.json", big, [SCOPE_FILE])).md5).toBe("m");
+    expect(calls[0].url).toContain("uploadType=resumable");
+    expect(calls[0].init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0].init?.body))).toMatchObject({ name: "x.workflow.json", parents: [`${ID}0`] });
+    expect((calls[0].init?.headers as Record<string, string>)["X-Upload-Content-Length"]).toBe("5000001");
+    expect(calls[1]).toMatchObject({ url: session, init: { method: "PUT" } });
+    expect((calls[1].init?.body as Blob).size).toBe(5_000_001);
+    await new GoogleDrive().update(ID, big, [SCOPE_FILE]);
+    expect(calls[2].init?.method).toBe("PATCH");
+    expect(calls[2].url).toContain(`/files/${ID}?`);
+    expect(calls[3].init?.method).toBe("PUT");
+  });
+
+  it("sends nothing to an upload address that isn't Google's", async () => {
+    for (const Location of ["https://evil.example/upload/drive/v3/files", "https://www.googleapis.com.evil.example/upload/drive/v3/files"]) {
+      stub([() => new Response(null, { status: 200, headers: { Location } })]);
+      await expect(new GoogleDrive().update(ID, "x".repeat(5_000_001), [SCOPE_FILE])).rejects.toThrow("didn't start the upload");
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   it("refuses to connect without an OAuth client in the manifest", async () => {
     stub([]);
     vi.stubGlobal("chrome", { runtime: { getManifest: () => ({}) } });

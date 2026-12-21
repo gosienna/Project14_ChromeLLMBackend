@@ -72,7 +72,7 @@ export async function driveApps(workflows: Workflow[]): Promise<DriveApps> {
       truncated ||= r.truncated;
       for (const entry of r.entries) {
         const linked = workflows.find((w) => w.drive?.fileId === entry.id);
-        apps.push({ entry, host, linked, upToDate: !!linked && !!entry.md5 && linked.drive?.md5 === entry.md5 });
+        apps.push({ entry, host, linked, upToDate: !!linked && lib.isCurrent(linked, entry) });
       }
     } catch (e) {
       errors.push(`${host.name}: ${e instanceof Error ? e.message : String(e)}`);
@@ -113,7 +113,7 @@ export async function getDriveApp(app: DriveApp, opts: GetOptions, mode: lib.Pul
     return null;
   }
   // An update of an app that was already installed stays installed only if the review says so.
-  const choice = await reviewWorkflow(r.workflow);
+  const choice = await reviewWorkflow(r.workflow, r.leftOut);
   await opts.changed();
   if (choice === "installed") {
     opts.say(`Installed "${r.workflow.name}".`);

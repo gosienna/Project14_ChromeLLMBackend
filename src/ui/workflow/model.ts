@@ -625,15 +625,24 @@ export function addBlock(wf: Workflow, init: { title?: string; instruction?: str
 
 /**
  * Adds the blocks of a block file: after the last block (not linked to it), plus the globals and
- * global variables it carried whose names are free; existing ones are kept. The imported code
+ * global variables and files it carried whose names are free; existing ones are kept. The imported code
  * hasn't been reviewed, so the whole workflow is untrusted again until the user allows scripts.
  */
 export function insertImportedBlocks(
   wf: Workflow,
-  imported: { blocks: Block[]; edges: Edge[]; globals: Component[]; vars: Variable[] },
+  imported: { blocks: Block[]; edges: Edge[]; globals: Component[]; vars: Variable[]; files?: FileMeta[] },
   position?: { x: number; y: number },
-): { blocks: Block[]; addedGlobals: string[]; skippedGlobals: string[]; addedVars: string[]; skippedVars: string[] } {
+): { blocks: Block[]; addedGlobals: string[]; skippedGlobals: string[]; addedVars: string[]; skippedVars: string[]; addedFiles: FileMeta[]; skippedFiles: FileMeta[] } {
   if (wf.blocks.length + imported.blocks.length > LIMITS.blocks) throw new Error(`An app holds at most ${LIMITS.blocks} blocks`);
+  // Global files whose names are free; the limit is checked before anything changes.
+  const addedFiles: FileMeta[] = [];
+  const skippedFiles: FileMeta[] = [];
+  for (const f of imported.files ?? []) {
+    const taken = (wf.files ?? []).some((x) => x.name === f.name) || (wf.files?.length ?? 0) + addedFiles.length >= LIMITS.filesPerScope;
+    (taken ? skippedFiles : addedFiles).push(f);
+  }
+  const newBytes = [...addedFiles, ...imported.blocks.flatMap((b) => b.files ?? [])].reduce((n, f) => n + f.size, 0);
+  if (newBytes && totalFileBytes(wf) + newBytes > LIMITS.workflowFileBytes) throw new Error(`An app's files are at most ${LIMITS.workflowFileBytes / 1_000_000} MB in all`);
   const last = wf.blocks.at(-1);
   const origin = position ?? (last ? { x: last.position.x + 320, y: last.position.y } : { x: 360, y: 80 });
   // Keep the imported blocks' layout relative to the first one.
@@ -659,10 +668,11 @@ export function insertImportedBlocks(
     }
   }
   if (wf.vars && !wf.vars.length) delete wf.vars;
+  if (addedFiles.length) (wf.files ??= []).push(...addedFiles);
   wf.blocks.push(...blocks);
   wf.edges.push(...imported.edges);
   wf.untrusted = true;
-  return { blocks, addedGlobals, skippedGlobals, addedVars, skippedVars };
+  return { blocks, addedGlobals, skippedGlobals, addedVars, skippedVars, addedFiles, skippedFiles };
 }
 
 export function removeBlock(wf: Workflow, id: string): void {

@@ -19,7 +19,7 @@ import { describeWorkflow, type WorkflowHost } from "../tools/workflow";
 import { FrameLayer } from "./blocks";
 import { Canvas, type NodeInfo } from "./canvas";
 import { WorkflowChat } from "./chat";
-import { deleteFile } from "./data-files";
+import { deleteFile, putBlobs } from "./data-files";
 import { downloadBlock, downloadWorkflow, readBlockFile } from "./files";
 import { IoCard } from "./io-card";
 import {
@@ -716,11 +716,7 @@ const panel = new SidePanel(
       panel.scopeChanged();
     },
     exportBlock: (blockId) => {
-      try {
-        downloadBlock(wf, blockId);
-      } catch (e) {
-        panel.flash((e as Error).message, true);
-      }
+      downloadBlock(wf, blockId).catch((e: Error) => panel.flash(e.message, true));
     },
     logs: (blockId) => liveLogs.get(blockId) ?? [],
     runTests: (s) => runTests({ scope: s }),
@@ -764,14 +760,26 @@ const blockInput = h("input", { type: "file", accept: ".json,application/json", 
   if (!file) return;
   try {
     const imported = await readBlockFile(file);
-    const r = insertImportedBlocks(wf, imported);
+    // The files' bytes first, so a block never names a file that isn't stored.
+    await putBlobs(wf.id, imported.blobs);
+    let r: ReturnType<typeof insertImportedBlocks>;
+    try {
+      r = insertImportedBlocks(wf, imported);
+    } catch (e) {
+      await deleteFileBlobs(wf.id, [...imported.blobs.keys()]);
+      throw e;
+    }
     commit();
+    if (r.skippedFiles.length) await deleteFileBlobs(wf.id, r.skippedFiles.map((f) => f.id));
     select(r.blocks[0].id);
     const parts = [`Imported ${r.blocks.length > 1 ? `${r.blocks.length} blocks` : `block "${r.blocks[0].title}"`}.`];
     if (r.addedGlobals.length) parts.push(`Added globals: ${r.addedGlobals.join(", ")}.`);
     if (r.skippedGlobals.length) parts.push(`Kept existing globals: ${r.skippedGlobals.join(", ")}.`);
     if (r.addedVars.length) parts.push(`Added variables: ${r.addedVars.join(", ")}.`);
     if (r.skippedVars.length) parts.push(`Kept existing variables: ${r.skippedVars.join(", ")}.`);
+    if (r.addedFiles.length) parts.push(`Added global files: ${r.addedFiles.map((f) => f.name).join(", ")}.`);
+    if (r.skippedFiles.length) parts.push(`Kept existing files: ${r.skippedFiles.map((f) => f.name).join(", ")}.`);
+    if (imported.leftOut.length) parts.push(`Its file left these out, so add them on the Data tab if it needs them: ${imported.leftOut.join(", ")}.`);
     parts.push("Review its code, then click Allow scripts on the Run tab.");
     panel.flash(parts.join(" "));
     // The backends it names that can't run here: turn them on, or use defaults.
@@ -873,7 +881,7 @@ async function start() {
       h("span", { class: "pg-spacer" }),
       h("button", { type: "button", title: "Add a block from a .block.json file", onclick: () => blockInput.click() }, "Import block…"),
       blockInput,
-      h("button", { type: "button", onclick: () => downloadWorkflow(wf) }, "Export"),
+      h("button", { type: "button", onclick: () => void downloadWorkflow(wf).catch((e: Error) => flash(e.message, true)) }, "Export"),
       runBtn,
       stopBtn,
       inPanel() ? h("button", { type: "button", title: "The Chrome side panel can't be widened from here: move this app to a window the size of the screen. Running blocks start again there.", onclick: () => void openInWindow() }, "⤢ Open in window") : null,

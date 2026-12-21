@@ -1,7 +1,9 @@
 // Download and read workflow and block files in the extension's pages.
 
-import type { Workflow } from "./model";
-import { exportBlock, exportWorkflow, fileName, importBlock, importWorkflow, blockFileName, type ImportedBlock } from "./portable";
+import { collectFiles } from "./data-files";
+import { askIncludeFiles } from "./export-dialog";
+import { allFiles, type FileMeta, type Workflow } from "./model";
+import { exportBlock, exportWorkflow, fileName, importBlock, blockFileName, type ImportedBlock } from "./portable";
 
 function download(name: string, json: unknown) {
   const blob = new Blob([JSON.stringify(json, null, 2)], { type: "application/json" });
@@ -15,18 +17,22 @@ function download(name: string, json: unknown) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function downloadWorkflow(wf: Workflow) {
-  download(fileName(wf), exportWorkflow(wf));
+/** Download the app; one with files asks first whether to include them. */
+export async function downloadWorkflow(wf: Workflow): Promise<void> {
+  const files = allFiles(wf).map((f) => f.file);
+  const include = await askIncludeFiles(wf.name, files, "Export");
+  if (include === null) return;
+  download(fileName(wf), exportWorkflow(wf, include ? await collectFiles(wf, files) : undefined));
 }
 
-export function downloadBlock(wf: Workflow, blockId: string) {
+/** Download one block; its files and the app's global ones go along if the user says so. */
+export async function downloadBlock(wf: Workflow, blockId: string): Promise<void> {
   const block = wf.blocks.find((s) => s.id === blockId);
   if (!block) throw new Error("No such block");
-  download(blockFileName(block), exportBlock(wf, blockId));
-}
-
-export async function readWorkflowFile(file: File): Promise<Workflow> {
-  return importWorkflow(await file.text());
+  const files: FileMeta[] = [...(wf.files ?? []), ...(block.files ?? [])];
+  const include = await askIncludeFiles(block.title, files, "Export");
+  if (include === null) return;
+  download(blockFileName(block), exportBlock(wf, blockId, include ? await collectFiles(wf, files) : undefined));
 }
 
 export async function readBlockFile(file: File): Promise<ImportedBlock> {

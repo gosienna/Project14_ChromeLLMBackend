@@ -2,6 +2,7 @@
 // when a pull or an upload meets changes on both sides. No modal dialogs.
 
 import { h } from "../dom";
+import { leftOutText } from "../workflow/portable";
 import type { PullResult } from "./library";
 
 export interface Choice {
@@ -22,7 +23,8 @@ export const conflictText = (name: string, modifiedBy?: string) =>
 
 /** What a finished pull did, for the status line. */
 export function pullMessage(r: Exclude<PullResult, { status: "conflict" }>): string {
-  const allow = "Its scripts run only after you review them and click Allow scripts.";
+  const missing = r.status !== "up-to-date" && r.leftOut.length ? ` ${leftOutText(r.leftOut)}` : "";
+  const allow = `Its scripts run only after you review them and click Allow scripts.${missing}`;
   switch (r.status) {
     case "up-to-date":
       return `"${r.workflow.name}" is up to date with Drive${r.edited ? " (you have changes here that aren't in Drive)" : ""}.`;

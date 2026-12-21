@@ -566,6 +566,7 @@ button.small-btn { padding: 3px 8px; font-size: 12px; }
 .wf-app-icon { font-size: 18px; }
 .apps-page-block { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .apps-page-block p { margin: 0; overflow-wrap: anywhere; }
+.wf-export-files { max-height: 30vh; overflow: auto; }
 .wf-review-setup p { margin: 0; }
 .wf-review-setup-row { gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 .wf-review-setup-row code { overflow-wrap: anywhere; }

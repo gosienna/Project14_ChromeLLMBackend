@@ -1,7 +1,10 @@
 // The portable, shareable workflow file (`<name>.workflow.json`): the workflow's blocks,
 // components and layout, a generated Markdown summary, and what it needs (backends, tools).
-// Never keys or settings: backends are named by id only. Files (binary data) are left out; the
-// summary lists them so the recipient knows what to add again. Variables travel as definitions
+// Never keys or settings: backends are named by id only. Files (binary data) travel in base64 under
+// `requires.files` when the user includes them, else the summary lists them so the recipient knows
+// what is missing. They sit there, not in `workflow`, because extensions up to 1.1.4 refuse unknown
+// fields everywhere else but never look inside `requires`: they still load the app, without its
+// files. Keep new optional data out of the strict parts for the same reason. Variables travel as definitions
 // (name, kind, I/O, type, initial value, description), never their current values. Import is
 // strict and always yields an untrusted copy with fresh ids. A block file (`<title>.block.json`)
 // carries one block plus the workflow's globals; importing it into a workflow locks that workflow
@@ -9,7 +12,8 @@
 
 import { checkPageConfig, describeMatches } from "../../shared/page-blocks";
 import { checkLlmRoles, visibleLlmRoles, type LlmRoles } from "./model";
-import { BLOCK_MODES, BLOCK_UIS, blockEntry, clampUiSize, isBlockLocation, isRunLocation, blockMode, checkVarValue, COMPONENT_KINDS, LIMITS, migrate, newId, runOrder, typeError, validateContent, validateName, VAR_IOS, VAR_TYPES, VARIABLE_KINDS, type Block, type BlockMode, type BlockUi, type Component, type ComponentKind, type Edge, type FileMeta, type ModuleRef, type Variable, type VariableKind, type VarIo, type VarType, type Workflow } from "./model";
+import { BLOCK_MODES, BLOCK_UIS, blockEntry, clampUiSize, isBlockLocation, isRunLocation, blockMode, allFiles, checkSize, checkVarValue, COMPONENT_KINDS, GLOBAL, LIMITS, migrate, newId, runOrder, scopeFiles, typeError, upsertFileMeta, validateContent, validateName, VAR_IOS, VAR_TYPES, VARIABLE_KINDS, type Block, type BlockMode, type BlockUi, type Component, type ComponentKind, type Edge, type FileMeta, type ModuleRef, type Variable, type VariableKind, type VarIo, type VarType, type Workflow } from "./model";
+import { base64Bytes } from "./file-bytes";
 import { MODULE_NAME } from "../../shared/modules";
 import { skillRefs } from "../../shared/skills";
 import { isAppIcon } from "./app-meta";
@@ -22,12 +26,38 @@ export const BLOCK_VERSION = 2;
 /** Version 1 single-step files, still imported. */
 export const STEP_FORMAT_V1 = "agent-browser-toolkit/workflow-step";
 
+/** One of the app's binary files, as a file carries it. */
+export interface PortableFile {
+  /** "global", or the id (in this file) of the block it belongs to. */
+  scope: string;
+  name: string;
+  mime: string;
+  /** Base64. */
+  data: string;
+}
+
+export interface Requires {
+  backends: string[];
+  tools: string[];
+  files?: PortableFile[];
+}
+
+/** The bytes an export includes: base64 by file id. */
+export type FileData = ReadonlyMap<string, string>;
+
+/** A parsed app file: the app (untrusted), its files' bytes by file id, and files it says it left out. */
+export interface ImportedApp {
+  workflow: Workflow;
+  blobs: Map<string, Blob>;
+  leftOut: string[];
+}
+
 export interface WorkflowFile {
   format: typeof FORMAT;
   version: typeof VERSION;
   exportedAt: string;
   summary: string;
-  requires: { backends: string[]; tools: string[] };
+  requires: Requires;
   workflow: PortableWorkflow;
 }
 
@@ -36,7 +66,7 @@ export interface BlockFile {
   version: typeof BLOCK_VERSION;
   exportedAt: string;
   summary: string;
-  requires: { backends: string[]; tools: string[] };
+  requires: Requires;
   block: PortableBlock;
   globals: PortableComponent[];
   vars?: PortableVar[];
@@ -51,6 +81,12 @@ export interface ImportedBlock {
   edges: Edge[];
   globals: Component[];
   vars: Variable[];
+  /** The global files it carried. */
+  files: FileMeta[];
+  /** Bytes of its files (the blocks' and the global ones), by file id. */
+  blobs: Map<string, Blob>;
+  /** Files it says it left out. */
+  leftOut: string[];
 }
 
 type PortableComponent = Omit<Component, "id" | "updatedAt">;
@@ -89,7 +125,29 @@ function usesLlm(components: Component[]) {
   return components.some((c) => /api\.llm\(/.test(c.content));
 }
 
-export function summarize(wf: Workflow): string {
+const LEFT_OUT = "not included in this file";
+const INCLUDED = "included; needs a newer version of the extension to load";
+
+/** The files a file's summary lists as left out. */
+function leftOutFiles(summary: unknown): string[] {
+  if (typeof summary !== "string") return [];
+  const names = new Set<string>();
+  for (const line of summary.split("\n")) {
+    if (!line.startsWith(`**Global files (${LEFT_OUT}):**`) && !line.startsWith(`- Files (${LEFT_OUT}):`)) continue;
+    for (const m of line.matchAll(/`([A-Za-z_][\w.-]{0,63})` \([^()]*, \d+ bytes\)/g)) names.add(m[1]);
+  }
+  return [...names];
+}
+
+/** The warning for an app file without all its files. */
+export function leftOutText(names: string[]): string {
+  const some = names.slice(0, 5).join(", ");
+  return `This app file came without ${names.length === 1 ? "a file" : `${names.length} files`} the app uses (${some}${names.length > 5 ? ", …" : ""}), so it may not work fully. Ask its author to export it again with Include files on.`;
+}
+
+/** The app in words. `included`: the file carries the app's binary files. */
+export function summarize(wf: Workflow, included = false): string {
+  const filesNote = included ? INCLUDED : LEFT_OUT;
   const lines: string[] = [`# ${wf.name}`, ""];
   if (wf.description) lines.push(wf.description, "");
   let order: Block[];
@@ -101,7 +159,7 @@ export function summarize(wf: Workflow): string {
   const list = (cs: Component[]) => (cs.length ? cs.map((c) => `\`${c.name}\` (${c.kind}, ${c.content.length} chars)`).join(", ") : "none");
   const files = (fs: FileMeta[] | undefined) => (fs ?? []).map((f) => `\`${f.name}\` (${f.mime}, ${f.size} bytes)`).join(", ");
   lines.push(`**Global components:** ${list(wf.globals)}`, "");
-  if (wf.files?.length) lines.push(`**Global files (not included in this file):** ${files(wf.files)}`, "");
+  if (wf.files?.length) lines.push(`**Global files (${filesNote}):** ${files(wf.files)}`, "");
   const vars = (vs: Variable[] | undefined) => (vs ?? []).map((v) => `\`${v.name}\` (${[v.io, v.type, v.kind].filter(Boolean).join(", ")}${v.description ? `: ${v.description}` : ""})`).join(", ");
   if (wf.vars?.length) lines.push(`**Global variables:** ${vars(wf.vars)}`, "");
   lines.push(`## Blocks (run order)`, "");
@@ -118,7 +176,7 @@ export function summarize(wf: Workflow): string {
     if (roles.length) lines.push(`- LLM roles: ${roles.map((r) => `${r.role} → ${r.id}`).join(", ")}`);
     lines.push(`- Components: ${list(s.components)}`);
     if (s.skills?.length) lines.push(`- Skills: ${s.skills.join(", ")}`);
-    if (s.files?.length) lines.push(`- Files (not included in this file): ${files(s.files)}`);
+    if (s.files?.length) lines.push(`- Files (${filesNote}): ${files(s.files)}`);
     if (s.vars?.length) lines.push(`- Variables: ${vars(s.vars)}`);
     lines.push("");
   });
@@ -153,7 +211,20 @@ function portableBlock({ id, title, instruction, position, backend, llms, mode, 
   };
 }
 
-export function exportWorkflow(wf: Workflow): WorkflowFile {
+/** `requires.files` for these files, when their bytes are given. */
+function portableFiles(list: Array<{ file: FileMeta; scope: string }>, data: FileData | undefined): { files?: PortableFile[] } {
+  if (!data || !list.length) return {};
+  return {
+    files: list.map(({ file, scope }) => {
+      const bytes = data.get(file.id);
+      if (bytes === undefined) throw new Error(`The bytes of "${file.name}" are missing`);
+      return { scope, name: file.name, mime: file.mime, data: bytes };
+    }),
+  };
+}
+
+/** The app as a file. `files`: the bytes of all its files, to include them. */
+export function exportWorkflow(wf: Workflow, files?: FileData): WorkflowFile {
   const workflow: PortableWorkflow = {
     name: wf.name,
     description: wf.description,
@@ -169,7 +240,7 @@ export function exportWorkflow(wf: Workflow): WorkflowFile {
     ...(wf.modules?.length ? { modules: wf.modules } : {}),
     ...(wf.app && (wf.app.icon || wf.app.mainBlock) ? { app: { ...(wf.app.icon ? { icon: wf.app.icon } : {}), ...(wf.app.mainBlock ? { mainBlock: wf.app.mainBlock } : {}) } } : {}),
   };
-  return { format: FORMAT, version: VERSION, exportedAt: new Date().toISOString(), summary: summarize(wf), requires: { backends: backendsUsed(wf), tools: toolsUsed(wf) }, workflow };
+  return { format: FORMAT, version: VERSION, exportedAt: new Date().toISOString(), summary: summarize(wf, !!files), requires: { backends: backendsUsed(wf), tools: toolsUsed(wf), ...portableFiles(allFiles(wf), files) }, workflow };
 }
 
 /**
@@ -181,8 +252,8 @@ export function contentKey(wf: Workflow): string {
   return JSON.stringify(rest);
 }
 
-/** One block, plus the workflow's global components and variables (the block's scripts may use them). */
-export function exportBlock(wf: Workflow, blockId: string): BlockFile {
+/** One block, plus the workflow's global components, variables and (with `files`) files, which the block's scripts may use. */
+export function exportBlock(wf: Workflow, blockId: string, files?: FileData): BlockFile {
   const block = wf.blocks.find((s) => s.id === blockId);
   if (!block) throw new Error("No such block");
   // The workflow's roles it inherits travel with it, as its own (a block file has no workflow).
@@ -190,7 +261,7 @@ export function exportBlock(wf: Workflow, blockId: string): BlockFile {
   const own: Block = roles.length ? { ...block, llms: Object.fromEntries(roles.map((r) => [r.role, r.id])) } : block;
   // Summarize as a one-block workflow so tools, backends and globals are listed the same way.
   const alone: Workflow = { ...wf, name: block.title, description: "", llms: undefined, blocks: [own], edges: [] };
-  const summary = summarize(alone).replace(
+  const summary = summarize(alone, !!files).replace(
     "Import this file in Chrome LLM platform → My apps → Add an app.",
     `A single block exported from the app "${wf.name}". Import it on an app canvas with Import block; globals are added only where the name is free.`,
   );
@@ -199,7 +270,7 @@ export function exportBlock(wf: Workflow, blockId: string): BlockFile {
     version: BLOCK_VERSION,
     exportedAt: new Date().toISOString(),
     summary,
-    requires: { backends: backendsUsed(alone), tools: toolsUsed(alone) },
+    requires: { backends: backendsUsed(alone), tools: toolsUsed(alone), ...portableFiles(allFiles(alone), files) },
     block: portableBlock(own),
     globals: wf.globals.map(portableComponent),
     ...portableVars(wf.vars),
@@ -416,8 +487,42 @@ function parseBlock(s: unknown, at: string, index: number, version: 1 | 2): { ol
   return { oldId, block };
 }
 
+/**
+ * Add the files a file carries (`requires.files`) to the parsed app, with new ids and the usual
+ * limits; returns their bytes. `ids` maps the file's block ids to the new ones.
+ */
+function attachFiles(requires: unknown, wf: Workflow, ids: ReadonlyMap<string, string>): Map<string, Blob> {
+  const blobs = new Map<string, Blob>();
+  const list = isObj(requires) ? requires.files : undefined;
+  if (list === undefined) return blobs;
+  if (!Array.isArray(list)) throw new Error("requires.files must be a list");
+  list.forEach((f, i) => {
+    const at = `files[${i}]`;
+    if (!isObj(f)) throw new Error(`${at} must be an object`);
+    only(f, ["scope", "name", "mime", "data"], at);
+    const nameError = validateName(f.name);
+    if (nameError) throw new Error(`${at}: ${nameError}`);
+    const name = f.name as string;
+    const scope = f.scope === "global" ? GLOBAL : ids.get(String(f.scope));
+    if (!scope) throw new Error(`${at} names a block that isn't in the file`);
+    if (scopeFiles(wf, scope).some((x) => x.name === name)) throw new Error(`${at}: "${name}" appears twice`);
+    if (typeof f.mime !== "string" || !/^[\w.+-]{1,100}\/[\w.+-]{1,100}$/.test(f.mime)) throw new Error(`${at}.mime is not a file type`);
+    if (typeof f.data !== "string") throw new Error(`${at}.data must be base64 text`);
+    // Before decoding: base64 is a third larger than the bytes.
+    if (f.data.length > LIMITS.fileBytes * 1.4) throw new Error(`${at}: a file is at most ${LIMITS.fileBytes / 1_000_000} MB`);
+    let bytes: Uint8Array;
+    try {
+      bytes = base64Bytes(f.data);
+    } catch {
+      throw new Error(`${at}.data is not base64`);
+    }
+    const meta = upsertFileMeta(wf, scope, name, f.mime, bytes.length);
+    blobs.set(meta.id, new Blob([bytes as unknown as BlobPart], { type: f.mime }));
+  });
+  return blobs;
+}
+
 function parseJson(text: string): unknown {
-  if (text.length > LIMITS.workflowBytes * 1.5) throw new Error("The file is larger than 20 MB");
   try {
     return JSON.parse(text);
   } catch {
@@ -433,17 +538,21 @@ export function importBlock(text: string): ImportedBlock {
   if (!isObj(raw) || (!v1 && raw.format !== BLOCK_FORMAT)) throw new Error("This is not a block file");
   if (v1 ? raw.version !== 1 : raw.version !== BLOCK_VERSION) throw new Error(`Block file version ${String(raw.version)} is not supported (expected ${BLOCK_VERSION})`);
   only(raw, ["format", "version", "exportedAt", "summary", "requires", v1 ? "step" : "block", "globals", "vars"], "the file");
-  const { block } = parseBlock(v1 ? raw.step : raw.block, v1 ? "step" : "block", 0, v1 ? 1 : 2);
+  const { oldId, block } = parseBlock(v1 ? raw.step : raw.block, v1 ? "step" : "block", 0, v1 ? 1 : 2);
   const globals = components(raw.globals ?? [], "globals");
   const vars = variables(raw.vars, "vars");
-  if (!v1) return { blocks: [block], edges: [], globals, vars };
+  const leftOut = leftOutFiles(raw.summary);
+  if (!v1) {
+    const holder: Workflow = { id: "", name: "", description: "", schema: 2, createdAt: 0, updatedAt: 0, view: { x: 0, y: 0, zoom: 1 }, globals: [], blocks: [block], edges: [] };
+    const blobs = attachFiles(raw.requires, holder, new Map([[oldId, block.id]]));
+    return { blocks: [block], edges: [], globals, vars, files: holder.files ?? [], blobs, leftOut };
+  }
   // Convert the step as a one-step workflow: it may become a script block and a UI block.
   const { entry, ...rest } = block;
   const wf = migrate({ id: "", name: "", description: "", schema: 1, createdAt: 0, updatedAt: 0, view: { x: 0, y: 0, zoom: 1 }, globals, steps: [{ ...rest, ...(entry ? { entry } : {}) }], edges: [] });
-  return { blocks: wf.blocks, edges: wf.edges, globals: wf.globals, vars };
+  return { blocks: wf.blocks, edges: wf.edges, globals: wf.globals, vars, files: [], blobs: new Map(), leftOut };
 }
 
-/** Parse a workflow file. Throws with a readable reason; the result is untrusted with new ids. */
 /** workflow.app: an icon and the block My apps opens (its id in the file, mapped to the new id). */
 function appMeta(v: unknown, ids: Map<string, string>): Workflow["app"] | undefined {
   if (v === undefined) return undefined;
@@ -459,7 +568,19 @@ function appMeta(v: unknown, ids: Map<string, string>): Workflow["app"] | undefi
   return Object.keys(out).length ? out : undefined;
 }
 
+/** Parse an app file without its files (importApp keeps them): for callers that handle bytes themselves. */
 export function importWorkflow(text: string): Workflow {
+  return parseApp(text).wf;
+}
+
+/** Parse an app file. Throws with a readable reason; the app is untrusted, with new ids. */
+export function importApp(text: string): ImportedApp {
+  const { wf, ids, raw } = parseApp(text);
+  const blobs = attachFiles(raw.requires, wf, ids);
+  return { workflow: wf, blobs, leftOut: leftOutFiles(raw.summary) };
+}
+
+function parseApp(text: string): { wf: Workflow; ids: Map<string, string>; raw: Record<string, unknown> } {
   const raw = parseJson(text);
   if (isObj(raw) && (raw.format === BLOCK_FORMAT || raw.format === STEP_FORMAT_V1)) throw new Error("This is a block file: open an app and use Import block");
   if (!isObj(raw) || raw.format !== FORMAT) throw new Error("This is not an app file");
@@ -522,5 +643,6 @@ export function importWorkflow(text: string): Workflow {
   };
   const wf: Workflow = version === 1 ? migrate({ ...base, schema: 1, steps: blocks }) : { ...base, schema: 2, blocks };
   runOrder(wf); // refuses loops
-  return wf;
+  checkSize(wf);
+  return { wf, ids, raw };
 }

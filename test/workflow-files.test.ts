@@ -7,6 +7,7 @@ import {
   allFiles,
   emptyWorkflow,
   GLOBAL,
+  insertImportedBlocks,
   LIMITS,
   moveFile,
   removeFileMeta,
@@ -18,7 +19,7 @@ import {
   visibleFiles,
   type Scope,
 } from "../src/ui/workflow/model";
-import { exportWorkflow, importWorkflow } from "../src/ui/workflow/portable";
+import { exportBlock, exportWorkflow, importApp, importBlock } from "../src/ui/workflow/portable";
 import { imageInput, llmInput } from "../src/ui/workflow/runtime";
 
 describe("workflow files: model", () => {
@@ -92,18 +93,97 @@ describe("workflow files: data", () => {
     expect(() => toBlob(42)).toThrow(/Blob/);
     expect([...base64Bytes("AQ-_")]).toEqual([1, 15, 191]);
   });
+});
 
-  it("leaves files out of exports but names them in the summary", () => {
+describe("workflow files: app files", () => {
+  const bytes = async (b: Blob | undefined) => [...new Uint8Array(await b!.arrayBuffer())];
+  function pics() {
     const wf = emptyWorkflow("Pics");
     const block = addBlock(wf, { title: "Shoot" });
-    upsertFileMeta(wf, GLOBAL, "logo.png", "image/png", 10);
-    upsertFileMeta(wf, block.id, "shot.png", "image/png", 20);
+    const logo = upsertFileMeta(wf, GLOBAL, "logo.png", "image/png", 3);
+    const shot = upsertFileMeta(wf, block.id, "shot.webp", "image/webp", 4);
+    const data = new Map([[logo.id, bytesToBase64(new Uint8Array([1, 2, 255]))], [shot.id, bytesToBase64(new Uint8Array([0, 9, 8, 7]))]]);
+    return { wf, block, logo, shot, data };
+  }
+
+  it("leaves files out unless given their bytes, and says which on import", () => {
+    const { wf } = pics();
     const file = exportWorkflow(wf);
-    expect(JSON.stringify(file.workflow)).not.toContain("shot.png");
-    expect(file.summary).toContain("**Global files (not included in this file):** `logo.png` (image/png, 10 bytes)");
-    expect(file.summary).toContain("Files (not included in this file): `shot.png`");
-    const back = importWorkflow(JSON.stringify(file));
-    expect(allFiles(back)).toEqual([]);
+    expect(JSON.stringify(file.workflow)).not.toContain("shot.webp");
+    expect(file.requires).toEqual({ backends: [], tools: [] });
+    expect(file.summary).toContain("**Global files (not included in this file):** `logo.png` (image/png, 3 bytes)");
+    expect(file.summary).toContain("Files (not included in this file): `shot.webp`");
+    const back = importApp(JSON.stringify(file));
+    expect(allFiles(back.workflow)).toEqual([]);
+    expect(back.leftOut).toEqual(["logo.png", "shot.webp"]);
+  });
+
+  it("carries files byte for byte, with new ids", async () => {
+    const { wf, data, logo } = pics();
+    const file = exportWorkflow(wf, data);
+    expect(file.summary).not.toContain("not included");
+    const back = importApp(JSON.stringify(file));
+    expect(back.leftOut).toEqual([]);
+    expect(back.workflow.untrusted).toBe(true);
+    const [g] = back.workflow.files!;
+    const [f] = back.workflow.blocks[0].files!;
+    expect(g).toMatchObject({ name: "logo.png", mime: "image/png", size: 3 });
+    expect(f).toMatchObject({ name: "shot.webp", mime: "image/webp", size: 4 });
+    expect(g.id).not.toBe(logo.id);
+    expect(await bytes(back.blobs.get(g.id))).toEqual([1, 2, 255]);
+    expect(await bytes(back.blobs.get(f.id))).toEqual([0, 9, 8, 7]);
+  });
+
+  it("changes nothing the 1.1.4 importer checks: files only add requires.files", () => {
+    const { wf, data, block } = pics();
+    const strict = (f: object) => {
+      const { requires: _r, summary: _s, exportedAt: _e, ...rest } = f as Record<string, unknown>;
+      return rest;
+    };
+    expect(strict(exportWorkflow(wf, data))).toEqual(strict(exportWorkflow(wf)));
+    expect(exportWorkflow(wf, data).version).toBe(2);
+    expect(strict(exportBlock(wf, block.id, data))).toEqual(strict(exportBlock(wf, block.id)));
+  });
+
+  it("refuses bad files", () => {
+    const { wf, data } = pics();
+    const good = exportWorkflow(wf, data);
+    const withFile = (patch: object, more: object[] = []) => () =>
+      importApp(JSON.stringify({ ...good, requires: { ...good.requires, files: [{ ...good.requires.files![0], ...patch }, ...more] } }));
+    expect(withFile({})).not.toThrow();
+    expect(withFile({ scope: "nope" })).toThrow(/isn't in the file/);
+    expect(withFile({ name: "../x" })).toThrow(/files\[0\]/);
+    expect(withFile({ data: "not base64!" })).toThrow(/not base64/);
+    expect(withFile({ data: "A" })).toThrow(/not base64/);
+    expect(withFile({ mime: "text/html;x" })).toThrow(/file type/);
+    expect(withFile({ extra: 1 })).toThrow(/Unknown field/);
+    expect(withFile({}, [good.requires.files![0]])).toThrow(/twice/);
+    expect(withFile({ data: "A".repeat(LIMITS.fileBytes * 1.4 + 4) })).toThrow(/at most 25 MB/);
+    expect(() => exportWorkflow(wf, new Map())).toThrow(/missing/);
+  });
+
+  it("imports an app file larger than the old 30 MB limit", () => {
+    const wf = emptyWorkflow("Big");
+    const big = bytesToBase64(new Uint8Array(13_000_000));
+    const data = new Map(["a.bin", "b.bin"].map((n) => [upsertFileMeta(wf, GLOBAL, n, "application/octet-stream", 13_000_000).id, big]));
+    const text = JSON.stringify(exportWorkflow(wf, data));
+    expect(text.length).toBeGreaterThan(30_000_000);
+    expect(totalFileBytes(importApp(text).workflow)).toBe(26_000_000);
+  }, 30_000);
+
+  it("a block file brings its files and the global ones whose names are free", async () => {
+    const { wf, block, data } = pics();
+    const imported = importBlock(JSON.stringify(exportBlock(wf, block.id, data)));
+    expect(imported.files.map((f) => f.name)).toEqual(["logo.png"]);
+    expect(await bytes(imported.blobs.get(imported.blocks[0].files![0].id))).toEqual([0, 9, 8, 7]);
+    const target = emptyWorkflow();
+    expect(insertImportedBlocks(target, imported).addedFiles).toHaveLength(1);
+    const taken = emptyWorkflow();
+    const own = upsertFileMeta(taken, GLOBAL, "logo.png", "image/png", 9);
+    const r = insertImportedBlocks(taken, imported);
+    expect(r.skippedFiles.map((f) => f.name)).toEqual(["logo.png"]);
+    expect(taken.files).toEqual([own]);
+    expect(importBlock(JSON.stringify(exportBlock(wf, block.id))).leftOut).toEqual(["logo.png", "shot.webp"]);
   });
 });
 

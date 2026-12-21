@@ -13,7 +13,8 @@ import { driveAccountChip } from "./drive/account-chip";
 import * as lib from "./drive/library";
 import { ask, conflictText, pullMessage } from "./drive/prompt";
 import { listWorkflows, onWorkflowChange } from "./workflow/store";
-import type { Workflow } from "./workflow/model";
+import { askIncludeFiles } from "./workflow/export-dialog";
+import { allFiles, type Workflow } from "./workflow/model";
 
 const app = document.getElementById("app")!;
 const note = h("p", { class: "small", role: "status" });
@@ -76,7 +77,10 @@ const hostName = h("input", { type: "text", placeholder: "Shared apps", "aria-la
 
 /** Upload, asking what to do when the Drive copy changed since this browser last saw it. */
 async function uploadWithPrompt(workflowId: string, folderId: string, where: "private" | "host") {
-  const r = await lib.upload(workflowId, folderId, where);
+  const wf = workflows.find((w) => w.id === workflowId);
+  const include = wf ? await askIncludeFiles(wf.name, allFiles(wf).map((f) => f.file), "Upload") : false;
+  if (include === null) return;
+  const r = await lib.upload(workflowId, folderId, where, "auto", include);
   if (r.status !== "conflict") {
     flash(r.status === "created" ? `Uploaded "${r.file.name}".` : `Updated "${r.file.name}" in Drive.`);
     listings.delete(folderId);
@@ -85,7 +89,7 @@ async function uploadWithPrompt(workflowId: string, folderId: string, where: "pr
   }
   const choose = (mode: "overwrite" | "new") =>
     act(async () => {
-      const again = await lib.upload(workflowId, folderId, where, mode);
+      const again = await lib.upload(workflowId, folderId, where, mode, include);
       if (again.status === "conflict") throw new Error("It changed again in Drive. Try once more.");
       flash(mode === "new" ? `Uploaded as a new file, "${again.file.name}".` : `Overwrote "${again.file.name}" in Drive.`);
       listings.delete(folderId);
@@ -145,7 +149,7 @@ function confirmTwice(label: string, armed: string, fn: () => Promise<void>) {
 function entryRow(f: RepoEntry, source: lib.PullSource, folderId: string): HTMLElement {
   const where = source.where;
   const linked = workflows.find((w) => w.drive?.fileId === f.id);
-  const upToDate = !!linked && !!f.md5 && linked.drive?.md5 === f.md5;
+  const upToDate = !!linked && lib.isCurrent(linked, f);
   const details = h("div", { class: "small drive-summary", hidden: true });
   return h("li", { class: "drive-entry" },
     h("div", { class: "row" },
@@ -271,7 +275,7 @@ function privateSection(): HTMLElement {
       h("button", { type: "button", onclick: () => openLink(folderUrl(folderId)) }, "Drive ↗"),
       h("button", { type: "button", onclick: act(() => lib.unlinkPrivate()) }, "Unlink")),
     h("div", { class: "row" }, picker, h("button", { type: "button", class: "primary", disabled: !workflows.length, onclick: act(() => uploadWithPrompt(picker.value, folderId, "private")) }, "Upload")),
-    h("p", { class: "small muted" }, "Uploads carry what an export does: no keys, settings or auto-run, and no binary files from the Data tab."),
+    h("p", { class: "small muted" }, "Uploads carry what an export does: no keys, settings or auto-run. An app with files asks whether to include them."),
     privateEl);
 }
 

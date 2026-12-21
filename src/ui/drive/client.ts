@@ -13,7 +13,9 @@ import {
   driveErrorMessage,
   FOLDER_MIME,
   folderCreateUrl,
+  isSessionUrl,
   listUrl,
+  MAX_SIMPLE_UPLOAD,
   mediaUrl,
   metaUrl,
   multipartBody,
@@ -21,6 +23,7 @@ import {
   parseList,
   patchUrl,
   privateFolderQuery,
+  resumableUrl,
   REVOKE_URL,
   SCOPE_FILE,
   SCOPE_READONLY,
@@ -143,16 +146,38 @@ export class GoogleDrive implements DriveApi {
     return (await this.call(mediaUrl(id), {}, scopes, "this file")).text();
   }
 
+  /** A large upload: open a session with the metadata, then send the content to the address it gives. */
+  private async resumable(method: "POST" | "PATCH", id: string | undefined, metadata: Record<string, unknown>, content: Blob, scopes: string[], what: string): Promise<unknown> {
+    const start = await this.call(resumableUrl(id), {
+      method,
+      headers: { "Content-Type": "application/json; charset=UTF-8", "X-Upload-Content-Type": "application/json", "X-Upload-Content-Length": String(content.size) },
+      body: JSON.stringify(metadata),
+    }, scopes, what);
+    const session = start.headers.get("location");
+    if (!isSessionUrl(session)) throw new DriveError("Drive didn't start the upload. Try again.", 0);
+    return this.json(session, { method: "PUT", headers: { "Content-Type": "application/json" }, body: content }, scopes, what);
+  }
+
   async create(folderId: string, name: string, content: string, scopes: string[]): Promise<DriveFile> {
+    const metadata = { name, parents: [folderId], mimeType: "application/json" };
+    const bytes = new Blob([content]);
+    if (bytes.size > MAX_SIMPLE_UPLOAD) {
+      const big = parseFile(await this.resumable("POST", undefined, metadata, bytes, scopes, "this folder"));
+      if (!big) throw new DriveError("Drive answered without the new file's details", 0);
+      return big;
+    }
     const boundary = `wf${crypto.randomUUID().replace(/-/g, "")}`;
-    const body = multipartBody({ name, parents: [folderId], mimeType: "application/json" }, content, boundary);
+    const body = multipartBody(metadata, content, boundary);
     const f = parseFile(await this.json(createUrl(), { method: "POST", headers: { "Content-Type": `multipart/related; boundary=${boundary}` }, body }, scopes, "this folder"));
     if (!f) throw new DriveError("Drive answered without the new file's details", 0);
     return f;
   }
 
   async update(id: string, content: string, scopes: string[]): Promise<DriveFile> {
-    const f = parseFile(await this.json(updateMediaUrl(id), { method: "PATCH", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: content }, scopes, "this file"));
+    const bytes = new Blob([content]);
+    const f = parseFile(bytes.size > MAX_SIMPLE_UPLOAD
+      ? await this.resumable("PATCH", id, {}, bytes, scopes, "this file")
+      : await this.json(updateMediaUrl(id), { method: "PATCH", headers: { "Content-Type": "application/json; charset=UTF-8" }, body: content }, scopes, "this file"));
     if (!f) throw new DriveError("Drive answered without the file's details", 0);
     return f;
   }
