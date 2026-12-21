@@ -134,6 +134,26 @@ test("Drive: connect, import from a host repo, upload and pull the private folde
   await expect(page.locator(".drive-chip").getByRole("button", { name: "Sign in" })).toBeVisible();
 });
 
+test("a refresh of the Drive page in the middle of a click on Add host repo doesn't lose the click", async ({ context, sw }) => {
+  const extId = new URL(sw.url()).host;
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extId}/ui/drive.html`);
+  await seed(page);
+  await page.locator(".drive-chip").getByRole("button", { name: "Sign in" }).click();
+  await expect(page.locator(".drive-account")).toContainText("Signed in as test@example.com");
+  await page.getByLabel("Host repo folder link").fill(`https://drive.google.com/drive/folders/${HOST}`);
+  await page.getByRole("button", { name: "Add host repo" }).hover();
+  await page.mouse.down();
+  // Another page changes the library's state while the button is held: this page renders again.
+  await page.evaluate(async () => {
+    const s = (await chrome.storage.local.get("driveLibrary")).driveLibrary as object;
+    await chrome.storage.local.set({ driveLibrary: { ...s, touched: 1 } });
+  });
+  await page.waitForTimeout(500);
+  await page.mouse.up();
+  await expect(page.locator(".wf-card", { hasText: "Team flows" }).locator(".drive-entry")).toHaveCount(1);
+});
+
 test("Drive is a tab of Build in the side panel; the list uploads to Drive", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();

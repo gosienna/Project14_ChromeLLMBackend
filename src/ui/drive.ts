@@ -20,6 +20,7 @@ const app = document.getElementById("app")!;
 const note = h("p", { class: "small", role: "status" });
 const account = h("div", { class: "row drive-account" });
 const hostsEl = h("div", { class: "wf-list" });
+const noHosts = h("p", { class: "small muted" }, "No host repos yet.");
 const privateEl = h("div", { class: "wf-list" });
 
 /** Listings by folder id, so a re-render doesn't fetch again. */
@@ -248,7 +249,8 @@ function hostsSection(): HTMLElement {
         name.value = "";
         flash(`Created "${host.name}" in your Drive. Share it from Drive to let others import from it.`);
       }) }, "Create host repo"))),
-    lib.hostsFor(state).length ? hostsEl : h("p", { class: "small muted" }, "No host repos yet."));
+    hostsEl,
+    noHosts);
 }
 
 function privateSection(): HTMLElement {
@@ -294,6 +296,10 @@ function renderAccount() {
 }
 
 const body = h("div", { class: "stack" });
+// Built once and left in place: a render between a click's mouse-down and mouse-up would replace
+// the button (or move it), and the browser drops such a click.
+const hostsPart = hostsSection();
+const privatePart = h("div", {});
 
 async function render() {
   state = await lib.loadState();
@@ -303,8 +309,12 @@ async function render() {
     body.replaceChildren();
     return;
   }
-  hostsEl.replaceChildren(...lib.hostsFor(state).map(hostCard));
-  body.replaceChildren(hostsSection(), privateSection());
+  const hosts = lib.hostsFor(state);
+  hostsEl.replaceChildren(...hosts.map(hostCard));
+  hostsEl.hidden = !hosts.length;
+  noHosts.hidden = !!hosts.length;
+  privatePart.replaceChildren(privateSection());
+  if (!body.childElementCount) body.append(hostsPart, privatePart);
 }
 
 app.append(
