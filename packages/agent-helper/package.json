@@ -1,0 +1,14 @@
+{
+  "name": "@local-llm/agent-helper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native messaging helper: lets the Chrome LLM platform extension use agent CLIs (Grok, Codex, Claude Code, Gemini) as plain models over ACP",
+  "type": "module",
+  "bin": { "local-llm-agent-helper": "dist/cli.mjs" },
+  "files": ["dist"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/cli.mjs"
+  },
+  "license": "MIT"
+}

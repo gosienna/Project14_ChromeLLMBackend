@@ -727,7 +727,7 @@ async function agentsPanel(ks: BackendFacts["keystore"]): Promise<HTMLElement> {
       "Agent programs installed on this computer, used as plain models in Chat and Build: their own file, shell and web tools are off. ",
       "They run through a small helper program you install. Websites and page blocks can never use them. ",
       "Your conversation goes to the agent's provider, with your account there or the API key you gave the helper. ",
-      "An account's own limits and data settings apply. xAI doesn't say whether a Grok subscription may be used through another app like this one; its API keys are meant for that."),
+      "An account's own limits and data settings apply. Some providers restrict using a consumer subscription or Google sign-in through another app; API keys are meant for that."),
     ...AGENTS.map((a) => {
       const status = backendStatus(a.id, facts);
       const note = h("span", { class: "small pg-note", role: "status" });
