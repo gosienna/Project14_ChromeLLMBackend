@@ -129,6 +129,15 @@ describe("promptedMessages", () => {
     expect(out[3].content).toBe('<tool_response name="getWeather">\nsunny\n</tool_response>\n<tool_response name="getWeather">\nsnow\n</tool_response>');
     expect(history[3].content).toBe("sunny"); // input untouched
   });
+  it("adds a backend's reminder to every user turn, so earlier turns stay the same, and only with tools", () => {
+    const first = promptedMessages(history.slice(0, 2), tools, "NOTE");
+    const later = promptedMessages(history, tools, "NOTE");
+    expect(first.map((m) => m.content.endsWith("\n\nNOTE"))).toEqual([false, true]);
+    expect(later.map((m) => m.content.endsWith("\n\nNOTE"))).toEqual([false, true, false, true]);
+    expect(later.slice(0, 2)).toEqual(first);
+    expect(JSON.stringify(promptedMessages(history, undefined, "NOTE"))).not.toContain("NOTE");
+    expect(history[1].content).not.toContain("NOTE");
+  });
   it("creates a system prompt when there is none, and none without tools", () => {
     expect(promptedMessages([{ role: "user", content: "hi" }], tools)[0].role).toBe("system");
     expect(promptedMessages([{ role: "user", content: "hi" }])).toEqual([{ role: "user", content: "hi" }]);

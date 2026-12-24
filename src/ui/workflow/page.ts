@@ -8,6 +8,7 @@
 
 import { h, send as uiSend } from "../dom";
 import { backendOptions, LlmClient, type BackendOption } from "../llm-client";
+import { AGENT_STATUS_KEY } from "../../shared/agents";
 import { PROVIDER_MODELS_KEY } from "../../shared/provider-models";
 import { backendCheckModal, checkOpen, gatherFacts, missingBackends } from "./backend-check";
 import { modeTabs } from "../modes";
@@ -847,7 +848,7 @@ async function start() {
     });
   });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !("settings" in changes || PROVIDER_MODELS_KEY in changes)) return;
+    if (area !== "local" || !("settings" in changes || PROVIDER_MODELS_KEY in changes || AGENT_STATUS_KEY in changes)) return;
     void backendOptions(client, { all: true }).then((b) => {
       backends = b;
       panel.render();

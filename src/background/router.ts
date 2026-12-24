@@ -4,7 +4,7 @@
 
 import { installGallery } from "./gallery";
 import { AgentLink } from "./agent-link";
-import { AGENT_STATUS_KEY, findAgent, getAgentFacts, isAgentId, type AgentStatus } from "../shared/agents";
+import { AGENT_STATUS_KEY, findAgent, getAgentFacts, isAgentId, withModels, type AgentModel, type AgentStatus } from "../shared/agents";
 import type { FromHelper } from "../shared/agent-protocol";
 import type { BridgeEnvelope } from "../bridge/bridge";
 import { findModel, type EngineId } from "../shared/catalog";
@@ -627,16 +627,32 @@ onHostMessage((msg: FromHost) => {
     case "sessions":
       updateBadge(msg.sessions);
       return;
-    case "agent":
-      if (msg.msg.type === "abort") return agentLink.abort(msg.msg.target);
-      void agentLink.request(msg.msg, (m) => void sendToHost({ type: "agent-reply", msg: m }).catch(() => {}));
+    case "agent": {
+      const req = msg.msg;
+      if (req.type === "abort") return agentLink.abort(req.target);
+      void agentLink.request(req, (m) => {
+        // The CLI started and said what it offers: for the pickers, not the conversation.
+        if (m.type === "models") {
+          if (req.type === "generate") void saveAgentModels(req.agent, m.models, !!req.model);
+          return;
+        }
+        void sendToHost({ type: "agent-reply", msg: m }).catch(() => {});
+      });
       return;
+    }
   }
 });
 
 // ---- Agent CLIs -----------------------------------------------------------
 
 const agentLink = new AgentLink();
+
+/** Keep the pickers' model list as the CLI last reported it, without a check from Settings. */
+async function saveAgentModels(agent: string, models: AgentModel[], named: boolean) {
+  const stored = await chrome.storage.local.get(AGENT_STATUS_KEY);
+  const status = withModels(stored[AGENT_STATUS_KEY] as AgentStatus | undefined, agent, models, named);
+  if (status) await chrome.storage.local.set({ [AGENT_STATUS_KEY]: status });
+}
 
 /** Ask the helper which agents can run, and keep the answer for the pages. */
 async function checkAgents(): Promise<AgentStatus> {

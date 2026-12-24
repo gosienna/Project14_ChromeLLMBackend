@@ -78,6 +78,8 @@ export interface Backend {
   params(): ModelParams;
   countTokens(messages: ChatMessage[]): Promise<number>;
   toolMode(): ToolMode;
+  /** Prompted tools: a reminder of how to call them, added to every user turn (see tools/prompted.ts). */
+  toolReminder?(): string;
   /** Yields text deltas; returns token usage and tool calls. Must stop promptly when `signal` aborts. */
   generate(messages: ChatMessage[], opts: GenerateOptions, signal: AbortSignal): AsyncGenerator<string, GenerateResult>;
 }

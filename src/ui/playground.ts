@@ -13,6 +13,7 @@ import { showAnswer as renderAnswer, streamReply, type ToolCallEvent } from "./c
 import type { ToolCard } from "./chat/tool-card";
 import { showUsage } from "./chat/usage";
 import { h, send as uiSend } from "./dom";
+import { AGENT_STATUS_KEY } from "../shared/agents";
 import { backendOptions, LlmClient, type BackendOption, type Handlers, type Request } from "./llm-client";
 import { isAgentId } from "../shared/agents";
 import { backendStatus, statusText } from "../shared/backend-status";
@@ -127,6 +128,14 @@ async function loadBackends() {
     /* storage unavailable */
   }
   backendId = options.some(([id]) => id === saved) ? saved! : options[0][0];
+  backendSel.replaceChildren(...backendOptionNodes(options, backendId));
+}
+
+/** An agent CLI reported its models: list them, also during a reply, without touching the chat. */
+async function refreshAgentModels() {
+  const options = await backendOptions(client, { all: true });
+  if (!options.some(([id]) => id === backendId)) return;
+  backendList = options;
   backendSel.replaceChildren(...backendOptionNodes(options, backendId));
 }
 
@@ -367,6 +376,7 @@ async function main() {
   // A key saved, a provider switched on, a permission granted: the setup bar follows.
   chrome.permissions.onAdded.addListener(() => void describeBackend());
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && AGENT_STATUS_KEY in changes) void refreshAgentModels();
     if (area !== "local" || busy) return;
     if (!("settings" in changes)) {
       if (blocked) void describeBackend();

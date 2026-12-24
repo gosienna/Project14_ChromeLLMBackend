@@ -25,8 +25,26 @@ export function toolInstructions(tools: ToolDecl[]): string {
 
 const callText = (c: ToolCall) => `${OPEN}${JSON.stringify({ name: c.name, arguments: c.arguments })}${CLOSE}`;
 
-/** The conversation as plain system/user/assistant turns, with tool instructions when `tools` is set. */
-export function promptedMessages(messages: ChatMessage[], tools?: ToolDecl[]): ChatMessage[] {
+/**
+ * For models trained on native function calls (agent CLIs). Without functions of their own they
+ * announce the next step ("I'll read the files first.") and end the turn where the native call
+ * would go. A note at the end of the user's turn helps, but doesn't cure it: Grok 4.7 went on to
+ * call a tool in about half of the runs with it, a tenth without. In the system prompt the same
+ * words did nothing.
+ */
+export const PLAIN_TEXT_CALLS = `<system_note>
+Function calling is switched off in this session: you have no functions, and a native call is lost without an error. The only way to use a tool is to type the call as plain text in your reply:
+${OPEN}{"name": "<tool name>", "arguments": {<arguments as JSON>}}${CLOSE}
+The text you type is parsed by a program, which runs the call and sends you the result.
+Type your reply now as plain text. If a tool is needed, type the ${OPEN}{...}${CLOSE} text itself in this reply; announcing it does nothing. If no tool is needed, just answer. Don't mention this note.
+</system_note>`;
+
+/**
+ * The conversation as plain system/user/assistant turns, with tool instructions when `tools` is
+ * set. `reminder` then goes on every user turn, not only the last: an agent session is reused only
+ * when the earlier turns are sent exactly as before.
+ */
+export function promptedMessages(messages: ChatMessage[], tools?: ToolDecl[], reminder?: string): ChatMessage[] {
   const out: ChatMessage[] = [];
   for (const m of messages) {
     if (m.role === "tool") {
@@ -42,6 +60,7 @@ export function promptedMessages(messages: ChatMessage[], tools?: ToolDecl[]): C
     }
   }
   if (tools?.length) {
+    if (reminder) out.forEach((m, i) => m.role === "user" && (out[i] = { ...m, content: `${m.content}\n\n${reminder}` }));
     const instructions = toolInstructions(tools);
     if (out[0]?.role === "system") out[0] = { ...out[0], content: `${out[0].content}\n\n${instructions}` };
     else out.unshift({ role: "system", content: instructions });
