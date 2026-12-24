@@ -648,3 +648,31 @@ Plan: `docs/2026-12-21-1644-include-files-in-exports.md`.
 - **CLI:** `pack` includes files (`--no-files` leaves them out), `unpack` writes them.
 - Tests: `test/workflow-files.test.ts`, `test/drive-files.test.ts`, `test/drive.test.ts` (resumable), `e2e/app-files.spec.ts`. Checked by hand: five real apps packed and unpacked byte for byte, and `capybara-buddy` drawn on a page from its packed file, limited to localhost.
 - Not yet verified: a real Google Drive upload over 5 MB.
+
+## Page blocks reach into the page's own frames — done (e2e tested)
+
+- **Why:** on portals such as the LCMS care platform the whole form stands in an iframe, so Help me fill's picker could only choose the menus around it.
+- **`api.page` targets may name a frame:** `"#PORTAL >>> input"` works for reads, fill, click, insert, highlight and `on`; `css(text, { frame })` styles inside one. `api.page.frames()` lists them with the selector that leads to each, nested ones too, and whether they are visible.
+- **Same origin only.** Frames of other sites stay out of reach. Password values are still never read, and Stop cleans up inside frames too.
+- **Help me fill** reads visible frames as part of the page, and its picker lays its covers inside them.
+- **Its picker works on big pages:** up to 5000 places instead of the first 500 (a long menu tree used them all up), pages over 200 000 characters are read whole, piece by piece, and the copy keeps the page's exact element tree. Places scrolled out of view or invisible get no cover.
+- **Checkboxes drawn as pictures** (`checkbox_checked.gif`) are read as lists: scripts get `h.ticks()`, unticked options are not page text for them, and picking any option takes the list's ticked ones.
+- **Text typed on the page**: HTML a page block inserts may hold `contenteditable="plaintext-only"` text (no other value; inputs and forms are still dropped), and `input`/`change` events carry `data-*` for what the block inserted. Unit and e2e tested.
+- **Help me fill works on the page itself** (plan: `2026-12-24-1110-help-me-fill-on-the-page.md`; the app is in the git-ignored `apps/help-me-fill`). A small bar with one switch, 擷取 / 填寫, replaces the panel. Targets are outlined with a tag beside them: label and time are typed in the tag, × removes, ＋ adds. The AI returns element numbers as JSON instead of scripts. Templates are lists of DOM places, matched when at least 60% are found on the same site, without the URL; older templates are read once and kept. Values are fitted to the form's options locally first; the AI may only choose among a field's own options, and each choice waits for the user. Checked with 32 tests in the app and 5 browser runs on made-up pages; not yet with a real model or on the real portal.
+- Tests: `e2e/page-blocks.spec.ts` (`e2e/pages/portal.html`).
+- **Help me fill: the first fill of a form is written by the AI.** One small script per field (which item, which reading, how it is converted), written from the items' names and formats; values that fit no option are asked for again, masked. The app checks every result, the user corrects it in the tag or in the form, and the scripts are saved as the template only after 結果正確，儲存範本; later fills run them without the AI. Without a reading for the form's own time, the most recent one before it is used by default, shown in amber with its date. Private data is covered on the page before anything is sent. Checked with 38 tests in the app and 7 browser runs on made-up pages, and the prompts by hand with a small local model.
+- Not yet verified: Help me fill on the real portal.
+
+## Agent CLIs as backends: Grok, over ACP — built, tested against a fake agent and a mock API; not yet with a real xAI account
+
+Plan: `docs/2026-12-24-1203-acp-agent-backends.md`.
+
+- **Grok CLI** shows as "Local agents" in Chat and Build and answers as a plain model: text and images in, streamed text and thinking out, the extension's own tools through the prompt. Set up under Settings → Backends → Local agents: install the helper (`npm run agent-helper -- install --extension-id <id>`), sign in with a Grok account (`npm run agent-helper -- login grok-cli`; `--device-auth` for a code instead of the browser) or give it an xAI API key (`key grok-cli`), Turn on. A sign-in wins over a key; `logout` goes back to it
+- **Websites and page blocks are refused** (e2e tested, with the agent forced into a site's stored settings too)
+- **Checked with the real Grok 1.0.116 on macOS against a mock API** (`npm run test:agents`): no tools offered, our system prompt sent, the user's name not sent, no start without the sandbox, nothing of the conversation left on disk; the same with a made-up account sign-in, which is renewed when it expires. By hand: with every tool forced on, the sandbox still kept a shell command from reading a file in the home folder and from listing it
+- **Session reuse:** the next turn goes to the same agent session, unless the conversation differs from what that session saw
+- **Only Grok 1.0.116 runs.** Other versions are refused until `npm run test:agents` passes for them
+- Tests: `packages/agent-helper/test/`, `test/agents.test.ts`, `e2e/agents.spec.ts`
+- Not yet verified: a real answer from xAI and its speed; which subscriptions include it (one real account signs in, lists its models and opens sessions with each one tried); the permission prompt, and whether a running worker gets `connectNative` right after it (else reload the extension); an answer longer than a few seconds (the 20 s keepalive should cover it); Linux with the real CLI
+- Not built: Codex, Claude Code and Gemini CLI (their tools haven't been shown to be off, and OpenAI's terms aren't read); Windows (Grok has no sandbox there); publishing the helper to npm; gallery install steps
+- Open question: xAI's Acceptable Use Policy (14 August 2026, read as quoted by others) bars "unauthorized automated or non-human means", and its docs don't say whether a subscription may be used through another app. Settings says so

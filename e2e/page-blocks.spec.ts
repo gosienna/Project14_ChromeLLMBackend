@@ -403,3 +403,78 @@ test("Stop on the canvas switches a page block off, and Turn off does when it is
   await expect.poll(index, { timeout: 5000 }).toEqual([]);
   await expect(canvas.locator(".wf-block").getByRole("button", { name: "Turn off" })).toHaveCount(0);
 });
+
+test("api.page reaches into the page's own frames, and only those", async ({ context, sw }) => {
+  const html = `<!doctype html><html><body><button id="go">Go</button><script>
+document.getElementById("go").onclick = async () => {
+  const out = {}, F = "#PORTAL >>> ";
+  out.frames = (await api.page.frames()).map((f) => [f.url, f.visible]);
+  out.html = await api.page.html(F + "body");
+  out.byRef = await api.page.text((await api.page.frames()).find((f) => f.visible).ref + " >>> #rel");
+  out.pw = (await api.page.query(F + "#pw", { fields: ["value"] }))[0].value;
+  out.other = await api.page.html(F + "#other >>> body").catch((e) => e.message);
+  await api.page.fill(F + "#name", "Ada");
+  await api.page.fill((await api.page.query(F + "#ok"))[0].ref, true);
+  await api.page.fill(F + "#city", "Rome");
+  await api.page.css("#rel{color:rgb(1, 2, 3)}", { frame: "#PORTAL" });
+  await api.page.insert(F + "#rel", "<button data-x='7'>Pick</button>", { where: "append" });
+  await api.page.on("click", F + "[data-x]", (e) => { document.body.dataset.clicked = e.data.x; });
+  await api.vars.set("count", out);
+  document.body.dataset.done = "1";
+};
+</script></body></html>`;
+  await seed(context, sw, [{ id: "wfF", matches: ["http://localhost:*/portal.html"], html }]);
+  const page = await context.newPage();
+  await page.goto("http://localhost:8790/portal.html");
+  const doc = await blockDoc(page);
+  await doc.locator("#go").click();
+  await expect(doc.locator("body")).toHaveAttribute("data-done", "1", { timeout: 15_000 });
+  const f = page.frameLocator("#PORTAL");
+  await expect(f.locator("#name")).toHaveValue("Ada");
+  await expect(f.locator("#ok")).toBeChecked();
+  await expect(f.locator("#city")).toHaveValue("2");
+  await expect(f.locator("#rel")).toHaveCSS("color", "rgb(1, 2, 3)");
+  await f.locator("[data-x]").click();
+  await expect(doc.locator("body")).toHaveAttribute("data-clicked", "7");
+  await expect.poll(() => readVar(context, sw, "wfF", "count")).toBeTruthy();
+  const out = await readVar(context, sw, "wfF", "count");
+  expect(out.frames).toEqual([["http://localhost:8790/portal-form.html", false], ["http://localhost:8790/portal-form.html", true]]);
+  expect(out.html).toContain("Testism");
+  expect(out.byRef).toBe("Testism");
+  expect(out.pw).toBeNull();
+  expect(out.other).toContain("page's own origin");
+
+  // Stopping it cleans the frame too.
+  const ext = await context.newPage();
+  await ext.goto(`chrome-extension://${new URL(sw.url()).host}/ui/workflows.html`);
+  await ext.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: "http://localhost:8790/portal.html" });
+    await chrome.tabs.sendMessage(tab.id!, { type: "page-overlay:stop", wf: "wfF", block: "wfF_b" });
+  });
+  await expect(f.locator("[data-llm-block]")).toHaveCount(0);
+});
+
+test("a label the block inserted is typed in on the page, as plain text only", async ({ context, sw }) => {
+  const html = `<!doctype html><html><body><button id="go">Go</button><script>
+document.getElementById("go").onclick = async () => {
+  const seen = []; window.seen = seen;
+  await api.page.on("input", "#name, [data-tag]", async (e) => { seen.push([e.value, e.data ?? null]); await api.vars.set("count", seen); });
+  await api.page.insert("body", "<span id='x' data-tag='7' contenteditable='plaintext-only'>old</span><b data-tag='8' contenteditable='true'>no</b><input data-tag='9'>", { where: "append" });
+  document.body.dataset.done = "1";
+};
+</script></body></html>`;
+  await seed(context, sw, [{ id: "wfT", matches: ["http://localhost:*/article.html"], html }]);
+  const page = await context.newPage();
+  await page.goto(ARTICLE);
+  const doc = await blockDoc(page);
+  await doc.locator("#go").click();
+  await expect(doc.locator("body")).toHaveAttribute("data-done", "1");
+  await expect(page.locator("[data-tag='8']")).not.toHaveAttribute("contenteditable");
+  await expect(page.locator("[data-tag='9']")).toHaveCount(0);
+  await page.locator("[data-tag='7']").fill("new");
+  await expect.poll(async () => (await readVar(context, sw, "wfT", "count"))?.at(-1)).toEqual(["new", { tag: "7" }]);
+  // The page's own field: its value, never its data-*.
+  await page.locator("#name").evaluate((e) => e.setAttribute("data-secret", "1"));
+  await page.locator("#name").fill("Ada");
+  await expect.poll(async () => (await readVar(context, sw, "wfT", "count"))?.at(-1)).toEqual(["Ada", null]);
+});

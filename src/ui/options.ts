@@ -23,6 +23,9 @@ import {
 } from "../shared/settings";
 import { MAX_TOOL_ROUNDS } from "../shared/protocol";
 import { fmtMB, fmtTime, h, send } from "./dom";
+import { AGENTS, getAgentFacts } from "../shared/agents";
+import { backendStatus, statusText, type BackendFacts } from "../shared/backend-status";
+import { setupControls } from "./backend-setup";
 import { listModules } from "../shared/module-store";
 import { moduleBankView } from "./module-bank-view";
 import "./embed";
@@ -712,6 +715,41 @@ function customPanel(ks: KeyStatus, discovered: Map<string, string[]>): HTMLElem
   );
 }
 
+// ---- Local agents ---------------------------------------------------------------
+
+/** Agent CLIs on this computer, through the native helper: never offered to websites. */
+async function agentsPanel(ks: BackendFacts["keystore"]): Promise<HTMLElement> {
+  const agents = await getAgentFacts(settings.agents.enabled);
+  const facts: BackendFacts = { settings, keystore: ks, permitted: [], modelLists, localIds: [], agents };
+  const helper = agents.on ? agents.status?.helper : undefined;
+  return h("div", { id: "agents" },
+    h("p", { class: "small muted" },
+      "Agent programs installed on this computer, used as plain models in Chat and Build: their own file, shell and web tools are off. ",
+      "They run through a small helper program you install. Websites and page blocks can never use them. ",
+      "Your conversation goes to the agent's provider, with your account there or the API key you gave the helper. ",
+      "An account's own limits and data settings apply. xAI doesn't say whether a Grok subscription may be used through another app like this one; its API keys are meant for that."),
+    ...AGENTS.map((a) => {
+      const status = backendStatus(a.id, facts);
+      const note = h("span", { class: "small pg-note", role: "status" });
+      const info = agents.status?.agents.find((x) => x.id === a.id);
+      return h("div", { class: "card stack", "data-agent": a.id },
+        h("div", { class: "row" }, h("strong", {}, a.name), info?.version && agents.on ? h("span", { class: "small muted" }, info.version) : null,
+          h("span", { class: `small ${status === "ok" ? "ok-text" : "warn-text"}` }, status === "ok" ? "✓ Ready" : statusText(a.id, status, facts))),
+        h("div", { class: "row" }, ...setupControls(a.id, status, settings, note, render), note));
+    }),
+    agents.on
+      ? h("div", { class: "row", style: "margin-top:10px" },
+          helper ? h("span", { class: "small muted" }, `Helper ${helper} · checked ${ago(agents.status!.time)}`) : null,
+          helper ? h("button", { type: "button", onclick: async () => { await send({ type: "agents:check" }); render(); } }, "Check all") : null,
+          h("button", { type: "button", onclick: async () => {
+            await save((s) => (s.agents = { enabled: false }));
+            await send({ type: "agents:check" });
+            render();
+          } }, "Turn off"))
+      : null,
+  );
+}
+
 // ---- Backends (tabs) ------------------------------------------------------------
 
 const BACKEND_TABS = [
@@ -719,6 +757,7 @@ const BACKEND_TABS = [
   { id: "ollama", label: "Ollama" },
   { id: "cloud", label: "Cloud providers" },
   { id: "custom", label: "Custom endpoints" },
+  { id: "agents", label: "Local agents" },
 ] as const;
 type BackendTab = (typeof BACKEND_TABS)[number]["id"];
 
@@ -737,6 +776,7 @@ async function backendsSection(): Promise<HTMLElement> {
     ollama: ollamaBlock(),
     cloud: cloudPanel(ks, discovered),
     custom: customPanel(ks, discovered),
+    agents: await agentsPanel(ks),
   };
 
   const buttons = new Map<BackendTab, HTMLElement>();

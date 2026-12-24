@@ -13,5 +13,5 @@
     "noEmit": true,
     "esModuleInterop": true
   },
-  "include": ["src", "packages/web/src", "test", "e2e"]
+  "include": ["src", "packages/web/src", "packages/agent-helper/src", "packages/agent-helper/test", "test", "e2e"]
 }

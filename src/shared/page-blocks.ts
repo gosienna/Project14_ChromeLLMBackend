@@ -304,6 +304,8 @@ export function cleanAttr(tag: string, name: string, value: string): string | nu
   const n = name.toLowerCase();
   if (n.startsWith("on")) return null;
   if (n.startsWith("data-") || n.startsWith("aria-")) return /^[a-z0-9_.:-]+$/.test(n) && value.length <= 2000 ? value : null;
+  // Text the user edits in place (a label beside the page's data): plain text only, nothing pasted as HTML.
+  if (n === "contenteditable") return value.toLowerCase() === "plaintext-only" ? "plaintext-only" : null;
   if (!ATTRS.has(n)) return null;
   if (n === "href" || n === "src" || n === "cite") {
     const v = value.trim();

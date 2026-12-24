@@ -53,6 +53,9 @@
           <strong>Cloud model.</strong> If you enable a provider (Anthropic, OpenAI, Gemini, xAI, DeepSeek, OpenRouter, or an endpoint you type, including a server on your own computer) and allow a site or the playground to use it, the prompt is sent to that provider with your API key so the provider can answer. The consent dialog says so before the first use.
         </li>
         <li>
+          <strong>Agent programs on your computer.</strong> If you install the helper program and turn on local agents, chats and apps that use one (Grok CLI) are sent to that program, which sends them to its own provider (xAI) with your account there or the API key you gave the helper, along with your operating system's name and the date. The agent also asks its provider for a title for the conversation. The helper keeps no prompts or answers, and deletes what the agent program saves when it closes. Its sign-in or API key stays in a file in the helper's folder. Websites can never use these agents.
+        </li>
+        <li>
           <strong>Web search.</strong> If you allow web search for a site, or enable it in the playground, the search query is sent to Tavily when you have saved a Tavily key. Otherwise the extension opens a Google results page, reads the titles, links, and snippets, and closes it. Image search works the same way. The extension then downloads an image only if it was in those results and you, or a site you allowed, ask for it.
         </li>
         <li>
@@ -103,6 +106,7 @@
         The extension does not ask for access to your websites at install. It asks for a site only when you enable that site, and for a provider only when you turn that provider on.
         Page access for playground tools and for saving search images is requested from the button that enables those features.
         The <code>identity</code> permission, for signing in to Google Drive, is requested from the Connect Google Drive button.
+        The <code>nativeMessaging</code> permission, for talking to the helper program that runs agent programs on your computer, is requested from the Turn on local agents button.
       </p>
 
       <h2>Changes</h2>

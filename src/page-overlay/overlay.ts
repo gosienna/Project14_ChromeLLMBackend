@@ -9,7 +9,9 @@
 //   while the pointer is over the block or the badge has focus;
 // - serves the frame's DOM operations on a port the frame opens to this tab (api.page): read, fill,
 //   click, insert sanitized HTML, add CSS, highlight, listen to events. Everything a block added is
-//   removed when it stops. Block code never runs in the page.
+//   removed when it stops. Block code never runs in the page. A target may reach into a frame of
+//   the page's own origin ("#frame >>> selector"); frames of other sites stay out of reach. Nodes in
+//   a frame belong to its own realm, so nothing here may test them with instanceof.
 
 import { ALLOWED_TAGS, cleanAttr, isExtensionPage, cleanCss, DEFAULT_SURFACE, DROPPED_TAGS, type PageBlockEntry, type QueryReply } from "../shared/page-blocks";
 import type { SurfaceGeometry } from "../ui/workflow/model";
@@ -20,6 +22,8 @@ type Target = string | undefined;
 const FRAME_URL = chrome.runtime.getURL("ui/page-block.html");
 const MAX_TEXT = 100_000;
 const MAX_ITEMS = 500;
+const FRAME_SEP = ">>>";     // "#frame >>> .in-it": a target in a same-origin frame
+const MAX_FRAME_DEPTH = 5;
 const POINTER_MS = 100;   // api.page.on("pointer"): at most ten a second
 
 
@@ -350,19 +354,58 @@ class Surface {
   private find(target: Target, all = false): Element[] {
     if (target === undefined || target === null || target === "") return [document.body];
     if (typeof target !== "string") throw new Error("A target is a CSS selector or a ref (\"@e3\") from api.page.query");
-    if (target.startsWith("@")) {
+    if (target.startsWith("@") && !target.includes(FRAME_SEP)) {
       const el = this.refs.get(target)?.deref();
-      if (!el?.isConnected) throw new Error(`${target} is no longer on the page`);
+      // An element of a frame that went to another page stays connected, to a document no one sees.
+      if (!el?.isConnected || !el.ownerDocument.defaultView) throw new Error(`${target} is no longer on the page`);
       return [el];
     }
+    const { doc, selector } = this.scope(target);
+    if (!selector) return [doc.body];
     let found: Element[];
     try {
-      found = all ? [...document.querySelectorAll(target)] : [document.querySelector(target)].filter((x): x is Element => !!x);
+      found = all ? [...doc.querySelectorAll(selector)] : [doc.querySelector(selector)].filter((x): x is Element => !!x);
     } catch {
       throw new Error(`"${target}" is not a valid CSS selector`);
     }
     if (!found.length) throw new Error(`Nothing on the page matches "${target}"`);
     return found;
+  }
+
+  /** The document a target is in, and the selector there: each part before a ">>>" is a frame. */
+  private scope(target: string): { doc: Document; selector: string } {
+    const parts = target.split(FRAME_SEP).map((x) => x.trim());
+    const selector = parts.pop()!;
+    let doc: Document = document;
+    for (const part of parts) {
+      let el: Element | null | undefined;
+      try {
+        el = part.startsWith("@") ? this.refs.get(part)?.deref() : doc.querySelector(part);
+      } catch {
+        throw new Error(`"${part}" is not a valid CSS selector`);
+      }
+      if (!el) throw new Error(`Nothing on the page matches "${part}"`);
+      const inner = frameDocument(el);
+      if (!inner) throw new Error(`"${part}" is not a frame this block can read (only frames of the page's own origin)`);
+      doc = inner;
+    }
+    return { doc, selector };
+  }
+
+  /** The frames a block can reach, outer ones first, each with the selector that leads to it. */
+  private frames(doc: Document = document, prefix = "", depth = 0): Record<string, unknown>[] {
+    const out: Record<string, unknown>[] = [];
+    if (depth >= MAX_FRAME_DEPTH) return out;
+    for (const el of doc.querySelectorAll("body iframe")) {
+      const inner = frameDocument(el);
+      if (!inner) continue;
+      const box = el.getBoundingClientRect();
+      const selector = prefix + pathOf(el);
+      const visible = box.width > 0 && box.height > 0 && doc.defaultView!.getComputedStyle(el).visibility === "visible";
+      out.push({ selector, ref: this.ref(el), url: inner.URL, title: inner.title, visible });
+      out.push(...this.frames(inner, `${selector} ${FRAME_SEP} `, depth + 1).map((f) => (visible ? f : { ...f, visible: false })));
+    }
+    return out.slice(0, MAX_ITEMS);
   }
 
   private one(target: Target): Element {
@@ -392,6 +435,8 @@ class Surface {
     switch (op) {
       case "url":
         return { url: location.href, title: document.title };
+      case "frames":
+        return this.frames();
       case "query": {
         const fields = Array.isArray(a.fields) ? a.fields.map(String).slice(0, 20) : ["text"];
         const limit = Math.min(MAX_ITEMS, Math.max(1, Number(a.limit) || 50));
@@ -483,7 +528,8 @@ class Surface {
         const el = document.createElement("style");
         el.setAttribute("data-llm-block", this.entry.block);
         el.textContent = cleanCss(String(a.css ?? ""));
-        (document.head ?? document.documentElement).append(el);
+        const doc = typeof a.frame === "string" && a.frame ? this.scope(`${a.frame} ${FRAME_SEP}`).doc : document;
+        (doc.head ?? doc.documentElement).append(el);
         this.added.add(el);
         return this.ref(el);
       }
@@ -522,19 +568,21 @@ class Surface {
     throw new Error(`api.page: unknown operation ${op}`);
   }
 
-  private subscribe(event: string, selector: string | undefined, preventDefault: boolean): string {
+  private subscribe(event: string, target: string | undefined, preventDefault: boolean): string {
+    // Listens in the document the selector is for: the page's, or a frame's ("#frame >>> button").
+    const { doc, selector } = target ? this.scope(target) : { doc: document, selector: "" };
     if (selector) {
       try {
-        document.querySelector(selector);
+        doc.querySelector(selector);
       } catch {
-        throw new Error(`"${selector}" is not a valid CSS selector`);
+        throw new Error(`"${target}" is not a valid CSS selector`);
       }
     }
     const id = `s${++this.nSub}`;
     const send = (v: unknown) => this.emit(id, v);
     let off: () => void;
     const matchOf = (t: EventTarget | null): Element | null => {
-      const el = t instanceof Element ? t : t instanceof Node ? t.parentElement : null;
+      const el = elementOf(t as Node | null);
       if (!el || el.closest("llm-page-blocks")) return null;
       return selector ? el.closest(selector) : el;
     };
@@ -547,8 +595,8 @@ class Surface {
           if (preventDefault && this.mine(el)) e.preventDefault();
           send({ ref: this.ref(el), text: clip((el as HTMLElement).innerText ?? "", 2000), data: { ...(el as HTMLElement).dataset } });
         };
-        document.addEventListener("click", h, true);
-        off = () => document.removeEventListener("click", h, true);
+        doc.addEventListener("click", h, true);
+        off = () => doc.removeEventListener("click", h, true);
         break;
       }
       case "input":
@@ -556,16 +604,18 @@ class Surface {
         const h = (e: Event) => {
           const el = matchOf(e.target);
           if (!el) return;
-          send({ ref: this.ref(el), value: isPassword(el) ? null : ((el as HTMLInputElement).value ?? (el as HTMLElement).innerText ?? null) });
+          const value = isPassword(el) ? null : ((el as HTMLInputElement).value ?? (el as HTMLElement).innerText ?? null);
+          // What the block inserted is known by its data-*, as in a click; the page's own fields send only their value.
+          send({ ref: this.ref(el), value, ...(this.mine(el) ? { data: { ...(el as HTMLElement).dataset } } : {}) });
         };
-        document.addEventListener(event, h, true);
-        off = () => document.removeEventListener(event, h, true);
+        doc.addEventListener(event, h, true);
+        off = () => doc.removeEventListener(event, h, true);
         break;
       }
       case "submit": {
         const h = (e: Event) => {
           const form = matchOf(e.target);
-          if (!(form instanceof HTMLFormElement)) return;
+          if (!form || !isForm(form)) return;
           const fields: Record<string, string> = {};
           for (const el of form.elements) {
             const f = el as HTMLInputElement;
@@ -575,8 +625,8 @@ class Surface {
           }
           send({ ref: this.ref(form), fields });
         };
-        document.addEventListener("submit", h, true);
-        off = () => document.removeEventListener("submit", h, true);
+        doc.addEventListener("submit", h, true);
+        off = () => doc.removeEventListener("submit", h, true);
         break;
       }
       case "selection": {
@@ -585,24 +635,24 @@ class Surface {
         const h = () => {
           clearTimeout(t);
           t = setTimeout(() => {
-            const text = getSelection()?.toString() ?? "";
+            const text = doc.getSelection()?.toString() ?? "";
             if (text === last) return;
             last = text;
             send({ text: clip(text, MAX_TEXT) });
           }, 300);
         };
-        document.addEventListener("selectionchange", h);
-        off = () => (document.removeEventListener("selectionchange", h), clearTimeout(t));
+        doc.addEventListener("selectionchange", h);
+        off = () => (doc.removeEventListener("selectionchange", h), clearTimeout(t));
         break;
       }
       case "mutation": {
         let t: ReturnType<typeof setTimeout> | undefined;
         let count = 0;
-        const target = selector ? document.querySelector(selector) : document.body;
-        if (!target) throw new Error(`Nothing on the page matches "${selector}"`);
+        const root = selector ? doc.querySelector(selector) : doc.body;
+        if (!root) throw new Error(`Nothing on the page matches "${target}"`);
         const mo = new MutationObserver((records) => {
           // Ignore what this block itself inserted.
-          const real = records.filter((r) => !this.mine(r.target instanceof Element ? r.target : r.target.parentElement) && ![...r.addedNodes].every((n) => n instanceof Element && this.added.has(n)));
+          const real = records.filter((r) => !this.mine(elementOf(r.target)) && ![...r.addedNodes].every((n) => this.added.has(n as Element)));
           if (!real.length) return;
           count += real.length;
           clearTimeout(t);
@@ -611,7 +661,7 @@ class Surface {
             count = 0;
           }, 500);
         });
-        mo.observe(target, { childList: true, subtree: true, characterData: true });
+        mo.observe(root, { childList: true, subtree: true, characterData: true });
         off = () => (mo.disconnect(), clearTimeout(t));
         break;
       }
@@ -622,7 +672,7 @@ class Surface {
         // Where the mouse is in the window: coordinates and the window's size only (nothing about
         // what is under it), at most every POINTER_MS, the last position always sent. The block's
         // own frame sees the mouse over itself; the page doesn't, so neither does this.
-        if (selector) throw new Error("api.page.on: pointer takes no selector");
+        if (target) throw new Error("api.page.on: pointer takes no selector");
         let t: ReturnType<typeof setTimeout> | undefined;
         let at = 0;
         let pos: { x: number; y: number } | null = null;
@@ -637,14 +687,14 @@ class Surface {
           pos = { x: e.clientX, y: e.clientY };
           if (t === undefined) t = setTimeout(flush, Math.max(0, POINTER_MS - (Date.now() - at)));
         };
-        document.addEventListener("pointermove", h, { capture: true, passive: true });
-        off = () => (document.removeEventListener("pointermove", h, { capture: true }), clearTimeout(t));
+        doc.addEventListener("pointermove", h, { capture: true, passive: true });
+        off = () => (doc.removeEventListener("pointermove", h, { capture: true }), clearTimeout(t));
         break;
       }
       default:
         throw new Error("api.page.on: event is click, input, change, submit, selection, mutation, navigate or pointer");
     }
-    this.subs.set(id, { event, selector, preventDefault, off });
+    this.subs.set(id, { event, selector: target, preventDefault, off });
     return id;
   }
 }
@@ -662,15 +712,37 @@ function button(text: string, title: string, cls: string): HTMLButtonElement {
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
-const isPassword = (el: Element) => el instanceof HTMLInputElement && el.type === "password";
+const isInput = (el: Element): el is HTMLInputElement => el.localName === "input";
+const isSelect = (el: Element): el is HTMLSelectElement => el.localName === "select";
+const isForm = (el: Element): el is HTMLFormElement => el.localName === "form";
+const isPassword = (el: Element) => isInput(el) && el.type === "password";
+const elementOf = (n: Node | null): Element | null => (n?.nodeType === Node.ELEMENT_NODE ? (n as Element) : (n?.parentElement ?? null));
+
+/** A frame's document when it has the page's own origin (Chrome gives null for any other), once it has a body. */
+function frameDocument(el: Element): Document | null {
+  if (el.localName !== "iframe" && el.localName !== "frame") return null;
+  try {
+    const doc = (el as HTMLIFrameElement).contentDocument;
+    return doc?.body && doc.defaultView ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An element's position from the body, as a selector (no ids: they may hold the page's data). */
+function pathOf(el: Element): string {
+  let s = "";
+  for (let e: Element | null = el; e && e.localName !== "body"; e = e.parentElement) s = `>:nth-child(${[...(e.parentElement?.children ?? [])].indexOf(e) + 1})${s}`;
+  return `body${s}`;
+}
 
 /** Set a field's value the way typing does, so frameworks (React, Vue) see it. */
 function fill(el: Element, value: unknown): { ok: true } {
   const v = value === null || value === undefined ? "" : String(value);
-  if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) {
+  if (isInput(el) && (el.type === "checkbox" || el.type === "radio")) {
     el.checked = value === true || v === "true" || v === "on" || v === el.value;
-  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
-    if (el instanceof HTMLSelectElement && ![...el.options].some((o) => o.value === v)) {
+  } else if (isInput(el) || isSelect(el) || el.localName === "textarea") {
+    if (isSelect(el) && ![...el.options].some((o) => o.value === v)) {
       const byText = [...el.options].find((o) => o.text.trim() === v.trim());
       if (!byText) throw new Error(`The list has no option "${v}"`);
       el.value = byText.value;

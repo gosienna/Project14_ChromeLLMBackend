@@ -123,6 +123,7 @@ All JavaScript and WebAssembly (Transformers.js, ONNX Runtime Web, WebLLM and it
 | `storage` | Stores settings, per-site consent, the usage log (origin, time, backend, token counts; no prompt text), and API keys the user pastes. |
 | `unlimitedStorage` | Caches model weights, from a few hundred MB to several GB, in the extension origin so every site shares one copy. |
 | `downloads` (optional) | Used only by the playground's download tool, after the user enables that tool and Chrome asks. Not used by the language model. |
+| `nativeMessaging` (optional) | Not requested at install. Requested from "Turn on local agents", so the user's own agent program (Grok CLI) can answer in the extension's chat, through a helper program the user installs separately. The extension sends the helper an agent id and the conversation, never a command or a path. Websites cannot reach it. |
 | `<all_urls>` (optional host) | Not requested at install. Requested from a button in two places: the playground Tools panel, so tools the user enables can read a tab they ask about, and options → Tools "Images for sites", so an image URL from that site's own search can be downloaded. Websites never receive this access. |
 | `https://api.anthropic.com/*` | Optional. Requested only when the user enables Anthropic, so the extension can send that site's prompt to Anthropic with the user's key. |
 | `https://api.openai.com/*` | Optional. Requested only when the user enables OpenAI. |

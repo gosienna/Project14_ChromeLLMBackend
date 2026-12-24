@@ -177,6 +177,9 @@ describe("the sanitizer's rules", () => {
   it("drops handlers, script URLs and form targets; keeps data-* and safe links", () => {
     expect(cleanAttr("em", "onclick", "alert(1)")).toBeNull();
     expect(cleanAttr("em", "OnMouseOver", "x")).toBeNull();
+    // Text edited in place: plain text only.
+    expect(cleanAttr("span", "contenteditable", "plaintext-only")).toBe("plaintext-only");
+    for (const v of ["true", "", "false", "inherit"]) expect(cleanAttr("span", "contenteditable", v)).toBeNull();
     expect(cleanAttr("a", "href", "javascript:alert(1)")).toBeNull();
     expect(cleanAttr("a", "href", " https://a.com/x ")).toBe("https://a.com/x");
     expect(cleanAttr("a", "href", "#top")).toBe("#top");

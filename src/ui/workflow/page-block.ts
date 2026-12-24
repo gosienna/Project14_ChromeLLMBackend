@@ -155,7 +155,7 @@ async function start() {
     },
   });
   await seedBuiltins();
-  const backends = await backendOptions(client);
+  const backends = await backendOptions(client, { agents: false });
   runtime = new Runtime(
     {
       get: () => wf,

@@ -18,6 +18,8 @@
     "fetch:webllm-libs": "node scripts/fetch-webllm-libs.mjs",
     "pack": "node scripts/pack.mjs",
     "pack:unpacked": "node scripts/pack.mjs --unpacked",
+    "agent-helper": "npm run build -w @local-llm/agent-helper --silent && node packages/agent-helper/dist/cli.mjs",
+    "test:agents": "vitest run -c vitest.agents.config.ts",
     "app-folder": "node scripts/app-folder.mjs",
     "demo": "http-server demo -p 8787 -c-1"
   },

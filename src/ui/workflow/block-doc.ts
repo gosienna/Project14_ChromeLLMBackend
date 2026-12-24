@@ -44,7 +44,7 @@ export function locateAppError(err: AppErrorReport, sources: ReadonlyMap<string,
 
 /** api.page operations (a page block on its page: runtime.handler → the page overlay). */
 export const PAGE_METHODS = [
-  "page.url", "page.query", "page.text", "page.html", "page.table", "page.selection",
+  "page.url", "page.frames", "page.query", "page.text", "page.html", "page.table", "page.selection",
   "page.fill", "page.fillForm", "page.click", "page.insert", "page.update", "page.remove", "page.css", "page.highlight",
   "page.on", "page.off", "page.surface.move", "page.drag", "page.close",
 ] as const;
@@ -254,6 +254,7 @@ const shim = (run: BlockRunInfo, modules: Record<string, string | null>) => `(()
       const t = (name, extra) => (target, opts) => op(name)({ ...(opts && typeof opts === "object" ? opts : {}), ...(extra ? extra(opts) : {}), target: target == null ? undefined : target });
       return {
         url: () => op("url")(),
+        frames: () => op("frames")(),
         query: t("query"),
         text: (target) => op("text")({ target }),
         html: (target) => op("html")({ target }),
@@ -265,7 +266,7 @@ const shim = (run: BlockRunInfo, modules: Record<string, string | null>) => `(()
         insert: (target, html, opts) => op("insert")({ ...(opts && typeof opts === "object" ? opts : {}), target, html: String(html == null ? "" : html) }),
         update: (ref, html) => op("update")({ target: ref, html: String(html == null ? "" : html) }),
         remove: (target) => op("remove")({ target: target == null ? undefined : target }),
-        css: (css) => op("css")({ css: String(css == null ? "" : css) }),
+        css: (css, opts) => op("css")({ ...(opts && typeof opts === "object" ? opts : {}), css: String(css == null ? "" : css) }),
         highlight: t("highlight"),
         on: async (event, a, b, c) => {
           const selector = typeof a === "string" ? a : undefined;

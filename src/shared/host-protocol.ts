@@ -6,11 +6,14 @@ import type { CatalogModel, DeviceCaps, EngineId } from "./catalog";
 import type { CloudModel } from "./cloud-models";
 import type { PageRequest, PageResponse, Usage } from "./protocol";
 import type { ProviderDef } from "./providers";
+import type { FromHelper, ToHelper } from "./agent-protocol";
 
 export type BackendSpec =
   | { kind: "local"; model: CatalogModel; engine: EngineId | "auto"; reasoning: boolean }
   /** `info`: the model's entry from the provider's fetched list, when the curated list lacks it. */
-  | { kind: "cloud"; provider: ProviderDef; model: string; apiKey: string; info?: CloudModel };
+  | { kind: "cloud"; provider: ProviderDef; model: string; apiKey: string; info?: CloudModel }
+  /** An agent CLI through the native helper; only for the extension's own chats, never websites. */
+  | { kind: "agent"; agent: string; name: string; model?: string; context?: number };
 
 export interface HostRequest {
   type: "req";
@@ -110,5 +113,16 @@ export interface HostKeepAlive {
   type: "keepalive";
 }
 
-export type FromHost = HostResponse | HostAdminResponse | HostProgress | HostSessionsChanged | HostKeepAlive;
-export type ToHost = HostRequest | HostAdminRequest;
+/** The host's requests to the native helper pass through the worker, which holds the connection. */
+export interface HostAgentRequest {
+  type: "agent";
+  msg: Extract<ToHelper, { type: "generate" | "abort" }>;
+}
+
+export interface HostAgentReply {
+  type: "agent-reply";
+  msg: FromHelper;
+}
+
+export type FromHost = HostResponse | HostAdminResponse | HostProgress | HostSessionsChanged | HostKeepAlive | HostAgentRequest;
+export type ToHost = HostRequest | HostAdminRequest | HostAgentReply;

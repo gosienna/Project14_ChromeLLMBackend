@@ -63,6 +63,8 @@ export interface Settings {
   customProviders: ProviderDef[];
   /** User's own Ollama server. `url` is empty until they connect. */
   ollama: OllamaSettings;
+  /** Agent CLIs on this computer, through the native helper (shared/agents.ts): off until the user turns them on. */
+  agents: { enabled: boolean };
   idleUnloadMinutes: number;
   limits: Limits;
 }
@@ -110,6 +112,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ),
   customProviders: [],
   ollama: { url: "", model: "", models: [] },
+  agents: { enabled: false },
   idleUnloadMinutes: 10,
   limits: { maxSessions: 2, tokensPerMinute: 20_000, maxContext: 8192, maxContextUnlimited: false, maxOutputTokens: 16384, maxOutputUnlimited: false, maxToolRounds: 8 },
 };
@@ -173,6 +176,7 @@ export async function getSettings(area: Area = local()): Promise<Settings> {
     local: { ...DEFAULT_SETTINGS.local, ...s.local },
     providers,
     ollama,
+    agents: { ...DEFAULT_SETTINGS.agents, ...s.agents },
     limits: { ...DEFAULT_SETTINGS.limits, ...s.limits },
   };
 }

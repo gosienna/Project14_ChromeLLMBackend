@@ -5,6 +5,7 @@
 // Nothing here runs workflow code.
 
 import { backendStatus, defaultFor, statusText, type BackendFacts, type BackendStatus } from "../../shared/backend-status";
+import { getAgentFacts } from "../../shared/agents";
 import { keystoreStatus } from "../../shared/keystore";
 import { getProviderModelLists } from "../../shared/provider-models";
 import { allProviders, getSettings } from "../../shared/settings";
@@ -20,7 +21,7 @@ export async function gatherFacts(options: BackendOption[]): Promise<BackendFact
   await Promise.all(allProviders(settings).map(async (p) => {
     if (await chrome.permissions.contains({ origins: [p.hostPattern] }).catch(() => false)) permitted.push(p.id);
   }));
-  return { settings, keystore, permitted, modelLists, localIds: options.map(([id]) => id).filter((id) => id.startsWith("local:")) };
+  return { settings, keystore, permitted, modelLists, agents: await getAgentFacts(settings.agents.enabled), localIds: options.map(([id]) => id).filter((id) => id.startsWith("local:")) };
 }
 
 export interface Missing {

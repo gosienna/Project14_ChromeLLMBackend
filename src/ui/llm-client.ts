@@ -5,6 +5,7 @@ import { findModel } from "../shared/catalog";
 import { findMergedCloudModel, getProviderModelLists, mergedCloudModels, type ProviderModelLists } from "../shared/provider-models";
 import { randomId, type DistributiveOmit, type ModelInfo, type PageRequest, type PageResponse, type PlaygroundEnvelope, type PortNotice, type UiPing } from "../shared/protocol";
 import { allProviders, getSettings } from "../shared/settings";
+import { AGENTS, getAgentFacts } from "../shared/agents";
 import type { TraceEntry } from "./playground/raw";
 import { DiagLog, timeline, type DiagDump } from "../shared/diag";
 
@@ -314,9 +315,10 @@ export type BackendOption = [id: string, label: string, group?: string, off?: bo
 /**
  * The backends to choose from: local models, then each provider switched on in Settings with its
  * models. `all`: also the providers that are off, grouped as "needs setup" (the chat and Build show
- * them, with the setup next to the picker or in the backend check).
+ * them, with the setup next to the picker or in the backend check). `agents: false`: no agent CLIs
+ * (page blocks can't use them).
  */
-export async function backendOptions(client: LlmClient, opts: { all?: boolean } = {}): Promise<BackendOption[]> {
+export async function backendOptions(client: LlmClient, opts: { all?: boolean; agents?: boolean } = {}): Promise<BackendOption[]> {
   const [settings, lists] = await Promise.all([getSettings(), getProviderModelLists().catch(() => ({}) as ProviderModelLists)]);
   // Every downloaded local model ("local:<catalog id>"); the configured one is first.
   const local = await client.request<ModelInfo[]>({ kind: "models" }).promise.catch(() => [] as ModelInfo[]);
@@ -338,6 +340,17 @@ export async function backendOptions(client: LlmClient, opts: { all?: boolean } 
     for (const m of models) options.push([`${p.id}:${m.id}`, `${p.name} · ${m.name}`, group, off]);
     if (p.id === "ollama") {
       for (const tag of settings.ollama.models) if (tag !== id && !models.some((m) => m.id === tag)) options.push([`ollama:${tag}`, `${p.name} · ${tag}`, group, off]);
+    }
+  }
+  if (opts.agents !== false) {
+    const facts = await getAgentFacts(settings.agents.enabled);
+    for (const a of AGENTS) {
+      const info = facts.on && !facts.status?.error ? facts.status?.agents.find((x) => x.id === a.id) : undefined;
+      const off = info?.state !== "ready";
+      if (off && !opts.all) continue;
+      const group = off ? "Local agents (needs setup)" : "Local agents";
+      options.push([a.id, off ? a.name : `${a.name} · ${info!.models[0]?.name ?? "default model"} (default)`, group, off]);
+      for (const m of off ? [] : info!.models.slice(1)) options.push([`${a.id}:${m.id}`, `${a.name} · ${m.name}`, group, off]);
     }
   }
   return options;

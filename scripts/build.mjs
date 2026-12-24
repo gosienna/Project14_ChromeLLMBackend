@@ -120,6 +120,9 @@ function copyStatic() {
   if (gallery) m.externally_connectable = { matches: [test ? "http://localhost/*" : `${gallery.origin}${gallery.path}*`] };
   if (test) {
     m.name += " (test)";
+    // Its permission prompt can't be clicked headless.
+    m.permissions.push("nativeMessaging");
+    m.optional_permissions = m.optional_permissions.filter((p) => p !== "nativeMessaging");
     m.host_permissions = ["http://localhost/*", "http://127.0.0.1/*", ...(live ? ["https://api.anthropic.com/*"] : [])];
   }
   writeFileSync(join(out, "manifest.json"), JSON.stringify(m, null, 2));

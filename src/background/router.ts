@@ -3,6 +3,9 @@
 // routes requests to it. Pages never see keys, other tabs or anything but model output.
 
 import { installGallery } from "./gallery";
+import { AgentLink } from "./agent-link";
+import { AGENT_STATUS_KEY, findAgent, getAgentFacts, isAgentId, type AgentStatus } from "../shared/agents";
+import type { FromHelper } from "../shared/agent-protocol";
 import type { BridgeEnvelope } from "../bridge/bridge";
 import { findModel, type EngineId } from "../shared/catalog";
 import { BUILTIN_PROVIDERS, hostPatternFor, ollamaModelNames } from "../shared/providers";
@@ -14,6 +17,7 @@ import {
   estimateTokens,
   MAX_SEARCH_RESULTS,
   parsePageRequest,
+  randomId,
   type ModelInfo,
   type PageRequest,
   type PageRequestKind,
@@ -73,6 +77,8 @@ interface PageConn {
   lastActivity: number;
   /** Set on web page ports only; the playground is never closed for idling. */
   idleTimer?: ReturnType<typeof setTimeout>;
+  /** A page block's frame, on a web page: it can't use agent CLIs. */
+  pageBlock?: boolean;
 }
 
 /**
@@ -218,13 +224,19 @@ chrome.runtime.onConnect.addListener((port) => {
       }
       handlePlaygroundRequest(conn, req, env.backend, env.askAtToolLimit === true).catch((e) => replyError(conn, req.id, e));
     });
+    opened.pageBlock = pageBlock;
     diag.add("UI port opened", opened.key, new URL(url).pathname);
   }
 });
 
 // ---- Backend resolution ---------------------------------------------------
 
-async function backendSpec(backendId: string, settings: Settings): Promise<BackendSpec> {
+/** `agents`: the caller may name an agent CLI. Only the extension's own chats and apps; never a website or a page block. */
+async function backendSpec(backendId: string, settings: Settings, agents = false): Promise<BackendSpec> {
+  if (isAgentId(backendId)) {
+    if (!agents) throw new LLMError("NotSupportedError", "Agents on this computer aren't available here");
+    return agentSpec(backendId, settings);
+  }
   // "<provider>:<model>" names a model; a bare provider id runs the one chosen in settings.
   const { provider: id, model: named } = splitBackendId(backendId);
   if (id === "local") {
@@ -248,6 +260,19 @@ async function backendSpec(backendId: string, settings: Settings): Promise<Backe
   // A model only the provider's fetched list knows: pass its context and output limits to the host.
   const info = findMergedCloudModel(id, model, lists[id]);
   return { kind: "cloud", provider, model, apiKey, ...(info?.discovered ? { info } : {}) };
+}
+
+async function agentSpec(backendId: string, settings: Settings): Promise<BackendSpec> {
+  const agent = findAgent(backendId)!;
+  const { model } = splitBackendId(backendId);
+  const facts = await getAgentFacts(settings.agents.enabled);
+  if (!facts.on) throw new LLMError("NotAllowedError", "Local agents are off. Turn them on in Settings.");
+  const info = facts.status?.agents.find((a) => a.id === agent.id);
+  if (info?.state !== "ready") throw new LLMError("NotAllowedError", info?.detail ?? facts.status?.error ?? `${agent.name} isn't ready. Check it in Settings.`);
+  // The helper checks the model again: the CLI must really run it.
+  if (model && !info.models.some((m) => m.id === model)) throw new LLMError("DataError", `Unknown model ${model} for ${agent.name}`);
+  const context = (model ? info.models.find((m) => m.id === model) : info.models[0])?.context;
+  return { kind: "agent", agent: agent.id, name: agent.name, ...(model ? { model } : {}), ...(context ? { context } : {}) };
 }
 
 /** The site's backend followed by allowed fallbacks. Never falls back to cloud unless enabled for the site. */
@@ -292,7 +317,7 @@ async function chosenBackend(id: string, site: SiteConfig, settings: Settings): 
   const spec: BackendSpec =
     base.kind === "local"
       ? { ...base, model: findModel(parsed.model)!, engine: entry.engine as EngineId }
-      : { ...base, model: parsed.model };
+      : { ...(base as Extract<BackendSpec, { kind: "cloud" }>), model: parsed.model };
   return { entry, backends: [{ id: entry.backend, spec }] };
 }
 
@@ -514,7 +539,7 @@ async function handlePlaygroundRequest(conn: PageConn, req: PageRequest, backend
       // the usage log (keyed by provider) count it.
       const backends = backend.startsWith("local:")
         ? (await chosenBackend(backend, localSite, settings)).backends
-        : [{ id: splitBackendId(backend).provider, spec: await backendSpec(backend, settings) }];
+        : [{ id: splitBackendId(backend).provider, spec: await backendSpec(backend, settings, !conn.pageBlock) }];
       return forward(conn, req, { ...base, backends });
     }
     case "prompt":
@@ -602,8 +627,37 @@ onHostMessage((msg: FromHost) => {
     case "sessions":
       updateBadge(msg.sessions);
       return;
+    case "agent":
+      if (msg.msg.type === "abort") return agentLink.abort(msg.msg.target);
+      void agentLink.request(msg.msg, (m) => void sendToHost({ type: "agent-reply", msg: m }).catch(() => {}));
+      return;
   }
 });
+
+// ---- Agent CLIs -----------------------------------------------------------
+
+const agentLink = new AgentLink();
+
+/** Ask the helper which agents can run, and keep the answer for the pages. */
+async function checkAgents(): Promise<AgentStatus> {
+  const settings = await getSettings();
+  const status: AgentStatus = { time: Date.now(), agents: [] };
+  if (!settings.agents.enabled) {
+    agentLink.close();
+    await chrome.storage.local.remove(AGENT_STATUS_KEY);
+    return status;
+  }
+  try {
+    status.helper = await agentLink.hello();
+    const res = await new Promise<FromHelper>((resolve) => void agentLink.request({ type: "agents", id: randomId() }, resolve));
+    if (res.type === "agents") status.agents = res.agents;
+    else throw new Error(res.type === "error" ? res.message : "The helper gave an unexpected answer");
+  } catch (e) {
+    status.error = String((e as Error)?.message ?? e);
+  }
+  await chrome.storage.local.set({ [AGENT_STATUS_KEY]: status });
+  return status;
+}
 
 onHostDisconnect(() => {
   diag.add("host port disconnected", undefined, `${inFlight.size} requests in flight fail`);
@@ -691,6 +745,7 @@ type UIMessage =
   | { type: "sessions" }
   | { type: "diagnostics" }
   | { type: "ollama:tags"; origin: string }
+  | { type: "agents:check" }
   | { type: "models:refresh"; providers?: string[] }
   | { type: "tool:web_search"; args: { query?: unknown; max_results?: unknown; include_images?: unknown } };
 
@@ -729,6 +784,8 @@ chrome.runtime.onMessage.addListener((msg: UIMessage, sender, sendResponse) => {
       return done(diagnostics());
     case "ollama:tags":
       return done(ollamaTags(msg.origin));
+    case "agents:check":
+      return done(checkAgents());
     case "models:refresh":
       return done(refreshModels(Array.isArray(msg.providers) ? msg.providers.filter((p) => typeof p === "string") : undefined));
     case "tool:web_search":

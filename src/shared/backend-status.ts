@@ -3,6 +3,7 @@
 // are gathered by the caller. Mirrors the router's backendSpec checks, so "ok" here means the
 // router will accept the id.
 
+import { findAgent, type AgentFacts, type AgentState } from "./agents";
 import { mergedCloudModels, type ProviderModelLists } from "./provider-models";
 import { findProvider, splitBackendId, type BackendId, type Settings } from "./settings";
 
@@ -14,9 +15,12 @@ export interface BackendFacts {
   modelLists: ProviderModelLists;
   /** "local:<id>" ids of downloaded local models. */
   localIds: string[];
+  /** Agent CLIs (shared/agents.ts); absent: off. */
+  agents?: AgentFacts;
 }
 
-export type BackendStatus = "ok" | "unknown-provider" | "off" | "no-permission" | "no-key" | "keystore-locked" | "unknown-model" | "local-missing";
+export type BackendStatus = "ok" | "unknown-provider" | "off" | "no-permission" | "no-key" | "keystore-locked" | "unknown-model" | "local-missing"
+  | "agents-off" | "helper-missing" | `agent-${Exclude<AgentState, "ready">}`;
 
 /**
  * Whether a "<provider>:<model>" backend id from the extension's own pages names a model this
@@ -45,8 +49,18 @@ function providerStatus(provider: string, facts: BackendFacts): BackendStatus {
   return "ok";
 }
 
+function agentStatus(agent: string, model: string | undefined, facts?: AgentFacts): BackendStatus {
+  if (!facts?.on) return "agents-off";
+  if (!facts.status || facts.status.error) return "helper-missing";
+  const info = facts.status.agents.find((a) => a.id === agent);
+  if (!info) return "helper-missing";
+  if (info.state !== "ready") return `agent-${info.state}`;
+  return !model || info.models.some((m) => m.id === model) ? "ok" : "unknown-model";
+}
+
 export function backendStatus(id: BackendId, facts: BackendFacts): BackendStatus {
   const { provider, model } = splitBackendId(id);
+  if (findAgent(id)) return agentStatus(provider, model, facts.agents);
   if (provider === "local") return !model || facts.localIds.includes(id) ? "ok" : "local-missing";
   const s = providerStatus(provider, facts);
   if (s !== "ok") return s;
@@ -63,6 +77,7 @@ export function backendStatus(id: BackendId, facts: BackendFacts): BackendStatus
 export function defaultFor(id: BackendId, facts: BackendFacts): BackendId | undefined {
   const { provider, model } = splitBackendId(id);
   if (provider === "local") return "local";
+  if (findAgent(id)) return model && agentStatus(provider, undefined, facts.agents) === "ok" ? provider : undefined;
   if (model && providerStatus(provider, facts) === "ok" && configuredModel(facts, provider)) return provider;
   return undefined;
 }
@@ -70,7 +85,8 @@ export function defaultFor(id: BackendId, facts: BackendFacts): BackendId | unde
 /** The status in plain words, for the import dialog. */
 export function statusText(id: BackendId, status: BackendStatus, facts: BackendFacts): string {
   const { provider, model } = splitBackendId(id);
-  const name = provider === "local" ? "Local" : (findProvider(facts.settings, provider)?.name ?? provider);
+  const name = provider === "local" ? "Local" : (findAgent(id)?.name ?? findProvider(facts.settings, provider)?.name ?? provider);
+  const detail = facts.agents?.status?.agents.find((a) => a.id === provider)?.detail;
   switch (status) {
     case "ok": return "Ready";
     case "unknown-provider": return provider === "ollama" ? "Ollama isn't connected" : `${name} isn't set up here (a custom provider)`;
@@ -79,6 +95,12 @@ export function statusText(id: BackendId, status: BackendStatus, facts: BackendF
     case "no-key": return `${name} has no API key`;
     case "keystore-locked": return "The key store is locked";
     case "unknown-model": return model ? `${name} doesn't offer ${model} to you` : `${name} has no model chosen`;
+    case "agents-off": return `${name} runs on this computer through a helper program; local agents are off`;
+    case "helper-missing": return facts.agents?.status?.error ?? "The helper hasn't been checked yet";
+    case "agent-missing": return detail ?? `${name} was not found on this computer`;
+    case "agent-untested": return detail ?? `This version of ${name} hasn't been tested with the helper`;
+    case "agent-no-key": return detail ?? `${name} is not signed in`;
+    case "agent-error": return detail ?? `${name} did not start`;
     case "local-missing": return `The local model ${model} isn't downloaded`;
   }
 }

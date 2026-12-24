@@ -46,7 +46,7 @@
   <rect x="40" y="210" width="720" height="72" rx="6" class="inner"/>
   <text x="54" y="229" class="b">ISOLATED world · src/page-overlay/ · page blocks</text>
   <text x="54" y="247" class="t">page-overlay.js, only on active page blocks' URL patterns: closed shadow root, launchers, surfaces (transparent iframes)</text>
-  <text x="54" y="264" class="t">api.page from the block's frame: read, fill, click, sanitized insert, CSS, highlight, events; all removed on stop</text>
+  <text x="54" y="264" class="t">api.page from the block's frame: read, fill, click, sanitized insert, CSS, highlight, events, same-origin iframes too; undone on stop</text>
 
   <!-- overlay -> page-block frame -->
   <path d="M760,246 L830,246 L830,548 L880,548" class="dash"/>
@@ -110,6 +110,7 @@
   <text x="655" y="407" class="t">creates / talks to</text>
   <text x="655" y="423" class="t">the offscreen</text>
   <text x="655" y="439" class="t">document</text>
+  <text x="655" y="455" class="t">+ agent-link.ts</text>
 
   <rect x="40" y="480" width="720" height="42" rx="6" class="inner"/>
   <text x="54" y="499" class="b">page-blocks.ts</text>
@@ -148,7 +149,7 @@
   <text x="304" y="700" class="t">• openai-compat (OpenAI, xAI,</text>
   <text x="304" y="716" class="t">  DeepSeek, OpenRouter, Ollama…)</text>
   <text x="304" y="732" class="t">• gemini</text>
-  <text x="304" y="748" class="t">SSE streaming, abortable</text>
+  <text x="304" y="748" class="t">+ AgentBackend (via the worker)</text>
 
   <rect x="530" y="628" width="230" height="138" rx="6" class="inner"/>
   <text x="544" y="648" class="b">Site tools</text>
@@ -179,6 +180,14 @@
   <rect x="530" y="875" width="230" height="52" rx="6" class="inner"/>
   <text x="544" y="895" class="b">Search</text>
   <text x="544" y="913" class="t">Tavily API · Google (fallback window)</text>
+
+  <!-- ============ Agent helper ============ -->
+  <path d="M780,370 L835,370 L835,980 L782,980" class="flow2"/>
+  <rect x="20" y="950" width="760" height="60" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+  <text x="36" y="971" class="h">Agent helper</text>
+  <text x="140" y="971" class="hs">native messaging (optional permission) · the extension's chats and apps only, never websites</text>
+  <text x="36" y="987" class="t">agent-link.ts → packages/agent-helper → Grok CLI over ACP, as a plain model: its own tools off, sandboxed</text>
+  <text x="36" y="1002" class="t">gets an agent id and a conversation, never a command; tested versions only; its sign-in or key stays here</text>
 
   </g>
 

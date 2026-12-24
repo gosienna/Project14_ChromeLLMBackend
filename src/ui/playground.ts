@@ -14,6 +14,7 @@ import type { ToolCard } from "./chat/tool-card";
 import { showUsage } from "./chat/usage";
 import { h, send as uiSend } from "./dom";
 import { backendOptions, LlmClient, type BackendOption, type Handlers, type Request } from "./llm-client";
+import { isAgentId } from "../shared/agents";
 import { backendStatus, statusText } from "../shared/backend-status";
 import { setupControls } from "./backend-setup";
 import { gatherFacts } from "./workflow/backend-check";
@@ -169,7 +170,8 @@ async function describeBackend() {
     ]);
     attachments.setAccepts(info.inputs ?? (info.images ? ["text", "image"] : ["text"]));
     const note = avail === "downloadable" ? " · downloads on first message" : avail === "downloading" ? " · downloading" : avail === "unavailable" ? " · unavailable on this device" : "";
-    status.textContent = `${info.name} on ${info.backend}${note}`;
+    // ACP has no sampling settings.
+    status.textContent = `${info.name} on ${info.backend}${note}${isAgentId(backendId) ? " · temperature is ignored" : ""}`;
   } catch (e) {
     attachments.setAccepts(["text"]);
     status.textContent = (e as Error).message;

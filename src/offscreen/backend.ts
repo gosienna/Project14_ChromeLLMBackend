@@ -58,9 +58,9 @@ export type GenerateResult = Usage & { toolCalls?: ToolCall[] };
 export type ToolMode = "native" | "prompted";
 
 export interface Backend {
-  /** Backend id for the usage log: "local" or a provider id. */
+  /** Backend id for the usage log: "local", a provider id or an agent id. */
   readonly id: string;
-  readonly kind: "local" | "cloud";
+  readonly kind: "local" | "cloud" | "agent";
   /** Model and engine/provider names reported by window.localLLM.info(). */
   describe(): { name: string; backend: string };
   availability(): Promise<Availability>;

@@ -7,6 +7,7 @@ import type { AdminOp, BackendSpec, FromHost, HostRequest, HostStatus, ToHost } 
 import { estimateTokens, MAX_TOOL_ROUNDS, randomId, type ChatMessage, type DistributiveOmit, type PageResponse, type SessionInfo, type ToolCall, type ToolDecl, type Usage } from "../shared/protocol";
 import type { Backend } from "./backend";
 import { checkInputs } from "./inputs";
+import { AgentBackend, AgentCalls } from "./agent-backend";
 import { CloudBackend } from "./cloud-backend";
 import { nanoSupported } from "./engines/nano";
 import { LocalBackend, LocalRuntime } from "./local-runtime";
@@ -66,7 +67,7 @@ const LIVE_USAGE_MS = 250;
  * stalled provider stream) and fails with an error instead of leaving the page waiting forever.
  * Local models get longer: a long prompt's prefill, or reloading an idle-unloaded model, is slow.
  */
-const STALL_MS = __TEST__ && !__LIVE__ ? { local: 3_000, cloud: 3_000 } : ({ local: 300_000, cloud: 180_000 } as const);
+const STALL_MS = __TEST__ && !__LIVE__ ? { local: 3_000, cloud: 3_000, agent: 3_000 } : ({ local: 300_000, cloud: 180_000, agent: 180_000 } as const);
 /** In-flight requests by rid, with the origin that made them (for the popup's Force stop). */
 const running = new Map<string, { controller: AbortController; origin: string }>();
 let port: chrome.runtime.Port | null = null;
@@ -105,7 +106,11 @@ setInterval(() => {
   if (busy > 0 || runtime.downloadingKey || moduleToolsRunning() > 0) post({ type: "keepalive" });
 }, 20_000);
 
+/** Requests to agent CLIs, through the worker. */
+const agentCalls = new AgentCalls((msg) => (msg.type === "generate" || msg.type === "abort") && post({ type: "agent", msg }));
+
 function makeBackend(spec: BackendSpec, req: HostRequest): Backend {
+  if (spec.kind === "agent") return new AgentBackend(spec, agentCalls);
   return spec.kind === "local"
     ? new LocalBackend(runtime, spec.model, spec.engine, req.idleUnloadMinutes, req.limits.maxContext, spec.reasoning)
     : new CloudBackend(spec);
@@ -485,7 +490,7 @@ async function handle(req: HostRequest): Promise<void> {
         }
         s.history = working;
         s.usage = used;
-        respond(rid, { kind: "done", inputUsage: s.usage }, { usage: { ...usage, origin: s.origin, backendId: s.backendId, ...(s.backend.kind === "cloud" ? { model: s.backend.describe().name } : {}) } });
+        respond(rid, { kind: "done", inputUsage: s.usage }, { usage: { ...usage, origin: s.origin, backendId: s.backendId, ...(s.backend.kind !== "local" ? { model: s.backend.describe().name } : {}) } });
       };
       diag.add("prompt: queued on session", rid, r.sessionId);
       const p = s.chain.then(run, run);
@@ -656,6 +661,8 @@ chrome.runtime.onConnect.addListener((p) => {
       handle(msg)
         .catch((e) => respond(msg.rid, { kind: "error", ...toWireError(e) }))
         .finally(() => busy--);
+    } else if (msg.type === "agent-reply") {
+      agentCalls.receive(msg.msg);
     } else if (msg.type === "admin") {
       handleAdmin(msg.rid, msg.admin).then(
         (value) => post({ type: "admin-res", rid: msg.rid, ok: true, value }),
@@ -665,7 +672,9 @@ chrome.runtime.onConnect.addListener((p) => {
   });
   p.onDisconnect.addListener(() => {
     diag.add(port === p ? "worker disconnected" : "old worker port disconnected");
-    if (port === p) port = null;
+    if (port !== p) return;
+    port = null;
+    agentCalls.failAll();
   });
   sessionsChanged();
 });
