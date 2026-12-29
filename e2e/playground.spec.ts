@@ -40,6 +40,41 @@ test("playground chats with the local backend and sends images", async ({ contex
   expect(JSON.stringify(usage)).not.toContain("what is this");
 });
 
+test("the input box grows by dragging its top right corner up", async ({ context, sw }) => {
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${new URL(sw.url()).host}/ui/playground.html`);
+  await expect(page.locator(".pg-head")).toContainText("on dummy");
+  const message = page.getByLabel("Message", { exact: true });
+  const grip = page.getByRole("separator", { name: "Resize the input box" }).filter({ visible: true });
+  const box = async () => (await message.boundingBox())!;
+  const drag = async (dy: number) => {
+    const g = (await grip.boundingBox())!;
+    const [x, y] = [g.x + g.width / 2, g.y + g.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + dy, { steps: 5 });
+    await page.mouse.up();
+  };
+
+  const start = await box();
+  await drag(-100);
+  const grown = await box();
+  expect(Math.abs(grown.height - start.height - 100)).toBeLessThanOrEqual(1);
+  expect(Math.abs(grown.y + grown.height - start.y - start.height)).toBeLessThanOrEqual(1);
+
+  // At most half the window, at least a line.
+  await drag(-2000);
+  const half = await page.evaluate(() => innerHeight / 2);
+  expect(Math.abs((await box()).height - half)).toBeLessThanOrEqual(1);
+  await drag(2000);
+  expect((await box()).height).toBe(44);
+
+  await grip.press("ArrowUp");
+  expect((await box()).height).toBe(64);
+  await grip.dblclick();
+  expect((await box()).height).toBe(start.height);
+});
+
 /** A one-page PDF whose page says `text`, with a correct xref table. */
 function pdfWith(text: string): Buffer {
   const objs = [

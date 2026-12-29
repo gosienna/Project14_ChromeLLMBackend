@@ -86,7 +86,7 @@ export class AgentLink {
   /** Send a request; `on` gets its messages, the last being its result, `done` or `error`. */
   async request(msg: Exclude<ToHelper, { type: "abort" }>, on: (m: FromHelper) => void): Promise<void> {
     this.waiting.set(msg.id, (m) => {
-      if (m.type === "done" || m.type === "error" || m.type === "agents") this.waiting.delete(msg.id);
+      if (m.type === "done" || m.type === "error" || m.type === "agents" || m.type === "chat-ended") this.waiting.delete(msg.id);
       on(m);
     });
     try {
@@ -102,6 +102,12 @@ export class AgentLink {
     // Not sent yet: nothing to stop at the helper. Its answer comes from the helper otherwise.
     if (this.port) this.port.postMessage({ type: "abort", id: randomId(), target } satisfies ToHelper);
     else this.waiting.delete(target);
+  }
+
+  /** Send a message that gets no answer. Without a helper running there is nobody to tell. */
+  post(msg: Extract<ToHelper, { type: "tool-result" | "chat-close" }>) {
+    // After hello, so it never overtakes a request sent before it.
+    this.ready?.then(() => this.port?.postMessage(msg), () => {});
   }
 
   /** Ends the helper, and with it every CLI. */

@@ -2,11 +2,13 @@
 // tools off, nothing of the user's config loaded, nothing kept. `npm run test:agents` proves the
 // settings against a mock API, for every version in `tested`. The extension only ever sends an id.
 
-import { execFile } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { execFile, execFileSync } from "node:child_process";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
+import { TOOL_SERVER } from "../../../src/shared/agent-protocol";
+import { baseEnv } from "./launch";
 
 /** What a CLI signs in with: an API key, or its own account sign-in kept in `dir` (`file` is `auth.json` inside `dir`). */
 export type Credential = { key: string } | { dir: string; file: string; account: string };
@@ -14,13 +16,6 @@ export type Credential = { key: string } | { dir: string; file: string; account:
 export interface TerminalCommand {
   bin: string;
   args: string[];
-  env: Record<string, string>;
-  afterSuccess?(): Promise<void> | void;
-}
-
-export interface AcpLogin {
-  args: string[];
-  methodId: string;
   env: Record<string, string>;
   afterSuccess?(): Promise<void> | void;
 }
@@ -37,7 +32,7 @@ export interface AgentSpec {
   /** Use the system temp folder for `home`, when the CLI sends its home path to the provider. */
   tempHome?: boolean;
   /** Write the private config folder (and copy sign-in files in when needed). */
-  prepare(home: string, cred: Credential, model?: string): void;
+  prepare(home: string, cred: Credential, model?: string, system?: string): void;
   /** Sync back refreshed sign-in files before the private run folder is deleted. */
   cleanup?(home: string, cred: Credential): void;
   args(model?: string): string[];
@@ -52,8 +47,6 @@ export interface AgentSpec {
   account(signInDir: string): string | undefined;
   /** Interactive terminal login command (Grok, Codex, Claude Code). */
   loginCommand?(bin: string, signInDir: string, home: string, device: boolean): TerminalCommand;
-  /** Interactive ACP login (Gemini CLI). */
-  loginAcp?(signInDir: string, home: string, device: boolean): AcpLogin;
   /** Optional CLI logout command run before deleting `signInDir`. */
   logoutCommand?(bin: string, signInDir: string, home: string): TerminalCommand;
   /** Extra params for `session/new` (`systemPrompt`, `_meta`). */
@@ -66,6 +59,28 @@ export interface AgentSpec {
   selectModelOption?: boolean;
   /** Whether this notification says the provider's model list was late, so a built-in one may stand in for it. */
   modelsLate(method: string, params: Record<string, unknown>): boolean;
+  /** How to install it, for "not found". */
+  installHint: string;
+  /** A chat of its own (agent-chat.ts), with the extension's tools and no others. */
+  chat?: ChatSpec;
+  /** Never a plain model: its terms allow only a chat. */
+  chatOnly?: boolean;
+}
+
+export interface ChatSpec {
+  textTools?: boolean;
+  /**
+   * For an agent that gives up on a tool call that takes long: after this, the call answers that it
+   * is still running, and the agent waits on with one more tool (agent-chat.ts).
+   */
+  maxCallMs?: number;
+  env?: Record<string, string>;
+  sessionParams(systemPrompt: string, model?: string): { systemPrompt?: unknown; _meta?: Record<string, unknown> };
+  /**
+   * Whether a tool call it reports, or asks permission for, is one of ours. "unknown": the report
+   * doesn't say yet. A permission is given only for "ours"; "no" ends the chat.
+   */
+  ours(call: Record<string, any>): "ours" | "unknown" | "no";
 }
 
 function searchDirs(path: string, extra: string[] = []): string[] {
@@ -188,6 +203,9 @@ export const GROK_PROFILE = {
   disallowedTools: ["todo_write", "search_tool", "use_tool"],
 };
 
+/** In its own chat: its two MCP tools stay, to reach ours. Measured: the model is offered nothing else. */
+export const GROK_CHAT_PROFILE = { ...GROK_PROFILE, name: "browser-chat", description: "Works only with the browser's tools", disallowedTools: ["todo_write"] };
+
 const grok: AgentSpec = {
   id: "grok-cli",
   name: "Grok CLI",
@@ -239,6 +257,21 @@ const grok: AgentSpec = {
   sessionParams: (_home, systemPrompt, model) => ({ _meta: { systemPromptOverride: systemPrompt, agentProfile: GROK_PROFILE, ...(model ? { modelId: model } : {}) } }),
   // Measured with 1.0.116: session/new has this phase only while Grok still waits for the list.
   modelsLate: (method, params) => method === "_x.ai/session/setup" && params.phase === "model_catalog",
+  installHint: "Install it: npm install -g @xai-official/grok@1.0.116.",
+  chat: {
+    sessionParams: (systemPrompt, model) => ({ _meta: { systemPromptOverride: systemPrompt, agentProfile: GROK_CHAT_PROFILE, ...(model ? { modelId: model } : {}) } }),
+    ours(call) {
+      const tool = call._meta?.["x.ai/tool"]?.name;
+      if (tool === undefined) return "unknown";
+      if (tool === "search_tool") return "ours";
+      if (tool !== "use_tool") return "no";
+      const input = call.rawInput ?? {};
+      // use_tool can read its arguments from a file of the user's.
+      if (input.tool_input_file !== undefined || input.file !== undefined) return "no";
+      if (typeof input.tool_name !== "string") return "unknown";
+      return input.tool_name.startsWith(`${TOOL_SERVER}__`) ? "ours" : "no";
+    },
+  },
 };
 
 // ---- Codex (@agentclientprotocol/codex-acp) ---------------------------------
@@ -356,8 +389,9 @@ const codex: AgentSpec = {
   version: (out) => /codex-acp\s+(\d+\.\d+\.\d+\S*)/.exec(out)?.[1],
   find: (path) => findBin("codex-acp", path),
   tempHome: true,
-  prepare(home, cred, model) {
+  prepare(home, cred, model, system) {
     const instructions = join(home, "instructions.md");
+    const chat = system !== undefined;
     writeFileSync(instructions, CODEX_BASE_INSTRUCTIONS, { mode: 0o600 });
     writeFileSync(join(home, "config.toml"), codexConfig("key" in cred ? "api" : "chatgpt", instructions, model), { mode: 0o600 });
     if ("dir" in cred) copyIfExists(cred.file, join(home, "auth.json"));
@@ -373,7 +407,8 @@ const codex: AgentSpec = {
     NO_BROWSER: "1",
     ...("key" in cred ? { OPENAI_API_KEY: cred.key, CODEX_API_KEY: cred.key } : {}),
   }),
-  authMethod: (cred) => ("key" in cred ? "api-key" : "chat-gpt"),
+  // With NO_BROWSER, codex-acp reads auth.json on session creation and omits interactive ChatGPT login.
+  authMethod: (cred) => ("key" in cred ? "api-key" : null),
   account(signInDir) {
     try {
       const a = JSON.parse(readFileSync(join(signInDir, "auth.json"), "utf8")) as { auth_mode?: unknown; tokens?: { access_token?: unknown; refresh_token?: unknown; account_id?: unknown } };
@@ -409,6 +444,12 @@ const codex: AgentSpec = {
   }),
   checkAvailableModels: true,
   modelsLate: () => false,
+  chat: {
+    sessionParams: (system) => codex.sessionParams("", system),
+    textTools: true,
+    ours: () => "no",
+  },
+  installHint: "Install its adapter: npm install -g @agentclientprotocol/codex-acp@2.18.0 (the codex command alone isn't enough).",
 };
 
 // ---- Claude Code (@agentclientprotocol/claude-agent-acp) --------------------
@@ -419,6 +460,40 @@ const CLAUDE_SETTINGS = {
   enableAllProjectMcpServers: false,
 };
 
+const claudeSession = (systemPrompt: string) => ({
+  systemPrompt: { mode: "override", content: [{ type: "text", text: systemPrompt }] },
+  _meta: {
+    claudeCode: {
+      options: {
+        tools: [],
+        settingSources: [],
+        allowDangerouslySkipPermissions: false,
+        permissionMode: "default",
+        persistSession: false,
+        settings: CLAUDE_SETTINGS,
+      },
+    },
+  },
+});
+
+/**
+ * macOS finds the login keychain through HOME, so with a home folder of its own Claude Code can
+ * neither save nor read its sign-in ("Couldn't save your login"). This names the user's keychain in
+ * that home's own preferences; the user's settings stay as they are.
+ */
+export function useKeychain(home: string, userHome = homedir()) {
+  if (process.platform !== "darwin" || home === userHome) return;
+  const security = (args: string[], HOME: string) => execFileSync("/usr/bin/security", args, { env: { HOME }, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    const path = /"(.+)"/.exec(security(["default-keychain"], userHome))?.[1];
+    if (!path) return;
+    mkdirSync(join(home, "Library/Preferences"), { recursive: true, mode: 0o700 });
+    security(["default-keychain", "-s", path], home);
+  } catch {
+    // No default keychain: Claude Code says so itself.
+  }
+}
+
 const claude: AgentSpec = {
   id: "claude-code",
   name: "Claude Code",
@@ -426,8 +501,9 @@ const claude: AgentSpec = {
   version: (out) => /^(\d+\.\d+\.\d+\S*)/.exec(out.trim())?.[1],
   find: (path) => findBin("claude-agent-acp", path),
   tempHome: true,
-  prepare(home) {
+  prepare(home, cred) {
     writeFileSync(join(home, "settings.json"), JSON.stringify(CLAUDE_SETTINGS), { mode: 0o600 });
+    if ("dir" in cred) useKeychain(home);
   },
   args: () => [],
   env: (home, cred) => ({
@@ -461,6 +537,7 @@ const claude: AgentSpec = {
     return undefined;
   },
   loginCommand(bin, signInDir, home, device) {
+    useKeychain(home);
     const env: Record<string, string> = {
       HOME: home,
       CLAUDE_CONFIG_DIR: signInDir,
@@ -473,7 +550,8 @@ const claude: AgentSpec = {
       args: ["--cli", "auth", "login", "--claudeai"],
       env,
       async afterSuccess() {
-        const { stdout } = await promisify(execFile)(bin, ["--cli", "auth", "status", "--json"], { cwd: home, timeout: 15_000, env: { ...process.env, ...env } });
+        // The login's own environment: its Keychain entry is named after USER, which that lacks.
+        const { stdout } = await promisify(execFile)(bin, ["--cli", "auth", "status", "--json"], { cwd: home, timeout: 15_000, env: { ...baseEnv(), ...env } });
         const status = JSON.parse(stdout) as { loggedIn?: unknown; email?: unknown; orgId?: unknown; authMethod?: unknown };
         if (status.loggedIn) {
           writeFileSync(join(signInDir, "account.json"), JSON.stringify({ account: String(status.email ?? status.orgId ?? status.authMethod ?? "claude.ai") }), { mode: 0o600 });
@@ -481,120 +559,146 @@ const claude: AgentSpec = {
       },
     };
   },
-  logoutCommand: (bin, signInDir, home) => ({
-    bin,
-    args: ["--cli", "auth", "logout"],
-    env: { HOME: home, CLAUDE_CONFIG_DIR: signInDir, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" },
-  }),
-  sessionParams: (_home, systemPrompt) => ({
-    systemPrompt: { mode: "override", content: [{ type: "text", text: systemPrompt }] },
-    _meta: {
-      claudeCode: {
-        options: {
-          tools: [],
-          settingSources: [],
-          allowDangerouslySkipPermissions: false,
-          permissionMode: "default",
-          persistSession: false,
-          settings: CLAUDE_SETTINGS,
-        },
-      },
-    },
-  }),
+  logoutCommand(bin, signInDir, home) {
+    useKeychain(home);
+    return {
+      bin,
+      args: ["--cli", "auth", "logout"],
+      env: { HOME: home, CLAUDE_CONFIG_DIR: signInDir, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1" },
+    };
+  },
+  sessionParams: (_home, systemPrompt) => claudeSession(systemPrompt),
   enforceMode: "default",
   selectModelOption: true,
   modelsLate: () => false,
+  installHint: "Install its adapter: npm install -g @agentclientprotocol/claude-agent-acp@0.119.2 (the claude command alone isn't enough).",
+  chat: {
+    // Every tool listed from the start, and time for the user to answer a question.
+    env: { ENABLE_TOOL_SEARCH: "false", MCP_TOOL_TIMEOUT: "3600000" },
+    sessionParams: (systemPrompt) => claudeSession(systemPrompt),
+    ours(call) {
+      const tool = call._meta?.claudeCode?.toolName;
+      if (typeof tool !== "string") return "unknown";
+      return tool.startsWith(`mcp__${TOOL_SERVER}__`) ? "ours" : "no";
+    },
+  },
 };
 
-// ---- Gemini CLI (@google/gemini-cli) ----------------------------------------
+// ---- Antigravity (agy) ---------------------------------------------------------
 
-const geminiSettings = (selectedType: "gemini-api-key" | "oauth-personal") => ({
-  tools: { core: [], sandbox: false },
-  mcpServers: {},
-  mcp: { allowed: [] },
-  experimental: { skills: false },
-  hooks: {},
-  telemetry: { enabled: false },
-  usageStatisticsEnabled: false,
-  enableAutoUpdate: false,
-  general: { disableAutoUpdate: true, disableUpdateNag: true, enablePromptCompletion: false, sessionRetention: { enabled: false } },
-  security: { auth: { selectedType }, folderTrust: { enabled: false } },
+/**
+ * No tools of its own: an agent definition without any. An unknown name in `tools` leaves it with no
+ * answer at all, never with more tools. The permissions are a second lock, for the calls an agent
+ * without tools shouldn't be able to make.
+ */
+const AGY_AGENT = "browser-chat";
+const agyAgent = (system: string) => `---
+name: ${AGY_AGENT}
+description: Works only with the browser's tools
+tools: []
+excludeDefaultComponents: true
+mainAgent: true
+subagent: false
+commandExecutionPolicy: off
+---
+${system}
+`;
+const agySettings = (key: boolean) => ({
+  ...(key ? { modelProvider: "gemini" } : {}),
+  enableTerminalSandbox: true,
+  toolPermission: "request-review",
+  allowNonWorkspaceAccess: false,
+  // Nothing is allowed here: the helper answers for each call, and only for our server's.
+  permissions: { allow: [], ask: [], deny: ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"] },
 });
+// Its sign-in goes to a file in its (private) home folder instead of the user's keychain.
+const agyEnv = (home: string) => ({ HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true", AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
 
-const gemini: AgentSpec = {
-  id: "gemini-cli",
-  name: "Gemini CLI",
-  tested: ["0.74.1"],
+const filesUnder = (dir: string): string[] =>
+  existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? filesUnder(join(dir, f.name)) : f.isFile() ? [join(dir, f.name)] : [])) : [];
+
+/** What `agy login` left in its home folder, kept as `home/` in the sign-in folder. */
+const agyKept = (signInDir: string) => join(signInDir, "home");
+function agyRestore(signInDir: string, home: string) {
+  for (const f of filesUnder(agyKept(signInDir))) copyIfExists(f, join(home, relative(agyKept(signInDir), f)));
+}
+
+const antigravity: AgentSpec = {
+  id: "antigravity",
+  name: "Antigravity",
+  tested: ["1.6.4"],
   version: (out) => /^(\d+\.\d+\.\d+\S*)/.exec(out.trim())?.[1],
-  find: (path) => findBin("gemini", path),
+  find: (path) => findBin("agy", path, [join(homedir(), ".gemini/bin")]),
   tempHome: true,
-  prepare(home, cred) {
-    const cfgDir = join(home, ".gemini");
-    mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(cfgDir, "settings.json"), JSON.stringify(geminiSettings("key" in cred ? "gemini-api-key" : "oauth-personal"), null, 2), { mode: 0o600 });
-    writeFileSync(join(home, "system.md"), "You are a helpful assistant.", { mode: 0o600 });
-    if ("dir" in cred) {
-      copyIfExists(join(cred.dir, "oauth_creds.json"), join(cfgDir, "oauth_creds.json"));
-      copyIfExists(join(cred.dir, "google_accounts.json"), join(cfgDir, "google_accounts.json"));
-    }
+  prepare(home, cred, _model, system = "Answer.") {
+    if ("dir" in cred) agyRestore(cred.dir, home);
+    const g = join(home, ".gemini");
+    mkdirSync(join(g, "antigravity-cli"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(g, "config/agents"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(g, "antigravity-cli/settings.json"), JSON.stringify(agySettings("key" in cred)), { mode: 0o600 });
+    writeFileSync(join(g, "config/agents", `${AGY_AGENT}.md`), agyAgent(system), { mode: 0o600 });
   },
   cleanup(home, cred) {
-    if ("dir" in cred) {
-      syncBackIfChanged(join(home, ".gemini", "oauth_creds.json"), join(cred.dir, "oauth_creds.json"));
-      syncBackIfChanged(join(home, ".gemini", "google_accounts.json"), join(cred.dir, "google_accounts.json"));
-    }
+    // Only the files its login made, which it may have renewed: never a conversation.
+    if ("dir" in cred) for (const f of filesUnder(agyKept(cred.dir))) syncBackIfChanged(join(home, relative(agyKept(cred.dir), f)), f);
   },
-  args: (model) => ["--acp", "--approval-mode", "default", ...(model ? ["-m", model] : [])],
-  env: (home, cred) => ({
-    HOME: home,
-    GEMINI_CLI_HOME: home,
-    GEMINI_SYSTEM_MD: join(home, "system.md"),
-    GEMINI_FORCE_FILE_STORAGE: "true",
-    NO_BROWSER: "true",
-    ...("key" in cred ? { GEMINI_API_KEY: cred.key } : {}),
-  }),
+  args: () => ["acp", "--agent", AGY_AGENT, "--sandbox", "--disable-telemetry", "--include-default-customizations=false"],
+  env: (home, cred) => ({ ...agyEnv(home), ...("key" in cred ? { GEMINI_API_KEY: cred.key } : {}) }),
   authMethod: (cred) => ("key" in cred ? "gemini-api-key" : "oauth-personal"),
   account(signInDir) {
     try {
-      const creds = JSON.parse(readFileSync(join(signInDir, "oauth_creds.json"), "utf8")) as { access_token?: unknown; refresh_token?: unknown };
-      if (!creds.access_token && !creds.refresh_token) return undefined;
-      try {
-        const accounts = JSON.parse(readFileSync(join(signInDir, "google_accounts.json"), "utf8")) as { active?: unknown };
-        if (typeof accounts.active === "string" && accounts.active) return accounts.active;
-      } catch {
-        // Optional metadata file.
-      }
-      return "google";
+      const marker = JSON.parse(readFileSync(join(signInDir, "account.json"), "utf8")) as { account?: unknown };
+      return typeof marker.account === "string" && marker.account ? marker.account : undefined;
     } catch {
       return undefined;
     }
   },
-  loginAcp(signInDir, home, device) {
-    const cfgDir = join(home, ".gemini");
-    mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(cfgDir, "settings.json"), JSON.stringify(geminiSettings("oauth-personal"), null, 2), { mode: 0o600 });
-    return {
-      args: ["--acp"],
-      methodId: "oauth-personal",
-      env: {
-        HOME: home,
-        GEMINI_CLI_HOME: home,
-        GEMINI_FORCE_FILE_STORAGE: "true",
-        ...(device ? { NO_BROWSER: "true" } : {}),
-      },
-      afterSuccess() {
-        copyIfExists(join(cfgDir, "oauth_creds.json"), join(signInDir, "oauth_creds.json"));
-        copyIfExists(join(cfgDir, "google_accounts.json"), join(signInDir, "google_accounts.json"));
-      },
-    };
+  loginCommand: (bin, signInDir, home, device) => ({
+    bin,
+    args: ["login", ...(device ? ["--no-browser"] : [])],
+    env: agyEnv(home),
+    async afterSuccess() {
+      for (const f of filesUnder(join(home, ".gemini"))) {
+        const at = relative(home, f);
+        if (statSync(f).size > 1024 * 1024 || /\.(log|lock)$|settings\.json$/.test(at)) continue;
+        copyIfExists(f, join(agyKept(signInDir), at));
+      }
+      // Signed in from the kept files alone? Else its sign-in is somewhere we must not use.
+      const fresh = mkdtempSync(join(tmpdir(), "agent-"));
+      try {
+        agyRestore(signInDir, fresh);
+        await promisify(execFile)(bin, ["login", "--status"], { cwd: fresh, timeout: 30_000, env: { PATH: "/usr/bin:/bin", TMPDIR: tmpdir(), ...agyEnv(fresh) } });
+        writeFileSync(join(signInDir, "account.json"), JSON.stringify({ account: "google" }), { mode: 0o600 });
+      } catch {
+        rmSync(agyKept(signInDir), { recursive: true, force: true });
+        console.error("Antigravity signed in, but not in the helper's own folder, so the helper won't use it. Use an API key instead: the helper's \"key antigravity\" command.");
+      } finally {
+        rmSync(fresh, { recursive: true, force: true });
+      }
+    },
+  }),
+  logoutCommand(bin, signInDir, home) {
+    agyRestore(signInDir, home);
+    return { bin, args: ["logout"], env: agyEnv(home) };
   },
-  sessionParams(home, systemPrompt) {
-    writeFileSync(join(home, "system.md"), systemPrompt, { mode: 0o600 });
-    return {};
-  },
-  checkAvailableModels: true,
+  sessionParams: () => ({}),
+  selectModelOption: true,
   modelsLate: () => false,
+  installHint: "Install its command-line program (agy) from antigravity.google.",
+  chatOnly: true,
+  chat: {
+    // Measured with 1.6.4: it waits 75 s for a tool, not 180 s. A question to the user can take longer.
+    maxCallMs: 60_000,
+    sessionParams: () => ({}),
+    ours(call) {
+      const input = call.rawInput;
+      if (!input || typeof input !== "object") return "unknown";
+      if (input.ServerName !== undefined) return input.ServerName === TOOL_SERVER ? "ours" : "no";
+      // Its list of background tasks, always empty here.
+      return call.title === "Run manage_task" && Object.keys(input).every((k) => ["Action", "TaskId", "Input"].includes(k)) ? "ours" : "no";
+    },
+  },
 };
 
-export const AGENT_SPECS: AgentSpec[] = [grok, codex, claude, gemini];
+export const AGENT_SPECS: AgentSpec[] = [grok, codex, claude, antigravity];
 export const findSpec = (id: string) => AGENT_SPECS.find((a) => a.id === id);

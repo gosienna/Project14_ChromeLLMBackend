@@ -70,7 +70,7 @@ async function seed(context: BrowserContext, sw: Worker, seeds: Seed[], index?: 
   await page.goto(`chrome-extension://${extId}/ui/workflows.html`);
   await page.evaluate(async (wfs) => {
     const db = await new Promise<IDBDatabase>((res, rej) => {
-      const r = indexedDB.open("local-llm-workflows", 3);
+      const r = indexedDB.open("local-llm-workflows");
       r.onupgradeneeded = () => {
         // As store.ts makes it (the page may have made it already).
         const have = r.result.objectStoreNames;
@@ -115,7 +115,7 @@ async function readVar(context: BrowserContext, sw: Worker, wfId: string, name: 
   if (!page.url().startsWith("chrome-extension")) await page.goto(`chrome-extension://${extId}/ui/workflows.html`);
   return page.evaluate(async ({ wfId, name }) => {
     const db = await new Promise<IDBDatabase>((res) => {
-      const r = indexedDB.open("local-llm-workflows", 3);
+      const r = indexedDB.open("local-llm-workflows");
       r.onsuccess = () => res(r.result);
     });
     const wf = await new Promise<any>((res) => (db.transaction("workflows").objectStore("workflows").get(wfId).onsuccess = (e) => res((e.target as IDBRequest).result)));
@@ -244,7 +244,7 @@ test("the user switches a page block on in its settings; the index follows", asy
   await expect.poll(() => sw.evaluate(async () => (((await chrome.storage.local.get("pageBlocks")).pageBlocks as unknown[] | undefined) ?? []).length), { timeout: 10_000 }).toBe(0);
 });
 
-test("Start on the canvas starts a page block on the matching tab, or says how to switch it on", async ({ context, sw }) => {
+test("Start on the canvas starts a page block on the matching tab, or asks to switch it on", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   await seed(context, sw, [
     { id: "wfR", matches: ["http://localhost:*/strict.html"], start: "button" },
@@ -263,10 +263,10 @@ test("Start on the canvas starts a page block on the matching tab, or says how t
   await doc.locator("#go").click();
   await expect(page.locator("[data-llm-block] em.tr")).toHaveCount(1, { timeout: 15_000 });
 
-  // Not switched on: nothing starts, and the message says what to do.
+  // Not switched on: nothing starts, and the user is asked.
   await canvas.goto(`chrome-extension://${extId}/ui/workflow.html?id=wfS`);
   await canvas.locator(".wf-block").getByRole("button", { name: "Start" }).click();
-  await expect(canvas.locator("body")).toContainText('Tick "Active on pages"', { timeout: 10_000 });
+  await expect(canvas.getByRole("dialog", { name: "Switch on a page block" })).toContainText("This block runs on web pages and is off");
   expect(page.frames().filter((f) => f.url().includes("page-block.html"))).toHaveLength(1);
 });
 
@@ -299,6 +299,13 @@ test("the app chat asks to switch a page block on; only the user's click in the 
   };
   const index = () => sw.evaluate(async () => (((await chrome.storage.local.get("pageBlocks")).pageBlocks as unknown[] | undefined) ?? []).length);
   const ask = '/tool page_block_activate {"block":"Translator wfP","reason":"Adds a Translate button"}';
+
+  // A normal edit prompts directly in chat, even without page_block_activate.
+  await say('/tool component_write {"scope":"wfP_b","name":"index.html","kind":"html","content":"<p>Updated</p>"}');
+  const update = canvas.getByRole("dialog", { name: "Switch on a page block" });
+  await expect(update).toContainText("Active on pages", { timeout: 10_000 });
+  await update.getByRole("button", { name: "Not now" }).click();
+  expect(await index()).toBe(0);
 
   // Not now: it stays off.
   await say(ask);
@@ -360,7 +367,7 @@ test("✕ on a page block's badge stops it and switches it off, so reloads don't
   const ext = context.pages().find((p) => p.url().startsWith(`chrome-extension://${extId}`))!;
   const enabled = await ext.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((res) => {
-      const r = indexedDB.open("local-llm-workflows", 3);
+      const r = indexedDB.open("local-llm-workflows");
       r.onsuccess = () => res(r.result);
     });
     const wf = await new Promise<any>((res) => (db.transaction("workflows").objectStore("workflows").get("wfOff").onsuccess = (e) => res((e.target as IDBRequest).result)));
@@ -477,4 +484,50 @@ document.getElementById("go").onclick = async () => {
   await page.locator("#name").evaluate((e) => e.setAttribute("data-secret", "1"));
   await page.locator("#name").fill("Ada");
   await expect.poll(async () => (await readVar(context, sw, "wfT", "count"))?.at(-1)).toEqual(["Ada", null]);
+});
+
+test("a page block that is off: Test here runs it without a page, and Turn on asks instead of failing", async ({ context, sw }) => {
+  await seed(context, sw, [{ id: "wfOff", matches: ["http://localhost:*/article.html"], enabled: false }]);
+  const extId = new URL(sw.url()).host;
+  const page = await context.newPage();
+  await page.goto(ARTICLE);
+  const canvas = await context.newPage();
+  await canvas.goto(`chrome-extension://${extId}/ui/workflow.html?id=wfOff`);
+  await canvas.locator(".wf-block .wf-block-title").click();
+  await canvas.getByRole("button", { name: "Test here" }).click();
+  await expect(canvas.getByRole("button", { name: "Restart block" })).toBeVisible();
+  await canvas.getByRole("button", { name: "Show UI" }).click();
+  await expect(canvas.locator(".wf-app-run")).toContainText("Live: Translator wfOff");
+  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
+  await canvas.getByRole("button", { name: "Stop block" }).click();
+
+  const dialog = canvas.getByRole("dialog", { name: "Switch on a page block" });
+  await canvas.getByRole("button", { name: "Turn on for pages…" }).click();
+  await expect(dialog).toContainText("This block runs on web pages and is off");
+  await dialog.getByRole("button", { name: "Not now" }).click();
+  await expect(canvas.getByRole("group", { name: "Errors" })).toHaveCount(0);
+  await canvas.locator(".wf-block").getByRole("button", { name: "Start", exact: true }).click();
+  await dialog.getByRole("button", { name: "Allow and switch on" }).click();
+  await blockDoc(page);
+});
+
+test("a page block opens and reuses its own tab without moving the page UI", async ({ context, sw }) => {
+  const html = `<button id="go">Open</button><script>
+    const go = document.querySelector('#go');
+    if (api.input?.pageTab) go.textContent = 'In tab';
+    else go.onclick = () => api.page.openTab();
+  </script>`;
+  await seed(context, sw, [{ id: "wfData", matches: ["http://localhost:*/article.html"], html }]);
+  const page = await context.newPage();
+  await page.goto(ARTICLE);
+  const doc = await blockDoc(page);
+  const opened = context.waitForEvent("page");
+  await doc.locator("#go").click();
+  const tab = await opened;
+  await expect((await blockDoc(tab)).locator("#go")).toHaveText("In tab");
+  await page.bringToFront();
+  await doc.locator("#go").click();
+  await expect.poll(() => tab.evaluate(() => document.visibilityState)).toBe("visible");
+  await expect(doc.locator("#go")).toHaveText("Open");
+  expect(context.pages().filter(p => p.url().includes("pageTab=1"))).toHaveLength(1);
 });

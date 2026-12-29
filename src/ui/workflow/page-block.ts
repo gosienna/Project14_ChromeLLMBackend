@@ -16,7 +16,7 @@ import { IoCard } from "./io-card";
 import { autoRuns, blockMode, blockUi, isPageBlock, type Block, type Workflow } from "./model";
 import { activeModulesWithCode } from "./modules";
 import { cardHost, confirmModal, fallbackBackend } from "./page-common";
-import { claimBlock, Presence } from "./presence";
+import { blockTabUrl, claimBlock, Presence } from "./presence";
 import { Runtime, type BlockState } from "./runtime";
 import { getWorkflow, onWorkflowChange, TAB_ID } from "./store";
 import { WorkflowSync } from "./sync";
@@ -171,7 +171,18 @@ async function start() {
       },
       framesChanged: () => render(),
       claim: (id, waitMs) => claimBlock(wf.id, `${id}@${tabId}`, waitMs),
-      page: (_id, op, args) => pageOp(op, args),
+      page: async (id, op, args) => {
+        if (op !== "openTab") return pageOp(op, args);
+        const url = blockTabUrl(wf.id, id) + "&pageTab=1";
+        const [existing] = await chrome.runtime.getContexts({ documentUrls: [url] });
+        if (existing && existing.tabId >= 0) {
+          await chrome.tabs.update(existing.tabId, { active: true });
+          await chrome.windows.update(existing.windowId, { focused: true });
+        } else {
+          await chrome.tabs.create({ url, active: true });
+        }
+        return null;
+      },
     },
     layer.element,
     { onWebPage: true },

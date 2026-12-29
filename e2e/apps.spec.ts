@@ -26,7 +26,7 @@ const appFile = {
 
 const shownApp = (page: Page) => page.locator(".wf-frame-box:not(.wf-frame-hidden)").frameLocator(".wf-block-frame").frameLocator("#app");
 
-test("the side panel has My apps, Chat, Build and the gear, the same in every build", async ({ context, sw }) => {
+test("the side panel has My apps, Chat, Agent, Build and the gear, the same in every build", async ({ context, sw }) => {
   const extId = new URL(sw.url()).host;
   const page = await context.newPage();
   await page.setViewportSize({ width: 420, height: 800 });

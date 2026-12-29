@@ -47,11 +47,13 @@ describe.runIf(Boolean(bin))("Codex CLI (@agentclientprotocol/codex-acp)", () =>
   let seen: Seen[];
   let dir: string;
   let runners: Runner[];
+  let chatReply = "";
   let callTool: string | undefined;
   const SYSTEM = "SYSTEM-MARKER answer briefly";
 
   beforeEach(async () => {
     seen = [];
+    chatReply = "";
     runners = [];
     callTool = undefined;
     server = createServer((req, res) => {
@@ -69,18 +71,21 @@ describe.runIf(Boolean(bin))("Codex CLI (@agentclientprotocol/codex-acp)", () =>
         if (callTool) {
           const name = callTool;
           callTool = undefined;
-          ev("response.output_item.added", { output_index: 0, item: { id: "fc_1", type: "function_call", call_id: "call_1", name, arguments: '{"cmd":"true"}' } });
-          ev("response.output_item.done", { output_index: 0, item: { id: "fc_1", type: "function_call", call_id: "call_1", name, arguments: '{"cmd":"true"}' } });
+          const item = { id: "fc_1", type: "function_call", call_id: "call_1", name, arguments: '{"cmd":"true"}' };
+          ev("response.output_item.added", { output_index: 0, item });
+          ev("response.output_item.done", { output_index: 0, item });
           ev("response.completed", { response: { id: "resp_1", status: "completed", model: j.model, usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } });
           return res.end();
         }
         ev("response.output_item.added", { output_index: 0, item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] } });
         ev("response.content_part.added", { item_id: "msg_1", output_index: 0, content_index: 0, part: { type: "output_text", text: "" } });
-        ev("response.output_text.delta", { item_id: "msg_1", output_index: 0, content_index: 0, delta: "Hello " });
-        ev("response.output_text.delta", { item_id: "msg_1", output_index: 0, content_index: 0, delta: "Codex" });
-        ev("response.output_text.done", { item_id: "msg_1", output_index: 0, content_index: 0, text: "Hello Codex" });
-        ev("response.content_part.done", { item_id: "msg_1", output_index: 0, content_index: 0, part: { type: "output_text", text: "Hello Codex" } });
-        ev("response.output_item.done", { output_index: 0, item: { id: "msg_1", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Hello Codex" }] } });
+        const reply = chatReply || "Hello Codex";
+        chatReply = "";
+        ev("response.output_text.delta", { item_id: "msg_1", output_index: 0, content_index: 0, delta: reply.slice(0, 6) });
+        ev("response.output_text.delta", { item_id: "msg_1", output_index: 0, content_index: 0, delta: reply.slice(6) });
+        ev("response.output_text.done", { item_id: "msg_1", output_index: 0, content_index: 0, text: reply });
+        ev("response.content_part.done", { item_id: "msg_1", output_index: 0, content_index: 0, part: { type: "output_text", text: reply } });
+        ev("response.output_item.done", { output_index: 0, item: { id: "msg_1", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: reply }] } });
         ev("response.completed", { response: { id: "resp_1", status: "completed", model: j.model, usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } });
         res.end();
       });
@@ -108,6 +113,51 @@ describe.runIf(Boolean(bin))("Codex CLI (@agentclientprotocol/codex-acp)", () =>
     runners.push(r);
     return r;
   }
+
+  it("passes the extension tool through a Codex chat", async () => {
+    const calls: string[] = [];
+    const chats = runner().chats((m) => {
+      if (m.type === "tool-call" && m.last) {
+        calls.push(m.name);
+        chats.result({ id: "r", chat: m.id, call: m.call, text: "RESULT-MARKER", isError: false });
+      }
+    });
+    try {
+      await chats.open({ id: "c", agent: "codex-cli", system: SYSTEM, tools: [{ name: "list_files", description: "List files", inputSchema: { type: "object", properties: {} } }] });
+      chatReply = 'EXTENSION_TOOL {"name":"list_files","args":{}}';
+      await chats.prompt({ id: "p", chat: "c", text: "List files" });
+      expect(seen[0].text).toContain("SYSTEM-MARKER");
+      expect(calls).toEqual(["list_files"]);
+      expect(seen.at(-1)!.text).toContain("RESULT-MARKER");
+    } finally {
+      chats.close();
+    }
+  });
+
+  it("a chat's reply with two calls, a repeated one and made-up text runs the calls and goes on", async () => {
+    const calls: string[] = [];
+    let text = "";
+    const chats = runner().chats((m) => {
+      if (m.type === "text") text += m.text;
+      if (m.type === "tool-call" && m.last) {
+        calls.push(m.name);
+        chats.result({ id: "r", chat: m.id, call: m.call, text: `RESULT-${m.name}`, isError: false });
+      }
+    });
+    try {
+      const tool = (name: string) => ({ name, description: name, inputSchema: { type: "object", properties: {} } });
+      await chats.open({ id: "c", agent: "codex-cli", system: SYSTEM, tools: [tool("list_files"), tool("read_file")] });
+      const list = 'EXTENSION_TOOL {"name":"list_files","args":{}}';
+      chatReply = `${list}\n${list}\nEXTENSION_TOOL {"name":"read_file","args":{"path":"a } b"}}\nThe files are made up.`;
+      await chats.prompt({ id: "p", chat: "c", text: "Look around" });
+      expect(calls).toEqual(["list_files", "read_file"]);
+      expect(seen.at(-1)!.text).toContain("RESULT-read_file");
+      expect(text).toContain("Hello Codex");
+      expect(text).not.toContain("made up");
+    } finally {
+      chats.close();
+    }
+  });
 
   async function ask(r: Runner, text: string, model?: string) {
     let out = "";
@@ -163,6 +213,7 @@ describe.runIf(Boolean(bin))("Codex CLI (@agentclientprotocol/codex-acp)", () =>
 
     // Even if a tool were enabled, the helper cancels on the ACP tool_call update.
     seen = [];
+    chatReply = "";
     callTool = "exec_command";
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     const r = runner({

@@ -1,8 +1,7 @@
-// The canvas side panel: tabs for Chat, Components (block settings and the
+// The canvas side panel: tabs for Chat (with run / stop, errors, logs and tests: run-bar.ts), Components (block settings and the
 // component editor), Data (the scope's I/O card; variables, live and editable, with their I/O and
 // type; the block's run info; files: images previewed, other types listed for download; datasets
-// read-only), Modules (module-bank libraries the workflow uses), Run (run / start / stop, live logs,
-// last result, tests), App (the selected block's UI when it runs in the side panel: its frame or
+// read-only), Modules (module-bank libraries the workflow uses), App (the selected block's UI when it runs in the side panel: its frame or
 // its I/O card, a preview, or where it runs instead) and Tools (the
 // registry, same panel as the playground's). Its scope follows the canvas selection.
 
@@ -14,7 +13,8 @@ import { ToolsPanel } from "../playground/tools-panel";
 import type { TestReport } from "./testing";
 import { ModulesTab } from "./modules-tab";
 import { SkillsTab } from "./skills-tab";
-import type { WorkflowChat } from "./chat";
+import type { ChatTab } from "./chat-tab";
+import { RunBar } from "./run-bar";
 import { deleteFile, fileNameFor, formatBytes, isImage, saveFile } from "./data-files";
 import {
   BLOCK_LOCATIONS,
@@ -88,6 +88,10 @@ export interface PanelApi {
   focusTab(id: string): void;
   /** Stop one block. */
   stopBlock(id: string): void;
+  /** Why the block's last start failed, if it did (a start that left no run record). */
+  problem(id: string): string | undefined;
+  /** Show the running block's UI in the App tab. */
+  showBlock(id: string): void;
   /** Show the block's UI in the App tab without running it. */
   previewBlock(id: string): Promise<string>;
   runAll(): void;
@@ -136,8 +140,8 @@ function writePref(key: string, value: string | null) {
   }
 }
 
-type Tab = "chat" | "components" | "data" | "modules" | "skills" | "run" | "app" | "tools";
-const TABS: Array<[Tab, string]> = [["chat", "Chat"], ["components", "Components"], ["data", "Data"], ["modules", "Modules"], ["skills", "Skills"], ["run", "Run"], ["app", "App"], ["tools", "Tools"]];
+type Tab = "chat" | "components" | "data" | "modules" | "skills" | "app" | "tools";
+const TABS: Array<[Tab, string]> = [["chat", "Chat"], ["components", "Components"], ["data", "Data"], ["modules", "Modules"], ["skills", "Skills"], ["app", "App"], ["tools", "Tools"]];
 
 
 const LOCATION_DESC: Record<BlockLocation, string> = {
@@ -188,17 +192,20 @@ export class SidePanel {
   private expandedVars = new Set<string>();
   private modulesTab: ModulesTab;
   private skillsTab: SkillsTab;
+  /** Run, stop, errors, logs and tests, at the top of the Chat tab. */
+  readonly run: RunBar;
 
-  constructor(private api: PanelApi, chat: WorkflowChat, tools: ToolsPanel) {
+  constructor(private api: PanelApi, chat: ChatTab, tools: ToolsPanel) {
     this.modulesTab = new ModulesTab({ wf: () => api.wf(), commit: () => api.commit(), changed: () => api.modulesChanged(), flash: (t, e) => this.flash(t, e) });
     this.skillsTab = new SkillsTab({ wf: () => api.wf(), scope: () => api.scope(), select: (s) => api.select(s), commit: () => api.commit(), changed: () => api.skillsChanged() });
+    this.run = new RunBar(api, (text) => chat.insert(text), (t, e) => this.flash(t, e));
+    chat.attachRun(this.run);
     this.sections = {
       chat: chat.element,
       components: h("div", { class: "wf-section stack" }),
       data: h("div", { class: "wf-section stack wf-data" }),
       modules: this.modulesTab.element,
       skills: this.skillsTab.element,
-      run: h("div", { class: "wf-section stack" }),
       app: h("div", { class: "wf-section wf-app" }),
       tools: h("div", { class: "wf-section" }, tools.element),
     };
@@ -264,6 +271,23 @@ export class SidePanel {
     if (text) setTimeout(() => this.note.textContent === text && (this.note.textContent = ""), 6000);
   }
 
+  /** Show the run's logs, open, in the Chat tab. */
+  showRun() {
+    this.run.open = true;
+    this.setTab("chat");
+  }
+
+  /** "Ask first" prompts for tools a block (or, with { subject }, something else) calls. */
+  confirmTool(name: string, args: Record<string, unknown>, who: string | { subject: string }): Promise<boolean> {
+    this.setTab("chat");
+    return this.run.confirmTool(name, args, who);
+  }
+
+  /** Test results (from run_tests or the Run tests button) are shown with the logs. */
+  showTests(scope: Scope, result: { report?: TestReport; error?: string }) {
+    this.run.showTests(scope, result);
+  }
+
   setTab(tab: Tab) {
     this.tab = tab;
     this.render();
@@ -283,7 +307,7 @@ export class SidePanel {
     if (this.tab === "data" && this.renamingId === null && this.editingVarId === null && !typing) this.renderData();
     if (this.tab === "modules") void this.modulesTab.render();
     if (this.tab === "skills") void this.skillsTab.render();
-    if (this.tab === "run") this.renderRun();
+    this.run.render();
     const typingApp = !!this.appCard?.element.contains(document.activeElement) && this.appCard.scope === scope;
     if (this.tab === "app" && !typingApp) this.renderApp();
     if (this.tab === "app" && typingApp) this.appCard?.update();
@@ -293,11 +317,13 @@ export class SidePanel {
     // in place (hidden when another tab shows): moving or detaching its iframe would reload the
     // app and lose what the user did in it, a running app block included.
     const want = this.sections[this.tab];
-    const app = this.sections.app;
-    if (app.parentElement !== this.body) this.body.append(app);
-    for (const c of [...this.body.children]) if (c !== app && c !== want) c.remove();
-    if (want !== app && want.parentElement !== this.body) this.body.insertBefore(want, app);
+    // The chat stays too, laid out but unseen: an agent may be trying the app in its preview.
+    const { app, chat } = this.sections;
+    if (app.parentElement !== this.body) this.body.append(chat, app);
+    for (const c of [...this.body.children]) if (c !== app && c !== chat && c !== want) c.remove();
+    if (want.parentElement !== this.body) this.body.insertBefore(want, app);
     app.hidden = want !== app;
+    chat.classList.toggle("wf-offstage", want !== chat);
     this.api.placeFrames();
   }
 
@@ -1065,131 +1091,6 @@ export class SidePanel {
     return h("details", { class: "wf-dataset" },
       h("summary", { class: "small" }, h("code", {}, c.name), ` ${scope === GLOBAL ? "global" : "private"} · ${c.content.length} chars`),
       h("pre", { class: "pg-tool-result" }, text.length > LIMIT ? `${text.slice(0, LIMIT)}\n… (${text.length - LIMIT} more chars; edit it in Components)` : text));
-  }
-
-  // ---- Run ----------------------------------------------------------------------
-
-  private renderRun() {
-    const wf = this.api.wf();
-    const scope = this.api.scope();
-    const el = this.sections.run;
-    const running = this.api.running();
-    const untrusted = wf.untrusted
-      ? h("div", { class: "warn stack" },
-        h("p", {}, "This app was imported. Its scripts don't run until you allow them."),
-        h("p", { class: "small" }, `Tools its scripts call: ${toolsUsed(wf).join(", ") || "none"}. Read the scripts in Components first.`),
-        h("button", { type: "button", class: "primary", onclick: () => this.api.allowScripts() }, "Allow scripts"))
-      : "";
-    const block = scope === GLOBAL ? undefined : wf.blocks.find((b) => b.id === scope);
-    const live = this.api.runtime.live;
-    const blockLive = !!block && (!!this.api.runtime.runner.get(block.id)?.running || !!this.api.where(block.id)?.elsewhere);
-    const buttons = h("div", { class: "row" },
-      block
-        ? blockLive
-          ? h("button", { type: "button", class: "danger", onclick: () => this.api.stopBlock(block.id) }, "Stop block")
-          : h("button", { type: "button", class: "primary", disabled: (running && blockMode(block) === "once") || !!wf.untrusted, onclick: () => this.api.runBlock(block.id) }, blockMode(block) === "live" ? "Start block" : "Run block")
-        : "",
-      h("button", { type: "button", disabled: running || !!wf.untrusted || !wf.blocks.length, onclick: () => this.api.runAll() }, "Run app"),
-      h("button", { type: "button", disabled: !running && !live.length, title: "Stop the run and every live block", onclick: () => this.api.stop() }, live.length ? `Stop all (${live.length} live)` : "Stop"));
-    const auto = h("input", { type: "checkbox", checked: autoRuns(wf), disabled: !!wf.untrusted, onchange: () => this.api.setAutoRun(auto.checked) });
-    const autoRun = h("label", { class: "small", title: "Blocks, scripts and every tool the chat or this app's scripts call go ahead without asking, deletes and module adds included. Only for this app." },
-      auto, " Auto-run: don't ask before tools in this app");
-    const blocks = scope === GLOBAL ? wf.blocks : wf.blocks.filter((s) => s.id === scope);
-    el.replaceChildren(
-      untrusted,
-      buttons,
-      autoRun,
-      this.testsCard(wf, scope),
-      h("p", { class: "small muted" }, `Run app starts the live blocks, then runs the once blocks in order: each one's output (api.done, or main.js's return value) is the next one's api.input. Live blocks keep running until stopped. Browser tools act on the block's current tab; ${autoRuns(wf) ? "auto-run is on, so tools run without asking." : "tools set to “Ask first” ask here."}`),
-      this.confirmBox,
-      ...blocks.map((s) => this.runCard(s)),
-    );
-  }
-
-  /** The last test report, and the scope it was for. */
-  private tests: { scope: Scope; report?: TestReport; error?: string } | null = null;
-
-  /** Test results (from run_tests or the Run tests button) are shown in the Run tab. */
-  showTests(scope: Scope, result: { report?: TestReport; error?: string }) {
-    this.tests = { scope, ...result };
-    if (this.tab === "run") this.render();
-  }
-
-  private testsCard(wf: Workflow, scope: Scope) {
-    const scopes = scope === GLOBAL ? [GLOBAL, ...wf.blocks.map((s) => s.id)] : [scope];
-    const count = scopes.reduce((n, s) => n + scopeComponents(wf, s).filter((c) => c.kind === "script" && isTestName(c.name)).length, 0);
-    const testing = this.api.testing();
-    const run = h("button", {
-      type: "button",
-      disabled: testing || !count || !!wf.untrusted,
-      title: count ? "Run the *.test.js files here. Calls to the LLM, tools and tabs are faked, and writes are thrown away, unless a test asks for real ones." : "No test files here: tests are script components named *.test.js",
-      onclick: () => {
-        this.tests = { scope };
-        this.render();
-        void this.api.runTests(scope).then(
-          (report) => this.showTests(scope, { report }),
-          (e: Error) => this.showTests(scope, { error: e.message }),
-        );
-      },
-    }, testing ? "Testing…" : `Run tests (${count})`);
-    const t = this.tests && this.tests.scope === scope ? this.tests : null;
-    const report = t?.report;
-    return h("section", { class: "card wf-tests stack" },
-      h("div", { class: "row" }, h("strong", {}, "Tests"), h("span", { class: "pg-spacer" }),
-        report ? h("span", { class: `small wf-status wf-status-${report.failed ? "error" : "ok"}` }, `${report.passed}/${report.total} passed`) : "",
-        run),
-      t?.error ? h("pre", { class: "small warn-text wf-run-error" }, t.error) : "",
-      report
-        ? h("ul", { class: "wf-test-list" }, ...report.results.map((r) =>
-          h("li", { class: `wf-test wf-test-${r.status}` },
-            h("span", { class: "small" }, `${r.status === "pass" ? "✓" : "✗"} `, h("code", {}, r.file), ` ${r.name}`, h("span", { class: "muted" }, ` · ${r.ms} ms`)),
-            r.error ? h("pre", { class: "small warn-text wf-run-error" }, r.error) : "",
-            r.appErrors?.length ? h("pre", { class: "small warn-text wf-run-error" }, r.appErrors.join("\n")) : "",
-            r.logs?.length ? h("details", {}, h("summary", { class: "small" }, `Log (${r.logs.length})`), h("pre", { class: "wf-output" }, r.logs.join("\n"))) : "")))
-        : !t && count ? h("p", { class: "small muted" }, `${count} test file${count === 1 ? "" : "s"}. The app chat runs them with run_tests.`) : "");
-  }
-
-  /** "Ask first" prompts for tools a block calls. */
-  readonly confirmBox = h("div", { class: "wf-confirms stack" });
-
-  /** `who`: a block title, or { subject } for other callers (tests). */
-  confirmTool(name: string, args: Record<string, unknown>, who: string | { subject: string }): Promise<boolean> {
-    this.setTab("run");
-    return new Promise((resolve) => {
-      const box = h("div", { class: "warn stack" },
-        h("p", { class: "small" }, typeof who === "string" ? `Block “${who}” wants to run ` : `${who.subject} `, h("code", {}, name)),
-        h("pre", { class: "pg-tool-args" }, JSON.stringify(args, null, 2)),
-        h("div", { class: "row" },
-          h("button", { type: "button", class: "primary", onclick: () => answer(true) }, "Run"),
-          h("button", { type: "button", onclick: () => answer(false) }, "Deny")));
-      const answer = (ok: boolean) => {
-        box.remove();
-        resolve(ok);
-      };
-      this.confirmBox.append(box);
-    });
-  }
-
-  private runCard(block: Block) {
-    const r = block.lastRun;
-    const running = this.api.runtime.runner.get(block.id);
-    const live = this.api.logs(block.id);
-    const logs = live.length ? live : (r?.logs ?? []);
-    let output = "";
-    try {
-      output = r?.output === undefined ? "" : JSON.stringify(r.output, null, 2);
-    } catch {
-      output = String(r?.output);
-    }
-    return h("section", { class: "card wf-run" },
-      h("div", { class: "row" }, h("strong", {}, block.title), h("span", { class: `wf-badge wf-mode-${blockMode(block)}` }, blockMode(block)), h("span", { class: "pg-spacer" }),
-        running?.running
-          ? h("span", { class: `small wf-status wf-status-${running.mode === "live" ? "live" : "running"}` }, running.mode === "live" ? "live" : "running…")
-          : h("span", { class: `small wf-status wf-status-${r?.status ?? "none"}` }, r ? `${r.status} · ${(r.ms / 1000).toFixed(1)} s · ${new Date(r.startedAt).toLocaleTimeString()}` : "not run")),
-      running?.errors.length ? h("pre", { class: "small warn-text wf-run-error" }, running.errors.slice(-3).join("\n")) : "",
-      r?.error ? h("pre", { class: "small warn-text wf-run-error" }, r.error) : "",
-      output && output !== "null" ? h("details", { open: true }, h("summary", { class: "small" }, "Output"), h("pre", { class: "wf-output" }, output.length > 20000 ? `${output.slice(0, 20000)}\n…` : output)) : "",
-      logs.length ? h("details", { open: live.length > 0 }, h("summary", { class: "small" }, `Log (${logs.length})`), h("pre", { class: "wf-output" }, logs.join("\n"))) : "");
   }
 
   // ---- App: the selected block's UI ------------------------------------------------------

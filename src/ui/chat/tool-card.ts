@@ -74,6 +74,8 @@ export function toolCard(name: string, args?: Record<string, unknown>): ToolCard
     },
     done(text, isError, value) {
       status.textContent = isError ? "failed" : "done";
+      // A question nobody answered (the turn was stopped) can't be answered any more.
+      actions.hidden = true;
       result.textContent = text;
       result.hidden = false;
       result.classList.toggle("warn-text", isError);

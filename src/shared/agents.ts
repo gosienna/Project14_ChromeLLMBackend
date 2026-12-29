@@ -15,7 +15,18 @@ export const AGENTS: AgentDef[] = [
   { id: "grok-cli", name: "Grok CLI" },
   { id: "codex-cli", name: "Codex" },
   { id: "claude-code", name: "Claude Code" },
-  { id: "gemini-cli", name: "Gemini CLI" },
+];
+
+/**
+ * Agents with a chat of their own (ui/agent/): they run their own loop, and their only tools are
+ * the extension's. Antigravity is here only: its terms allow a chat around it, not using it as a
+ * plain model, so it is never in AGENTS and never a backend.
+ */
+export const CHAT_AGENTS: AgentDef[] = [
+  { id: "antigravity", name: "Antigravity" },
+  { id: "codex-cli", name: "Codex" },
+  { id: "claude-code", name: "Claude Code" },
+  { id: "grok-cli", name: "Grok CLI" },
 ];
 
 export const findAgent = (backendId: string): AgentDef | undefined => AGENTS.find((a) => a.id === splitBackendId(backendId).provider);

@@ -169,7 +169,7 @@ test("needs a mock", async (t) => {
   await canvas.locator(".wf-block").first().click();
   await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
 
-  // Real calls ask in the Run tab.
+  // Real calls ask in the Chat tab.
   await write(canvas, "block.test.js", "script", `test("live", async (t) => {
   await t.real("llm");
   await t.block({ input: "hello" });
@@ -186,8 +186,9 @@ test("needs a mock", async (t) => {
   r = await lastResult(canvas);
   expect(r).toMatchObject({ passed: 1, total: 1 });
 
-  // The Run tab shows the last report.
-  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Run" }).click();
+  // The last report is under the Chat tab's Log.
+  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
+  await canvas.locator(".wf-run-toggle").click();
   await expect(canvas.locator(".wf-tests")).toContainText("1/1 passed");
   await expect(canvas.locator(".wf-tests").getByRole("button", { name: "Run tests (1)" })).toBeVisible();
 });

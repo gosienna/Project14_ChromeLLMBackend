@@ -22,7 +22,24 @@ export type ToHelper =
   | { type: "hello"; id: string }
   | { type: "agents"; id: string }
   | { type: "generate"; id: string; agent: string; model?: string; messages: AgentMessage[] }
-  | { type: "abort"; id: string; target: string };
+  | { type: "abort"; id: string; target: string }
+  // An agent's own chat (ui/agent/): it runs its own loop, and its only tools are the ones named here.
+  // `id` names the chat from then on.
+  | { type: "chat-open"; id: string; agent: string; model?: string; system: string; tools: AgentTool[] }
+  /** `id` names this turn: its text, thought, done and error come back under it, and `abort` stops it. */
+  | { type: "chat-prompt"; id: string; chat: string; text: string; images?: ImageInput[] }
+  | { type: "chat-close"; id: string; chat: string }
+  | { type: "tool-result"; id: string; chat: string; call: string; text: string; isError: boolean };
+
+/** A tool of the extension's, offered to an agent through the helper's MCP server. */
+export interface AgentTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+/** The MCP server's name, which agents put before our tools' names. */
+export const TOOL_SERVER = "browser";
 
 export type FromHelper =
   | { type: "hello"; id: string; protocol: number; version: string }
@@ -31,6 +48,12 @@ export type FromHelper =
   /** During `generate`, when the CLI has started: the models it offers now, the one it runs first. */
   | { type: "models"; id: string; models: AgentModel[] }
   | { type: "done"; id: string }
+  /** The chat is ready: the models the agent offers, and the one it runs. */
+  | { type: "chat-opened"; id: string; models: AgentModel[]; model?: string }
+  /** The chat `id` is over: its agent ended. */
+  | { type: "chat-ended"; id: string; message: string }
+  /** The agent of chat `id` calls one of our tools: its arguments as JSON, in pieces. */
+  | { type: "tool-call"; id: string; call: string; name: string; args: string; last: boolean }
   | { type: "error"; id: string; name: string; message: string };
 
 type Obj = Record<string, unknown>;
@@ -58,6 +81,14 @@ function parseMessage(v: unknown): AgentMessage | null {
   return images.every((i) => i !== null) ? { role: v.role, content: v.content, images: images as ImageInput[] } : null;
 }
 
+const LIMITS = { tools: 128, description: 8_000, schema: 60_000, system: 400_000, text: 2_000_000, images: 20 };
+
+function parseTool(v: unknown): AgentTool | null {
+  if (!isObj(v) || !only(v, "name", "description", "inputSchema")) return null;
+  if (typeof v.name !== "string" || !/^[\w-]{1,64}$/.test(v.name) || !isStr(v.description, LIMITS.description) || !isObj(v.inputSchema)) return null;
+  return JSON.stringify(v.inputSchema).length <= LIMITS.schema ? { name: v.name, description: v.description, inputSchema: v.inputSchema } : null;
+}
+
 /** The helper's check of a message from the extension; null refuses it. */
 export function parseToHelper(v: unknown): ToHelper | null {
   if (!isObj(v) || !isId(v.id)) return null;
@@ -74,6 +105,25 @@ export function parseToHelper(v: unknown): ToHelper | null {
       if (!messages.length || !messages.every((m) => m !== null)) return null;
       return { type: "generate", id: v.id, agent: v.agent, ...(v.model !== undefined ? { model: v.model } : {}), messages: messages as AgentMessage[] };
     }
+    case "chat-open": {
+      if (!only(v, "type", "id", "agent", "model", "system", "tools") || !isId(v.agent) || !isStr(v.system, LIMITS.system)) return null;
+      if ((v.model !== undefined && !isModelId(v.model)) || !Array.isArray(v.tools) || v.tools.length > LIMITS.tools) return null;
+      const tools = v.tools.map(parseTool);
+      if (!tools.every((t) => t !== null) || new Set(tools.map((t) => t.name)).size !== tools.length) return null;
+      return { type: "chat-open", id: v.id, agent: v.agent, ...(v.model !== undefined ? { model: v.model } : {}), system: v.system, tools };
+    }
+    case "chat-prompt": {
+      if (!only(v, "type", "id", "chat", "text", "images") || !isId(v.chat) || !isStr(v.text, LIMITS.text)) return null;
+      if (v.images === undefined) return { type: "chat-prompt", id: v.id, chat: v.chat, text: v.text };
+      if (!Array.isArray(v.images) || v.images.length > LIMITS.images) return null;
+      const images = v.images.map(parseImage);
+      return images.every((i) => i !== null) ? { type: "chat-prompt", id: v.id, chat: v.chat, text: v.text, images } : null;
+    }
+    case "chat-close":
+      return only(v, "type", "id", "chat") && isId(v.chat) ? { type: "chat-close", id: v.id, chat: v.chat } : null;
+    case "tool-result":
+      return only(v, "type", "id", "chat", "call", "text", "isError") && isId(v.chat) && isId(v.call) && isStr(v.text, LIMITS.text) && typeof v.isError === "boolean"
+        ? { type: "tool-result", id: v.id, chat: v.chat, call: v.call, text: v.text, isError: v.isError } : null;
   }
   return null;
 }
@@ -115,6 +165,16 @@ export function parseFromHelper(v: unknown): FromHelper | null {
       return only(v, "type", "id", "text") && isStr(v.text, TEXT_PIECE) ? { type: v.type, id: v.id, text: v.text } : null;
     case "done":
       return only(v, "type", "id") ? { type: "done", id: v.id } : null;
+    case "chat-opened": {
+      if (!only(v, "type", "id", "models", "model") || !Array.isArray(v.models) || (v.model !== undefined && !isModelId(v.model))) return null;
+      const models = v.models.map(parseModel);
+      return models.every((m) => m !== null) ? { type: "chat-opened", id: v.id, models: models as AgentModel[], ...(v.model !== undefined ? { model: v.model as string } : {}) } : null;
+    }
+    case "chat-ended":
+      return only(v, "type", "id", "message") && isStr(v.message) ? { type: "chat-ended", id: v.id, message: v.message } : null;
+    case "tool-call":
+      return only(v, "type", "id", "call", "name", "args", "last") && isId(v.call) && typeof v.name === "string" && /^[\w-]{1,64}$/.test(v.name) && isStr(v.args, TEXT_PIECE) && typeof v.last === "boolean"
+        ? { type: "tool-call", id: v.id, call: v.call, name: v.name, args: v.args, last: v.last } : null;
     case "error":
       return only(v, "type", "id", "name", "message") && isStr(v.name, 100) && isStr(v.message) ? { type: "error", id: v.id, name: v.name, message: v.message } : null;
   }

@@ -65,7 +65,9 @@ export function runHost(store: Store, version: string, args: string[]): void {
   const runner = new Runner(store);
   const jobs = new Map<string, AbortController>();
   const send = (m: FromHelper) => void process.stdout.write(frame(m));
+  const chats = runner.chats(send);
   const end = () => {
+    chats.close();
     runner.close();
     process.exit(0);
   };
@@ -84,7 +86,16 @@ export function runHost(store: Store, version: string, args: string[]): void {
       case "agents":
         return void runner.agents().then((agents) => send({ type: "agents", id: m.id, agents }), (e) => fail(m.id, e));
       case "abort":
+        chats.cancel(m.target);
         return jobs.get(m.target)?.abort();
+      case "chat-open":
+        return void chats.open(m).catch((e) => fail(m.id, e));
+      case "chat-prompt":
+        return void chats.prompt(m).catch((e) => fail(m.id, e));
+      case "chat-close":
+        return chats.closeChat(m.chat);
+      case "tool-result":
+        return chats.result(m);
       case "generate": {
         if (jobs.has(m.id)) return;
         const job = new AbortController();

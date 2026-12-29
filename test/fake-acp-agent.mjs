@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for an agent CLI: speaks ACP on stdin/stdout and does what the last user text asks
-// for (THINK, PERMISSION, TOOL, HANG, CRASH, BIG); else it echoes what it was sent.
+// for (THINK, PERMISSION, TOOL, HANG, CRASH, BIG); else it echoes what it was sent. With MCP servers
+// (an agent's own chat), each line "CALL <tool> <json arguments>" calls a tool and says its result.
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -31,11 +32,46 @@ const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...
 const update = (sessionId, u) => send({ method: "session/update", params: { sessionId, update: u } });
 const say = (id, text, kind = "agent_message_chunk") => update(id, { sessionUpdate: kind, content: { type: "text", text } });
 
+async function mcp(server, method, params, id) {
+  const headers = { "content-type": "application/json", ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])) };
+  const res = await fetch(server.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...(id ? { id } : {}), method, params }) });
+  return id ? (await res.json()).result : null;
+}
+
+/** As Grok calls an MCP tool: reported, permission asked, called. */
+async function callTool(sessionId, server, name, args) {
+  const toolCallId = `call${++asked}`;
+  const _meta = { "x.ai/tool": { name: "use_tool" } };
+  const rawInput = { tool_name: `${server.name}__${name}`, tool_input: args };
+  update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: "use_tool", rawInput, _meta });
+  const rid = `ask${++asked}`;
+  send({ id: rid, method: "session/request_permission", params: { sessionId, toolCall: { toolCallId, title: name, rawInput, _meta }, options: [{ optionId: "always", kind: "allow_always" }, { optionId: "yes", kind: "allow_once" }] } });
+  const r = await new Promise((resolve) => waiting.set(rid, resolve));
+  if (r.result?.outcome?.optionId !== "yes") return "not allowed";
+  const out = await mcp(server, "tools/call", { name, arguments: args }, asked);
+  update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+  return `${out.isError ? "ERROR " : ""}${out.content[0].text}`;
+}
+
 async function prompt(id, p) {
   const s = sessions.get(p.sessionId);
   s.prompts++;
-  const text = p.prompt.map((b) => (b.type === "text" ? b.text : `<${b.type} ${b.mimeType}>`)).join("");
+  const all = p.prompt.map((b) => (b.type === "text" ? b.text : `<${b.type} ${b.mimeType}>`)).join("");
+  // Only the new message says what to do, not the transcript before it (ui/agent/transcript.ts).
+  const text = all.split("The user's new message:]").pop();
   const end = (stopReason = "end_turn") => send({ id, result: { stopReason } });
+  const calls = [...text.matchAll(/^CALL (\w+) (.*)$/gm)];
+  if (s.server && calls.length) {
+    let stopped = false;
+    s.cancel = () => (stopped = true);
+    for (const [, name, args] of calls) {
+      say(p.sessionId, `Calling ${name}. `);
+      const result = await callTool(p.sessionId, s.server, name, JSON.parse(args));
+      if (stopped) return end("cancelled");
+      say(p.sessionId, `RESULT<${result}> `);
+    }
+    return end();
+  }
   if (text.includes("THINK")) say(p.sessionId, "pondering", "agent_thought_chunk");
   if (text.includes("CRASH")) process.exit(3);
   if (text.includes("HANG")) return void (s.cancel = text.includes("DEAF") ? () => {} : () => end("cancelled"));
@@ -49,13 +85,14 @@ async function prompt(id, p) {
   }
   if (text.includes("TOOL")) {
     say(p.sessionId, "before ");
-    update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: "t", title: "run_terminal_command" });
+    update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: "t", title: "run_terminal_command", ...(text.includes("NAMELESS") ? {} : { _meta: { "x.ai/tool": { name: "run_terminal_command" } } }) });
     say(p.sessionId, "after");
+    if (text.includes("NAMELESS")) return end();
     s.cancel = () => end("cancelled");
     return;
   }
   say(p.sessionId, `[${s.model} session ${s.n} prompt ${s.prompts}] `);
-  say(p.sessionId, `system<${s.system}> prompt<${text}>`);
+  say(p.sessionId, `system<${s.system}> prompt<${all}>`);
   end();
 }
 
@@ -64,7 +101,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (!m.method) return waiting.get(m.id)?.(m);
   switch (m.method) {
     case "initialize":
-      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: signedIn ? [{ id: "cached_token" }] : process.env.FAKE_EXPIRED ? [{ id: "grok.com" }] : [{ id: "xai.api_key" }] } });
+      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } }, authMethods: signedIn ? [{ id: "cached_token" }] : process.env.FAKE_EXPIRED ? [{ id: "grok.com" }] : [{ id: "xai.api_key" }] } });
     case "authenticate":
       return (m.params.methodId === "cached_token" ? signedIn : process.env.XAI_API_KEY) ? send({ id: m.id, result: {} }) : send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
     case "session/new": {
@@ -72,7 +109,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // Like Grok while it waits for its provider's model list.
       if (process.env.FAKE_LATE) send({ method: "_x.ai/session/setup", params: { method: "session/new", phase: "model_catalog", sessionId } });
       const model = known(m.params._meta.modelId) ?? launched;
-      sessions.set(sessionId, { model, n: sessions.size + 1, prompts: 0, system: m.params._meta.systemPromptOverride });
+      const server = m.params.mcpServers[0];
+      if (server) void mcp(server, "initialize", { protocolVersion: "2025-06-18" }, 1).then(() => mcp(server, "notifications/initialized")).then(() => mcp(server, "tools/list", {}, 2));
+      sessions.set(sessionId, { server, model, n: sessions.size + 1, prompts: 0, system: m.params._meta.systemPromptOverride });
       return send({ id: m.id, result: { sessionId, configOptions: [{ id: "model", currentValue: model, options: models.map((v) => ({ value: v, name: v })) }] } });
     }
     case "session/prompt":

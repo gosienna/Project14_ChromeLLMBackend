@@ -38,9 +38,9 @@ const generate = (id: string): Extract<ToHelper, { type: "generate" }> => ({ typ
 describe("agent ids", () => {
   it("are not providers, and don't clash with one", () => {
     const providers = allProviders(DEFAULT_SETTINGS).map((p) => p.id);
-    expect(AGENTS.map((a) => a.id)).toEqual(["grok-cli", "codex-cli", "claude-code", "gemini-cli"]);
+    expect(AGENTS.map((a) => a.id)).toEqual(["grok-cli", "codex-cli", "claude-code"]);
     for (const a of AGENTS) expect(providers).not.toContain(a.id);
-    for (const id of ["grok-cli:grok-4.5", "codex-cli:gpt-6.3-astra", "claude-code:sonnet", "gemini-cli:gemini-3.8-flash"]) {
+    for (const id of ["grok-cli:grok-4.5", "codex-cli:gpt-6.3-astra", "claude-code:sonnet"]) {
       expect(isAgentId(id)).toBe(true);
     }
     for (const id of ["xai", "openai", "anthropic", "gemini"]) expect(isAgentId(id)).toBe(false);

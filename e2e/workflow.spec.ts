@@ -35,6 +35,13 @@ async function say(page: Page, text: string) {
 }
 
 async function tab(page: Page, name: string) {
+  // Runs, logs and tests are in the Chat tab, under Log.
+  if (name === "Run") {
+    await tab(page, "Chat");
+    const log = page.locator(".wf-run-toggle");
+    if ((await log.getAttribute("aria-expanded")) === "false") await log.click();
+    return;
+  }
   await page.locator(".wf-tabs").getByRole("tab", { name }).click();
 }
 
@@ -1294,4 +1301,40 @@ test("importing an app that needs other backends asks to turn them on, or uses d
   await expect(wf.locator(".wf-backend-banner")).toContainText("1 LLM backend this app uses isn't ready");
   await wf.locator(".wf-backend-banner").click();
   await expect(dialog.locator('[data-backend="openai:gpt-6-luna"]')).toContainText("OpenAI is off");
+});
+
+test("Chat tab: run and restart a block, its error and log stay, and Ask to fix puts them in the message box", async ({ context, sw }) => {
+  const { canvas } = await newWorkflow(context, new URL(sw.url()).host);
+  await canvas.getByRole("button", { name: "+ Block" }).click();
+  await addComponent(canvas, "main.js", "script", 'api.log("before it breaks"); undefinedThing();');
+  await tab(canvas, "Chat");
+  await expect(canvas.locator(".wf-tabs").getByRole("tab")).toHaveText(["Chat", "Components", "Data", "Modules", "Skills", "App", "Tools"]);
+  await canvas.getByRole("button", { name: "Run block" }).click();
+  const problem = canvas.getByRole("group", { name: "Errors" });
+  await expect(problem).toContainText("undefinedThing is not defined");
+  await problem.getByRole("button", { name: "Ask to fix" }).click();
+  const box = canvas.getByLabel("Message", { exact: true });
+  await expect(box).toHaveValue(/fails when I run it[\s\S]*undefinedThing is not defined[\s\S]*Log:\n[\s\S]*before it breaks/);
+  // Nothing is sent by itself.
+  await expect(canvas.locator(".pg-user")).toHaveCount(0);
+  await problem.getByRole("button", { name: "Dismiss" }).click();
+  await expect(problem).toHaveCount(0);
+  await tab(canvas, "Run");
+  await expect(canvas.locator(".wf-run-log")).toContainText("before it breaks");
+  // It fails again: shown again.
+  await canvas.getByRole("button", { name: "Run block" }).click();
+  await expect(problem).toBeVisible();
+
+  // A live block: started, restarted with new code, stopped.
+  await say(canvas, '/tool block_update {"block":"1","mode":"live"}');
+  await say(canvas, '/tool component_write {"scope":"1","name":"main.js","kind":"script","content":"api.log(\\"version one\\");"}');
+  await canvas.getByRole("button", { name: "Start block" }).click();
+  await expect(canvas.locator(".wf-run-log")).toContainText("version one");
+  await expect(problem).toHaveCount(0);
+  await say(canvas, '/tool component_write {"scope":"1","name":"main.js","kind":"script","content":"api.log(\\"version two\\");"}');
+  await canvas.getByRole("button", { name: "Restart block" }).click();
+  await expect(canvas.locator(".wf-run-log")).toContainText("version two");
+  await expect(canvas.locator(".wf-run-log")).not.toContainText("version one");
+  await canvas.getByRole("button", { name: "Stop block" }).click();
+  await expect(canvas.getByRole("button", { name: "Start block" })).toBeVisible();
 });

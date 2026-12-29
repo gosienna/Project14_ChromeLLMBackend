@@ -30,6 +30,7 @@ const params = new URLSearchParams(location.search);
 const wfId = params.get("id") ?? "";
 const blockId = params.get("block") ?? "";
 const req = params.get("req");
+const pageTab = params.get("pageTab") === "1";
 /**
  * Opened from My apps (`app=1`): the app's face. A slim header (back to My apps, the app's name,
  * Run / Stop, Edit), no moves or logs, and it starts by itself: the tile's Run was the click.
@@ -129,7 +130,7 @@ function render() {
   banner.hidden = !wf.untrusted;
   banner.textContent = !wf.untrusted ? "" : appMode
     ? "This app isn't installed yet: go back to My apps and review it first."
-    : "This app was imported: nothing runs until its scripts are allowed in the editor tab (Run tab → Allow scripts).";
+    : "This app was imported: nothing runs until its scripts are allowed in the editor tab (Chat tab → Allow scripts).";
   const showFrame = !!frame && frame.kind === "html" && blockUi(b) === "custom";
   slot.hidden = !showFrame;
   if (!card) card = new IoCard(cardHost(() => wf, commit), b.id);
@@ -148,7 +149,7 @@ function render() {
 
 const hasOwnUi = (b: Block) => blockEntry(b)?.kind === "html" && blockUi(b) === "custom";
 
-async function run(input?: { value: unknown }) {
+async function run(input: { value: unknown } | undefined = pageTab ? { value: { pageTab: true } } : undefined) {
   try {
     const r = await runtime.run(blockId, undefined, input ? { input } : {});
     const b = block();
@@ -295,7 +296,7 @@ async function start() {
   // My apps: the tile's Run click starts it (only an allowed workflow; a block another page runs
   // is said so by run()).
   const b = block();
-  if (appMode && !req && b && blockEntry(b) && !wf.untrusted) void run().catch(() => {});
+  if ((appMode || pageTab) && !req && b && blockEntry(b) && !wf.untrusted) void run().catch(() => {});
   // Opened for a run: say so; the workflow tab sends what to run.
   if (req) {
     presence.ready(blockId, req);

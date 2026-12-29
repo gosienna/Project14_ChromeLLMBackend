@@ -3,7 +3,7 @@
 // are gathered by the caller. Mirrors the router's backendSpec checks, so "ok" here means the
 // router will accept the id.
 
-import { findAgent, type AgentFacts, type AgentState } from "./agents";
+import { CHAT_AGENTS, findAgent, type AgentFacts, type AgentState } from "./agents";
 import { mergedCloudModels, type ProviderModelLists } from "./provider-models";
 import { findProvider, splitBackendId, type BackendId, type Settings } from "./settings";
 
@@ -58,6 +58,9 @@ function agentStatus(agent: string, model: string | undefined, facts?: AgentFact
   return !model || info.models.some((m) => m.id === model) ? "ok" : "unknown-model";
 }
 
+/** Whether an agent's own chat can run (ui/agent/). Antigravity has only that: as a backend id it is unknown. */
+export const chatAgentStatus = (agent: string, facts?: AgentFacts): BackendStatus => agentStatus(agent, undefined, facts);
+
 export function backendStatus(id: BackendId, facts: BackendFacts): BackendStatus {
   const { provider, model } = splitBackendId(id);
   if (findAgent(id)) return agentStatus(provider, model, facts.agents);
@@ -85,7 +88,7 @@ export function defaultFor(id: BackendId, facts: BackendFacts): BackendId | unde
 /** The status in plain words, for the import dialog. */
 export function statusText(id: BackendId, status: BackendStatus, facts: BackendFacts): string {
   const { provider, model } = splitBackendId(id);
-  const name = provider === "local" ? "Local" : (findAgent(id)?.name ?? findProvider(facts.settings, provider)?.name ?? provider);
+  const name = provider === "local" ? "Local" : (findAgent(id)?.name ?? CHAT_AGENTS.find((a) => a.id === provider)?.name ?? findProvider(facts.settings, provider)?.name ?? provider);
   const detail = facts.agents?.status?.agents.find((a) => a.id === provider)?.detail;
   switch (status) {
     case "ok": return "Ready";

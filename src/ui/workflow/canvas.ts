@@ -169,7 +169,7 @@ export class Canvas {
             `${active ? "Move to" : live ? "Start in" : "Run in"} ${LOCATION_LABEL[loc].toLowerCase()}${loc === home ? " (default)" : ""}`)),
         // A page block: on the web page in front (the active tab, if its patterns match), in a frame of its own.
         home === "page"
-          ? h("button", { type: "button", class: "small", disabled: !entry, title: block.page?.enabled ? "Starts it on the tab you're looking at (or the matching tab you used last)" : "Switch it on first: its settings → Active on pages", onclick: (e: Event) => runIn(e, "page") },
+          ? h("button", { type: "button", class: "small", disabled: !entry, title: block.page?.enabled ? "Starts it on the tab you're looking at (or the matching tab you used last)" : "It is off: asks you to switch it on first", onclick: (e: Event) => runIn(e, "page") },
               `${live ? "Start" : "Run"} on the current web page (default)`)
           : ""));
     const head = h("header", { class: "wf-node-head", title: "Drag to move" },

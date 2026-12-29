@@ -23,8 +23,8 @@ import {
 } from "../shared/settings";
 import { MAX_TOOL_ROUNDS } from "../shared/protocol";
 import { fmtMB, fmtTime, h, send } from "./dom";
-import { AGENTS, getAgentFacts } from "../shared/agents";
-import { backendStatus, statusText, type BackendFacts } from "../shared/backend-status";
+import { AGENTS, CHAT_AGENTS, getAgentFacts } from "../shared/agents";
+import { chatAgentStatus, backendStatus, statusText, type BackendFacts } from "../shared/backend-status";
 import { setupControls } from "./backend-setup";
 import { listModules } from "../shared/module-store";
 import { moduleBankView } from "./module-bank-view";
@@ -724,16 +724,18 @@ async function agentsPanel(ks: BackendFacts["keystore"]): Promise<HTMLElement> {
   const helper = agents.on ? agents.status?.helper : undefined;
   return h("div", { id: "agents" },
     h("p", { class: "small muted" },
-      "Agent programs installed on this computer, used as plain models in Chat and Build: their own file, shell and web tools are off. ",
+      "Agent programs installed on this computer. As plain models they answer in Chat and Build; Antigravity, Codex, Claude Code and Grok CLI also have a chat of their own, under Agent in Chat and in an app's chat in Build, where they use the extension's tools. Their own file, shell and web tools are always off. ",
       "They run through a small helper program you install. Websites and page blocks can never use them. ",
       "Your conversation goes to the agent's provider, with your account there or the API key you gave the helper. ",
-      "An account's own limits and data settings apply. Some providers restrict using a consumer subscription or Google sign-in through another app; API keys are meant for that."),
-    ...AGENTS.map((a) => {
-      const status = backendStatus(a.id, facts);
+      "An account's own limits and data settings apply. Some providers restrict using a consumer subscription or Google sign-in through another app; API keys are meant for that. ",
+      "Antigravity's terms allow a chat interface around it but not using it as a plain model, so it has only the chat; an account that breaks a provider's terms can be suspended, so check the ones that apply to yours."),
+    ...[...AGENTS, ...CHAT_AGENTS.filter((c) => !AGENTS.some((a) => a.id === c.id))].map((a) => {
+      const chatOnly = !AGENTS.some((x) => x.id === a.id);
+      const status = chatOnly ? chatAgentStatus(a.id, agents) : backendStatus(a.id, facts);
       const note = h("span", { class: "small pg-note", role: "status" });
       const info = agents.status?.agents.find((x) => x.id === a.id);
       return h("div", { class: "card stack", "data-agent": a.id },
-        h("div", { class: "row" }, h("strong", {}, a.name), info?.version && agents.on ? h("span", { class: "small muted" }, info.version) : null,
+        h("div", { class: "row" }, h("strong", {}, a.name), chatOnly ? h("span", { class: "small muted" }, "own chat only") : null, info?.version && agents.on ? h("span", { class: "small muted" }, info.version) : null,
           h("span", { class: `small ${status === "ok" ? "ok-text" : "warn-text"}` }, status === "ok" ? "✓ Ready" : statusText(a.id, status, facts))),
         h("div", { class: "row" }, ...setupControls(a.id, status, settings, note, render), note));
     }),

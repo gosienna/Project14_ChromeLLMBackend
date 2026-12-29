@@ -1,48 +1,9 @@
 // Agent CLIs as backends: the real helper, started by Chrome through native messaging, with a fake
 // agent (test/fake-acp-agent.mjs). Websites and page blocks must never reach one.
 
-import { chromium, expect, test as base, type BrowserContext, type Page, type Worker } from "@playwright/test";
-import { build } from "esbuild";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import type { Page } from "@playwright/test";
+import { expect, test, type Setup } from "./agent-fixtures";
 import { ORIGIN, PAGE } from "./fixtures";
-
-const root = join(import.meta.dirname, "..");
-const extPath = join(root, "dist-test");
-const preinstalled = "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
-const HOST = "com.local_llm.agent_helper";
-
-interface Setup { context: BrowserContext; sw: Worker; id: string; installHelper(ids?: string[]): Promise<void> }
-
-const test = base.extend<{ x: Setup }>({
-  x: async ({}, use) => {
-    const profile = mkdtempSync(join(tmpdir(), "agents-e2e-"));
-    const context = await chromium.launchPersistentContext(profile, {
-      channel: "chromium",
-      headless: true,
-      executablePath: process.env.PW_CHROMIUM || (existsSync(preinstalled) ? preinstalled : undefined),
-      args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`],
-    });
-    const sw = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
-    await expect.poll(() => sw.evaluate(() => typeof (globalThis as any).__test)).toBe("object");
-    await sw.evaluate(() => chrome.storage.local.set({ settings: { local: { modelId: "echo-test", enginePin: {} }, agents: { enabled: true } } }));
-    const id = new URL(sw.url()).host;
-    const installHelper = async (ids = [id]) => {
-      const dir = join(profile, "helper");
-      mkdirSync(join(dir, "keys"), { recursive: true });
-      mkdirSync(join(profile, "NativeMessagingHosts"), { recursive: true });
-      await build({ entryPoints: [join(root, "packages/agent-helper/src/cli.ts")], bundle: true, platform: "node", format: "esm", outfile: join(dir, "helper.mjs"), logLevel: "error" });
-      writeFileSync(join(dir, "config.json"), JSON.stringify({ extensions: ids, agents: { "grok-cli": join(root, "test/fake-acp-agent.mjs") } }));
-      writeFileSync(join(dir, "keys/grok-cli"), "xai-test-key");
-      writeFileSync(join(dir, "launch.sh"), `#!/bin/sh\nexec '${process.execPath}' '${join(dir, "helper.mjs")}' "$@"\n`, { mode: 0o755 });
-      writeFileSync(join(profile, "NativeMessagingHosts", `${HOST}.json`), JSON.stringify({ name: HOST, description: "test", path: join(dir, "launch.sh"), type: "stdio", allowed_origins: [`chrome-extension://${id}/`] }));
-    };
-    await use({ context, sw, id, installHelper });
-    await context.close();
-    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
-  },
-});
 
 async function openPlayground(x: Setup): Promise<Page> {
   const page = await x.context.newPage();
@@ -147,7 +108,7 @@ test("Settings says what is missing; a helper that doesn't allow this extension 
   await x.installHelper();
   await card.getByRole("button", { name: "Check again" }).click();
   await expect(card).toContainText("✓ Ready");
-  for (const id of ["codex-cli", "claude-code", "gemini-cli"]) {
+  for (const id of ["codex-cli", "claude-code"]) {
     await expect(page.locator(`[data-agent='${id}']`)).toContainText("was not found on this computer");
   }
   await page.locator("#agents").getByRole("button", { name: "Turn off" }).click();
@@ -170,17 +131,15 @@ test("websites never get an agent, even when storage says so; page blocks don't 
       named: await attempt({ model: "grok-cli" }),
       codex: await attempt({ model: "codex-cli" }),
       claude: await attempt({ model: "claude-code" }),
-      gemini: await attempt({ model: "gemini-cli" }),
       model: await attempt({ model: "grok-cli:fake-1" }),
       availability: await LM.availability(),
     };
   });
-  expect(tried.models.filter((id: string) => /^(grok-cli|codex-cli|claude-code|gemini-cli)/.test(id))).toEqual([]);
+  expect(tried.models.filter((id: string) => /^(grok-cli|codex-cli|claude-code)/.test(id))).toEqual([]);
   expect(tried.stored).toContain("NotSupportedError");
   expect(tried.named).toContain("NotSupportedError");
   expect(tried.codex).toContain("NotSupportedError");
   expect(tried.claude).toContain("NotSupportedError");
-  expect(tried.gemini).toContain("NotSupportedError");
   expect(tried.model).toContain("NotSupportedError");
   expect(tried.availability).toBe("unavailable");
 

@@ -3,6 +3,7 @@
 // routes requests to it. Pages never see keys, other tabs or anything but model output.
 
 import { installGallery } from "./gallery";
+import { serveAgentChats } from "./agent-chat";
 import { AgentLink } from "./agent-link";
 import { AGENT_STATUS_KEY, findAgent, getAgentFacts, isAgentId, withModels, type AgentModel, type AgentStatus } from "../shared/agents";
 import type { FromHelper } from "../shared/agent-protocol";
@@ -182,6 +183,8 @@ const PLAYGROUND_ORIGIN = new URL(PLAYGROUND_URL).origin;
  * a page block's frame (ui/page-block.html, framed by the overlay on a web page: it has that tab's id).
  */
 const EXTENSION_UI_URLS = [PLAYGROUND_URL, chrome.runtime.getURL("ui/workflow.html")];
+/** Pages that may open the `agent-chat` port: a local agent's own chat (agent-chat.ts), in Chat and in an app's chat. Never a website or a page block. */
+const AGENT_CHAT_URLS = EXTENSION_UI_URLS;
 const PLAYGROUND_KINDS = new Set<PageRequestKind>(["availability", "info", "models", "create", "prompt", "destroy", "abort", "tool-result", "tool-limit-reply"]);
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -226,6 +229,14 @@ chrome.runtime.onConnect.addListener((port) => {
     });
     opened.pageBlock = pageBlock;
     diag.add("UI port opened", opened.key, new URL(url).pathname);
+  } else if (port.name === "agent-chat") {
+    const path = sender?.url?.split(/[?#]/)[0];
+    if (sender?.id !== chrome.runtime.id || sender.origin !== PLAYGROUND_ORIGIN || !path || !AGENT_CHAT_URLS.includes(path)) {
+      port.disconnect();
+      return;
+    }
+    serveAgentChats(port, agentLink, async () => ((await getAgentFacts((await getSettings()).agents.enabled)).on ? null : "Local agents are off. Turn them on in Settings."),
+      (agent, m, named) => void saveAgentModels(agent, m.models, named));
   }
 });
 

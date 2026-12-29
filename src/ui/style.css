@@ -96,6 +96,9 @@ progress { width: 200px; }
 /* Playground */
 /* The transcript always keeps room; open panels scroll inside their own caps instead of squeezing it. */
 .playground { max-width: 860px; height: 100vh; height: 100dvh; margin: 0 auto; padding: 16px; display: grid; grid-template-rows: auto minmax(200px, 1fr) auto; gap: 12px; }
+/* Chat's two sides (Model, Agent): the shown one's log and composer are the page's own rows. */
+.pg-side { display: contents; }
+.pg-side[hidden], .pg-head [hidden] { display: none; }
 .pg-head { display: grid; gap: 8px; }
 .pg-head h1 { margin: 0; }
 .pg-head a { color: var(--accent); }
@@ -128,7 +131,12 @@ textarea { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; bo
 .pg-images { display: flex; flex-wrap: wrap; gap: 6px; }
 .pg-images img { max-width: 220px; max-height: 220px; border-radius: 8px; display: block; }
 .pg-composer { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: var(--panel); }
-.pg-composer textarea { background: var(--bg); }
+.pg-input { position: relative; }
+.pg-composer textarea { display: block; background: var(--bg); resize: none; min-height: 44px; max-height: 50vh; padding-right: 36px; }
+/* Drag up to grow the box; left of where the textarea's scrollbar shows. */
+.pg-input-grip { position: absolute; top: 2px; right: 16px; width: 18px; height: 18px; border-radius: 4px; color: var(--muted); cursor: ns-resize; touch-action: none; }
+.pg-input-grip::before { content: ""; position: absolute; inset: 4px; background: linear-gradient(45deg, transparent 50%, currentColor 50% 60%, transparent 60% 75%, currentColor 75% 85%, transparent 85%); }
+.pg-input-grip:hover, .pg-input-grip:focus-visible { color: var(--accent); }
 .pg-tray { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .pg-tray[hidden] { display: none; }
 .pg-tray .warn { flex-basis: 100%; margin: 0; }
@@ -336,7 +344,7 @@ button.wf-chip:hover, button.wf-chip:focus-visible { background: var(--line); }
 .wf-tabs { margin: 6px 0 0; padding: 0 8px; }
 .wf-panel > .small[role="status"] { margin: 4px 12px 0; }
 .wf-panel > .small[role="status"]:empty { display: none; }
-.wf-panel-body { grid-row: 4; min-height: 0; overflow: auto; padding: 10px 12px 12px; }
+.wf-panel-body { position: relative; grid-row: 4; min-height: 0; overflow: auto; padding: 10px 12px 12px; }
 /* (grid-row: the status note above is hidden when empty; the body still takes the stretching row.) */
 .wf-section h3 { margin: 6px 0; font-size: 14px; }
 .wf-settings { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
@@ -352,8 +360,23 @@ button.wf-chip:hover, button.wf-chip:focus-visible { background: var(--line); }
 .wf-code { font-family: ui-monospace, monospace; font-size: 12px; tab-size: 2; white-space: pre; }
 .wf-output { max-height: 260px; overflow: auto; font-size: 12px; background: var(--panel); padding: 8px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wf-run { padding: 10px 12px; }
+/* Run buttons beside the Model | Agent switch; errors and logs under them, never more than about half the tab. */
+.wf-chat-top { gap: 6px; }
+.wf-run-buttons { gap: 4px; justify-content: flex-end; }
+.wf-run-buttons button { padding: 3px 8px; font-size: 12px; }
+.wf-run-bar { flex: none; max-height: 55%; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.wf-run-bar:not(:has(.warn, .wf-run-problem, .wf-run-more:not([hidden]))) { display: none; }
+.wf-run-notes:empty, .wf-confirms:empty, .wf-run-more[hidden] { display: none; }
+.wf-run-problem { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; display: grid; gap: 6px; }
+.wf-run-problem > .wf-run-error { max-height: 84px; overflow: auto; }
+.wf-run-log { max-height: 200px; }
 /* Chat and App fill the panel; the log scrolls inside it (flex columns with min-height: 0 all the way down). */
-.wf-panel-body:has(> .wf-chat), .wf-panel-body:has(> .wf-app:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; }
+.wf-panel-body:has(> .wf-chat-tab:not(.wf-offstage)), .wf-panel-body:has(> .wf-app:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; }
+.wf-chat-tab { position: relative; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+/* Little room (the Chrome side panel): the tab scrolls, so an error or the log never squeezes the message box out. */
+.wf-chat-tab:has(.wf-run-problem, .warn, .wf-run-more:not([hidden])) > :is(.wf-chat, .wf-agent):not(.wf-offstage) { flex-shrink: 0; min-height: min(320px, 100%); }
+/* Not shown, but laid out: frames in it keep running and keep their size. */
+.wf-offstage { position: absolute; inset: 0; visibility: hidden; pointer-events: none; overflow: hidden; }
 .wf-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .wf-chat-logs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .wf-log { flex: 1; min-height: 0; overflow-y: auto; }
@@ -571,3 +594,29 @@ button.small-btn { padding: 3px 8px; font-size: 12px; }
 .wf-review-setup-row { gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 .wf-review-setup-row code { overflow-wrap: anywhere; }
 .wf-backend-note .row { gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+
+/* A local agent's side of an app's chat: its log, a preview of the app, its composer. */
+.wf-agent { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.wf-agent > .pg-log { flex: 1 0 160px; }
+.wf-agent select { max-width: 100%; }
+/* The message box, with Stop, stays in reach however little room there is. */
+.wf-agent > .pg-composer { position: sticky; bottom: 0; z-index: 1; flex: none; }
+.wf-agent .ag-preview-slot { height: 22vh; }
+.ag-idle { margin: auto; max-width: 420px; display: grid; gap: 12px; justify-items: center; text-align: center; }
+.ag-preview { flex: none; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); min-width: 0; }
+.ag-preview > summary { cursor: pointer; padding: 6px 10px; }
+.ag-preview-bar { padding: 0 6px 6px; gap: 6px; }
+.ag-preview-bar select { flex: 1; min-width: 0; }
+.ag-preview-slot { position: relative; height: 28vh; margin: 0 6px 6px; }
+/* The view not shown stays laid out: the agent may be clicking in it. */
+.ag-preview-view { position: absolute; inset: 0; }
+.ag-preview-view.ag-hidden { visibility: hidden; pointer-events: none; }
+.ag-preview-text { position: absolute; inset: 0; margin: 0; overflow: auto; box-sizing: border-box; padding: 6px 8px; font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 6px; }
+.ag-preview-text[hidden] { display: none; }
+.ag-preview-status { margin: 0 6px 6px; max-height: 84px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.4 ui-monospace, monospace; }
+.ag-preview-status:empty { display: none; }
+.ag-preview-frame { width: 100%; height: 100%; border: 0; border-radius: 6px; background: #fff; }
+.ag-context > summary { cursor: pointer; }
+.ag-told { margin-top: 6px; }
+.ag-told .pg-prompt { max-height: 40vh; overflow: auto; }
+.ag-diff { max-height: 320px; overflow: auto; }

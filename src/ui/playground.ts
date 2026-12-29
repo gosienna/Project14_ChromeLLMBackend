@@ -7,6 +7,8 @@
 
 import { type Availability, type ChatMessage, type Modality, type SessionInfo, type ToolDecl } from "../shared/protocol";
 import { Attachments, attachmentStrip, attachmentUrls } from "./chat/attachments";
+import { AgentChat } from "./agent/agent-chat";
+import { CHAT_GUIDE } from "./agent/prompt";
 import { Composer } from "./chat/composer";
 import { ChatLog } from "./chat/log";
 import { showAnswer as renderAnswer, streamReply, type ToolCallEvent } from "./chat/reply";
@@ -72,7 +74,8 @@ const setupBar = h("div", { class: "pg-setup warn", hidden: true });
 let backendList: BackendOption[] = [];
 /** Why the chosen backend can't run yet, or null. */
 let blocked: string | null = null;
-const systemInput = h("textarea", { rows: 2, placeholder: "Optional system prompt", "aria-label": "System prompt", onchange: () => newChat() });
+// The Agent side keeps its chat: the agent gets the new prompt with the next message.
+const systemInput = h("textarea", { rows: 2, placeholder: "Optional system prompt", "aria-label": "System prompt", onchange: () => { if (mode === "model") newChat(); } });
 /** Render replies as Markdown and math (on by default; remembered in this browser). */
 let renderMd = (() => {
   try {
@@ -102,7 +105,7 @@ const toolsBox = h("details", { class: "pg-tools-box" }, h("summary", {}, "Tools
 const skillsPanel = new SkillsPanel();
 const pendingRaw = new PendingRaw(pendingPayload, async () => new Set((await listTools()).map((t) => t.name)));
 const note = h("span", { class: "small pg-note", role: "status" });
-const composer = new Composer({
+const modelComposer = new Composer({
   placeholder: "Message",
   onSubmit: () => void submit(),
   above: [pendingRaw.panel, attachments.tray],
@@ -110,7 +113,7 @@ const composer = new Composer({
   right: [h("button", { type: "button", onclick: () => newChat() }, "New chat")],
   more: [...attachments.controls, pendingRaw.toggle],
 });
-const input = composer.input;
+const input = modelComposer.input;
 
 function flash(text: string) {
   note.textContent = text;
@@ -161,7 +164,7 @@ async function checkSetup(): Promise<boolean> {
       }), note));
     setupBar.hidden = false;
   }
-  composer.setBlocked(blocked);
+  modelComposer.setBlocked(blocked);
   return !blocked;
 }
 
@@ -346,8 +349,66 @@ async function submit() {
 
 function setBusy(on: boolean) {
   busy = on;
-  composer.setBusy(on);
+  modelComposer.setBusy(on);
   for (const el of [backendSel, systemInput, tempInput]) el.disabled = on;
+}
+
+// ---- Agent: a local agent's own chat, with the tools and skills switched on here ------------
+
+const MODE_KEY = "playground.mode";
+let mode: "model" | "agent" = "model";
+let agentChat: AgentChat | null = null;
+const MAX_AGENT_TOOLS = 128;
+
+function makeAgentChat(): AgentChat {
+  const chat = new AgentChat({
+    key: "playground",
+    placeholder: "Message the agent",
+    empty: "Chat with an agent installed on this computer. It works on its own with the tools and skills switched on under Tools and skills; it can't reach your files or run programs.",
+    tools: async () => (await enabledTools())
+      .slice(0, MAX_AGENT_TOOLS)
+      .map((t) => ({ name: t.name, description: t.description.slice(0, 8000), inputSchema: t.inputSchema as Record<string, unknown> })),
+    guide: async () => ({ guide: CHAT_GUIDE, extra: [systemInput.value.trim() && `# The user's own instructions\n\n${systemInput.value.trim()}`, skillIndex(skills)].filter(Boolean).join("\n\n") }),
+    runTool: async (name, args, card) => {
+      const out = await runToolWithValue(name, args, { confirm: (rec) => card.ask(rec), webSearch, skills: async () => skills });
+      return { text: out.text.length > 30_000 ? `${out.text.slice(0, 30_000)}\n...[truncated, ${out.text.length} chars total]` : out.text, isError: false, value: out.value };
+    },
+  });
+  void chat.start();
+  return chat;
+}
+
+const modelRow = h("div", { class: "row" }, backendSel, status);
+const modelBox = h("div", { class: "pg-side" });
+const agentBox = h("div", { class: "pg-side", hidden: true });
+const agentHead = h("div", { class: "stack", hidden: true });
+const modeButtons = (["model", "agent"] as const).map((m) =>
+  h("button", { type: "button", class: "pg-raw-tab", "data-mode": m, onclick: () => setMode(m) }, m === "model" ? "Model" : "Agent"));
+const advancedLabel = h("summary", { class: "small muted" }, "Advanced");
+const tempLabel = h("label", { class: "small" }, "Temperature ", tempInput);
+const setupSlot = h("div", {}, setupBar);
+
+/** Each side keeps its own conversation. */
+function setMode(next: typeof mode) {
+  mode = next;
+  try {
+    localStorage.setItem(MODE_KEY, next);
+  } catch {
+    /* storage unavailable */
+  }
+  const agent = next === "agent";
+  if (agent && !agentChat) {
+    agentChat = makeAgentChat();
+    agentHead.append(agentChat.head, agentChat.context);
+    agentBox.append(agentChat.log.element, agentChat.composer.element);
+  }
+  modelRow.hidden = setupSlot.hidden = modelBox.hidden = tempLabel.hidden = agent;
+  agentHead.hidden = agentBox.hidden = !agent;
+  advancedLabel.textContent = agent ? "Tools and skills" : "Advanced";
+  for (const b of modeButtons) {
+    b.classList.toggle("active", b.dataset.mode === next);
+    b.setAttribute("aria-pressed", String(b.dataset.mode === next));
+  }
 }
 
 // ---- Page ---------------------------------------------------------------------
@@ -372,7 +433,7 @@ async function main() {
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => void pendingRaw.refresh(), 250);
   });
-  attachments.bind(input, document);
+  attachments.bind(input, document, () => mode === "model");
   // A key saved, a provider switched on, a permission granted: the setup bar follows.
   chrome.permissions.onAdded.addListener(() => void describeBackend());
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -397,22 +458,32 @@ async function main() {
         h("span", { class: "pg-spacer" }),
         h("a", { href: "options.html", class: "small panel-hide" }, "Settings")),
       h("h1", { class: "panel-hide" }, "Chat"),
-      h("div", { class: "row" }, backendSel, status),
-      setupBar,
+      h("div", { class: "pg-raw-tabs", role: "group", "aria-label": "Chat with" }, ...modeButtons),
+      modelRow,
+      setupSlot,
+      agentHead,
       h("details", { class: "pg-advanced" },
-        h("summary", { class: "small muted" }, "Advanced"),
+        advancedLabel,
         h("div", { class: "stack", style: "margin-top:8px" },
           systemInput,
-          h("label", { class: "small" }, "Temperature ", tempInput),
+          tempLabel,
           h("label", { class: "small" }, markdownToggle, " Render Markdown and math in replies"),
           h("p", { class: "small muted" }, "Changing these starts a new chat. Conversations here are not tied to any website and are not saved."),
           toolsBox,
           skillsPanel.box))),
-    chatLog.element,
-    composer.element,
+    modelBox,
+    agentBox,
   );
+  modelBox.append(chatLog.element, modelComposer.element);
+  setMode((() => {
+    try {
+      return localStorage.getItem(MODE_KEY) === "agent" ? "agent" : "model";
+    } catch {
+      return "model";
+    }
+  })());
   await describeBackend();
-  input.focus();
+  if (mode === "model") input.focus();
 }
 
 main().catch((e) => app.append(h("p", { class: "warn" }, String(e))));

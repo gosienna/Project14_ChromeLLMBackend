@@ -1,4 +1,4 @@
-// The extension UI's two modes, Chat (the playground) and Build, as header tabs in a browser tab
+// The extension UI's modes, Chat (the playground) and Build, as header tabs in a browser tab
 // (the side panel's nav replaces them).
 
 import { h } from "./dom";

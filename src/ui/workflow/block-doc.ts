@@ -7,7 +7,7 @@
 
 import type { BankModule } from "../../shared/modules";
 import { describeStack, frameAt, sourceUrl, type SourceInfo } from "../../shared/stack";
-import { blockEntry, blockMode, GLOBAL, isTestName, resolveComponent, SCRIPT_ENTRY, visibleComponents, type Block, type BlockMode, type Workflow } from "./model";
+import { blockEntry, blockMode, GLOBAL, isTestName, resolveComponent, SCRIPT_ENTRY, visibleComponents, type Block, type BlockMode, type Component, type Workflow } from "./model";
 import { TEST_AGENT_SCRIPT } from "./test-agent";
 
 export interface ComposedBlock {
@@ -46,7 +46,7 @@ export function locateAppError(err: AppErrorReport, sources: ReadonlyMap<string,
 export const PAGE_METHODS = [
   "page.url", "page.frames", "page.query", "page.text", "page.html", "page.table", "page.selection",
   "page.fill", "page.fillForm", "page.click", "page.insert", "page.update", "page.remove", "page.css", "page.highlight",
-  "page.on", "page.off", "page.surface.move", "page.drag", "page.close",
+  "page.on", "page.off", "page.surface.move", "page.drag", "page.openTab", "page.close",
 ] as const;
 
 /** Methods the block's api calls on the canvas page (runtime.handler). */
@@ -295,6 +295,7 @@ const shim = (run: BlockRunInfo, modules: Record<string, string | null>) => `(()
             return op("surface.move")({ geometry: { place: { width: w + "px", height: h + "px" } } });
           },
         },
+        openTab: () => op("openTab")(),
         close: () => op("close")(),
       };
     })(),
@@ -345,9 +346,10 @@ const LIB_HEADER_LINES = 3;
  * The document `block` runs as, or null when it has no index.html or main.js.
  * `modules`: the active modules with their code, inlined in <head> before any block script.
  * `opts.test`: add the test agent that drives the page for workflow tests (testing.ts).
+ * `opts.page`: this html component instead of the block's index.html (the agent chat's preview).
  */
-export function composeBlock(wf: Workflow, block: Block, modules: BankModule[], run: Omit<BlockRunInfo, "id" | "title" | "mode">, opts: { test?: boolean } = {}): ComposedBlock | null {
-  const entry = blockEntry(block);
+export function composeBlock(wf: Workflow, block: Block, modules: BankModule[], run: Omit<BlockRunInfo, "id" | "title" | "mode">, opts: { test?: boolean; page?: Component } = {}): ComposedBlock | null {
+  const entry = opts.page ? { kind: "html" as const, name: opts.page.name } : blockEntry(block);
   if (!entry) return null;
   const scope = block.id;
   const missing: string[] = [];
@@ -376,7 +378,7 @@ export function composeBlock(wf: Workflow, block: Block, modules: BankModule[], 
 
   let html: string;
   if (entry.kind === "html") {
-    html = block.components.find((c) => c.name === entry.name)!.content;
+    html = (opts.page ?? block.components.find((c) => c.name === entry.name)!).content;
     // Inline scripts written in the html itself: name them by the html component, with lines
     // counted from where each script starts in it.
     let inline = 0;

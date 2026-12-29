@@ -133,7 +133,8 @@ test("an app activates a module: steps load it, apps get it, the chat calls its 
   await say('/tool block_create {"title":"Use fixture"}');
   await say('/tool component_write {"scope":"1","name":"main.js","kind":"script","content":"const F = await api.module(\\"fixture\\"); const t = await api.tool(\\"fixture_shout\\", { text: \\"step\\" }); return [F.ok, t.loud];"}');
   await canvas.locator(".wf-block").first().click();
-  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Run" }).click();
+  await canvas.locator(".wf-tabs").getByRole("tab", { name: "Chat" }).click();
+  await canvas.locator(".wf-run-toggle").click();
   await canvas.getByRole("button", { name: "Run block" }).click();
   await expect(canvas.locator(".wf-run").first()).toContainText('"STEP"');
 

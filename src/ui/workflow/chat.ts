@@ -35,6 +35,7 @@ interface ChatState {
 }
 
 export interface ChatDeps {
+  watchPageUpdates(): () => Promise<void>;
   client: LlmClient;
   scope(): Scope;
   label(scope: Scope): string;
@@ -102,6 +103,11 @@ export class WorkflowChat {
     // The page calls show() once the workflow is loaded.
     this.element = h("div", { class: "wf-chat" }, this.logBox, this.composer.element);
     this.attachments.bind(this.composer.input, this.element);
+  }
+
+  /** The message box. */
+  get input() {
+    return this.composer.input;
   }
 
   private flash(text: string) {
@@ -282,6 +288,7 @@ export class WorkflowChat {
       ...(text ? [h("div", { class: "pg-text" }, text)] : []));
     this.composer.setBusy(true);
     const backend = this.deps.backend(scope);
+    const promptForUpdates = this.deps.watchPageUpdates();
     const result = await streamReply({
       client: this.deps.client,
       backend,
@@ -311,6 +318,7 @@ export class WorkflowChat {
     }
     this.generating = null;
     this.composer.setBusy(false);
+    if (!result.error) await promptForUpdates();
   }
 
   /** Every enabled tool: the workflow tools first, then active modules' tools, then the others. */

@@ -47,6 +47,8 @@ export interface RuntimeHost {
   framesChanged?(): void;
   /** A block asked for another UI size on the canvas (api.ui.resize). */
   resizeUi?(blockId: string, size: Partial<UiSize>): void;
+  /** A run of the block starts: its log starts over (before its code can log). */
+  starting?(blockId: string): void;
   /** Take a block's lock before it runs for real (presence.ts claimBlock); null: another page has it. */
   claim?(blockId: string, waitMs: number): Promise<(() => void) | null>;
   /** Other pages: a block's own tab, or a page that runs a block now. Absent in a block's own tab. */
@@ -260,6 +262,7 @@ export class Runtime {
 
   /** Hold the block's lock for run `run` (taking over this page's own hold on it, on a restart). */
   private async claim(blockId: string, run: symbol): Promise<void> {
+    this.host.starting?.(blockId);
     const held = this.claims.get(blockId);
     if (held) {
       held.run = run;

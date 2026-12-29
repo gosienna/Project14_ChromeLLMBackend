@@ -20,6 +20,7 @@ import { describeWorkflow, type WorkflowHost } from "../tools/workflow";
 import { FrameLayer } from "./blocks";
 import { Canvas, type NodeInfo } from "./canvas";
 import { WorkflowChat } from "./chat";
+import { ChatTab } from "./chat-tab";
 import { deleteFile, putBlobs } from "./data-files";
 import { downloadBlock, downloadWorkflow, readBlockFile } from "./files";
 import { IoCard } from "./io-card";
@@ -28,6 +29,7 @@ import {
   addBlock,
   allFiles,
   autoRuns,
+  blockEntry,
   blockLocation,
   blockMode,
   blockUi,
@@ -211,7 +213,7 @@ function redraw() {
   showFolder();
   canvas.render(wf, scope, shownStates(), nodeInfo);
   panel.render();
-  chat.show();
+  chatTab.show();
   runButtons();
   placeFrames();
 }
@@ -324,8 +326,9 @@ const remote: RemoteBlocks = {
 
 /** In the Chrome side panel: move this workflow to a screen-sized window (the panel can't be widened by the extension) or a tab. */
 async function moveOutOfPanel(to: "window" | "tab") {
-  // Stopped here first: the blocks' locks go now, so the new page can run them.
+  // Stopped here first: the blocks' locks and the agent chat go now, so the new page can have them.
   runtime.stop();
+  chatTab.close();
   await sync.flush();
   const url = unpanelledUrl();
   if (to === "tab") {
@@ -379,12 +382,11 @@ const runtime = new Runtime(
       const logs = liveLogs.get(blockId) ?? [];
       logs.push(line);
       liveLogs.set(blockId, logs.slice(-500));
-      if (panel.currentTab === "run") panel.render();
+      panel.run.logged();
     },
     onState: (blockId, state) => {
       if (state === "idle") states.delete(blockId);
       else states.set(blockId, state);
-      if (state === "running" || state === "live") liveLogs.set(blockId, []);
       presence.announce({ block: blockId, state, location: placements.get(blockId) ?? "panel" });
       if (state === "idle" && !runtime.runner.get(blockId)) placements.delete(blockId);
       // A UI in the side panel waiting for the user: show it.
@@ -394,6 +396,7 @@ const runtime = new Runtime(
     framesChanged: () => redraw(),
     resizeUi,
     claim: (blockId, waitMs) => claimBlock(wf.id, blockId, waitMs),
+    starting: (blockId) => void liveLogs.set(blockId, []),
     remote,
     place: (blockId, where) => {
       placements.set(blockId, where);
@@ -409,28 +412,89 @@ function flash(text: string, error = false) {
   panel.flash(text, error);
 }
 
+// Compare the finished turn so a multi-file edit asks once, after the code is ready.
+// An explicit activation request during the turn already gave the user a choice.
+const pageRequests = new Map<string, number>();
+function watchPageUpdates() {
+  const requests = new Map(pageRequests);
+  const snapshot = (b: Workflow["blocks"][number]) => JSON.stringify([
+    b.title, b.instruction, b.mode, b.ui, b.backend, b.llms, b.page, b.components, b.files,
+  ]);
+  const before = new Map(wf.blocks.filter((b) => b.location === "page").map((b) => [b.id, snapshot(b)]));
+  return async () => {
+    for (const { id } of wf.blocks) {
+      const b = wf.blocks.find((block) => block.id === id);
+      if (wf.untrusted || b?.location !== "page" || !b.page || b.page.enabled || !blockEntry(b)) continue;
+      if (requests.get(id) !== pageRequests.get(id) || before.get(id) === snapshot(b)) continue;
+      try {
+        if (await switchOnPage(id, "") === "no-access") panel.flash("Site access wasn't granted. The block stays off.", true);
+      } catch (error) {
+        panel.flash((error as Error).message, true);
+      }
+    }
+  };
+}
+
+/**
+ * Ask the user to switch a page block on for web pages, in the extension's own dialog. `reason`: the
+ * assistant's, when its chat asks; none when the user pressed Start.
+ */
+async function switchOnPage(blockId: string, reason?: string): Promise<"enabled" | "no-access" | "declined"> {
+  const block = wf.blocks.find((b) => b.id === blockId);
+  if (!block?.page) throw new Error("That block doesn't run on web pages");
+  const matches = [...block.page.matches];
+  pageRequests.set(blockId, (pageRequests.get(blockId) ?? 0) + 1);
+  const answer = await pageAccessModal({ title: block.title, matches, origins: permissionOrigins(effectiveMatches(matches)), ...(reason === undefined ? { byUser: true } : { reason }) });
+  if (answer !== "granted") return answer;
+  // The workflow may have been replaced by a merge meanwhile; switch on only what the user saw.
+  const now = wf.blocks.find((b) => b.id === blockId);
+  if (wf.untrusted || now?.location !== "page" || !now.page || now.page.matches.join("\n") !== matches.join("\n")) throw new Error("The block's URL patterns changed while the user was asked: ask again");
+  now.page.enabled = true;
+  commit();
+  return "enabled";
+}
+
+/** Why blocks' last starts failed, until they are started again. */
+const problems = new Map<string, string>();
+
+/** Whether the Chat tab is showing this block's error now: no need to say it twice. */
+const errorShown = (blockId: string) => panel.currentTab === "chat" && (scope === GLOBAL || scope === blockId);
+
 /** Run a block where it belongs (or at `where`, moving it there). */
 async function runBlock(blockId: string, where?: BlockLocation) {
+  problems.delete(blockId);
+  panel.run.runAgain();
   try {
     const block = wf.blocks.find((b) => b.id === blockId);
     if (!block) return;
+    // A page block that is off: ask to switch it on, instead of failing.
+    if ((where ?? blockLocation(wf, block)) === "page" && block.page && !block.page.enabled && !wf.untrusted && !(!where && whereRuns(blockId))) {
+      const answer = await switchOnPage(blockId);
+      if (answer === "no-access") throw new Error("Chrome wasn't given access to the websites, so the block stays off. Test here runs it without a web page.");
+      if (answer !== "enabled") return redraw();
+      await sync.flush();
+    }
     const live = blockMode(block) === "live";
     const moving = !!where && !!whereRuns(blockId);
     const r = await runtime.run(blockId, undefined, where ? { in: where } : {});
     if (!live) liveLogs.delete(blockId);
     const rec = r.record;
-    if (moving && rec.status === "ok" && rec.ms === 0) flash(`Moved to the ${where === "canvas" ? "canvas" : "side panel"}.`);
+    if (rec.status === "error" && rec.error) problems.set(blockId, rec.error);
+    // The Chat tab shows a failed block's error itself (run-bar.ts).
+    if (rec.status === "error" && errorShown(blockId)) flash("");
+    else if (moving && rec.status === "ok" && rec.ms === 0) flash(`Moved to the ${where === "canvas" ? "canvas" : "side panel"}.`);
     else if (live) flash(rec.status === "ok" ? "Block started: it runs until you stop it." : `The block didn't start: ${rec.error ?? ""}`, rec.status !== "ok");
     else flash(rec.status === "ok" ? "Block finished." : `Block ${rec.status}: ${rec.error ?? ""}`, rec.status === "error");
   } catch (e) {
-    flash((e as Error).message, true);
+    problems.set(blockId, (e as Error).message);
+    flash(errorShown(blockId) ? "" : (e as Error).message, true);
   }
   redraw();
 }
 
 async function runAll() {
   try {
-    panel.setTab("run");
+    panel.showRun();
     await runtime.runAll((block) => blockMode(block) === "once" && liveLogs.delete(block.id));
     const live = runtime.live.length + presence.registry.entries().filter(([, o]) => o.state === "live").length;
     flash(live ? `App run finished; ${live} live block${live > 1 ? "s keep" : " keeps"} running.` : "App run finished.");
@@ -520,19 +584,7 @@ const workflowHost: WorkflowHost = {
   fileBlob: (fileId) => getFileBlob(wf.id, fileId),
   deleteFile: (s, name) => deleteFile(wf, s, name, commit),
   modulesChanged: () => modulesChanged(),
-  askPageAccess: async (blockId, reason) => {
-    const block = wf.blocks.find((b) => b.id === blockId);
-    if (!block?.page) throw new Error("That block doesn't run on web pages");
-    const matches = [...block.page.matches];
-    const answer = await pageAccessModal({ title: block.title, matches, origins: permissionOrigins(effectiveMatches(matches)), reason });
-    if (answer !== "granted") return answer === "no-access" ? "no-access" : "declined";
-    // The workflow may have been replaced by a merge meanwhile; switch on only what the user saw.
-    const now = wf.blocks.find((b) => b.id === blockId);
-    if (!now?.page || now.page.matches.join("\n") !== matches.join("\n")) throw new Error("The block's URL patterns changed while the user was asked: ask again");
-    now.page.enabled = true;
-    commit();
-    return "enabled";
-  },
+  askPageAccess: (blockId, reason) => switchOnPage(blockId, reason),
 };
 
 // ---- Tests -----------------------------------------------------------------------
@@ -540,7 +592,7 @@ const workflowHost: WorkflowHost = {
 let testing = false;
 
 /**
- * Run test files (testing.ts); the Run tab shows the report, and an app in a workspace folder gets
+ * Run test files (testing.ts); the Chat tab's log shows the report, and an app in a workspace folder gets
  * it in .runs/. One run at a time. `auto` (files changed on disk): real calls are refused, not asked.
  */
 async function runTests(opts: TestOptions, auto = false): Promise<TestReport> {
@@ -672,6 +724,7 @@ const canvas = new Canvas({
 });
 
 const chat = new WorkflowChat({
+  watchPageUpdates,
   client,
   scope: () => scope,
   label: (s) => (s === GLOBAL ? "Workflow" : (wf.blocks.find((x) => x.id === s)?.title ?? "Block")),
@@ -689,6 +742,20 @@ const chat = new WorkflowChat({
   setAutoRun: (on) => setAutoRun(on),
 });
 client.onDisconnect = () => chat.forgetSessions();
+const chatTab = new ChatTab(chat, {
+  watchPageUpdates,
+  wf: () => wf,
+  scope: () => scope,
+  sync: () => sync,
+  commit,
+  client,
+  fallbackBackend,
+  modules: () => activeModulesWithCode(wf).catch(() => []),
+  running: () => wf.blocks.filter((b) => whereRuns(b.id)).map((b) => b.title),
+  asking: () => {
+    if (panel.currentTab !== "chat") panel.flash("The agent has a question for you in the Chat tab.");
+  },
+});
 
 const tools = new ToolsPanel({ workflow: true });
 const panel = new SidePanel(
@@ -704,6 +771,8 @@ const panel = new SidePanel(
     where: (blockId) => whereRuns(blockId),
     focusTab: (blockId) => void focusTab(blockId),
     stopBlock: (blockId) => stopBlock(blockId),
+    problem: (blockId) => problems.get(blockId),
+    showBlock: (blockId) => revealApp(blockId),
     previewBlock: (blockId) => previewBlock(blockId),
     runAll: () => void runAll(),
     stop: () => stopAll(),
@@ -728,7 +797,7 @@ const panel = new SidePanel(
     allowScripts: () => allowScripts(),
     setAutoRun: (on) => setAutoRun(on),
   },
-  chat,
+  chatTab,
   tools,
 );
 
@@ -781,7 +850,7 @@ const blockInput = h("input", { type: "file", accept: ".json,application/json", 
     if (r.addedFiles.length) parts.push(`Added global files: ${r.addedFiles.map((f) => f.name).join(", ")}.`);
     if (r.skippedFiles.length) parts.push(`Kept existing files: ${r.skippedFiles.map((f) => f.name).join(", ")}.`);
     if (imported.leftOut.length) parts.push(`Its file left these out, so add them on the Data tab if it needs them: ${imported.leftOut.join(", ")}.`);
-    parts.push("Review its code, then click Allow scripts on the Run tab.");
+    parts.push("Review its code, then click Allow scripts in the Chat tab.");
     panel.flash(parts.join(" "));
     // The backends it names that can't run here: turn them on, or use defaults.
     const ids = new Set(r.blocks.map((b) => b.id));
@@ -864,6 +933,7 @@ async function start() {
     if (c.id !== wf.id || c.source === TAB_ID) return;
     if (c.deleted) {
       runtime.stop();
+      chatTab.close();
       app.replaceChildren(h("p", { class: "warn" }, "This app was deleted in another tab."));
       return;
     }
@@ -891,6 +961,7 @@ async function start() {
     layer.element,
   );
   panel.attach(main);
+  chatTab.start();
   nameInput.value = wf.name;
   document.title = `${wf.name} · App`;
   fileIds = new Set(allFiles(wf).map(({ file }) => file.id));

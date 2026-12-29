@@ -110,8 +110,8 @@ export class Attachments {
     if (__TEST__) (globalThis as Record<string, unknown>).__attachments = this;
   }
 
-  /** Files pasted into `input`, and files dropped anywhere on `dropTarget`, are attached. */
-  bind(input: HTMLTextAreaElement, dropTarget: EventTarget) {
+  /** Files pasted into `input`, and files dropped anywhere on `dropTarget` while this chat is `shown`, are attached. */
+  bind(input: HTMLTextAreaElement, dropTarget: EventTarget, shown: () => boolean = () => true) {
     input.addEventListener("paste", (e) => {
       const files = [...(e.clipboardData?.files ?? [])];
       if (files.some((f) => kindOf(f))) {
@@ -120,11 +120,11 @@ export class Attachments {
       }
     });
     dropTarget.addEventListener("dragover", (e) => {
-      if ((e as DragEvent).dataTransfer?.types.includes("Files")) e.preventDefault();
+      if (shown() && (e as DragEvent).dataTransfer?.types.includes("Files")) e.preventDefault();
     });
     dropTarget.addEventListener("drop", (e) => {
       const files = [...((e as DragEvent).dataTransfer?.files ?? [])];
-      if (!files.length) return;
+      if (!files.length || !shown()) return;
       e.preventDefault();
       void this.add(files);
     });

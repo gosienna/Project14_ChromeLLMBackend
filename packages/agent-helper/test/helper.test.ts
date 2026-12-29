@@ -1,11 +1,11 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import * as esbuild from "esbuild";
 import { parseFromHelper, parseToHelper, pieces, TEXT_PIECE, type AgentMessage, type FromHelper } from "../../../src/shared/agent-protocol";
-import { AGENT_SPECS, findSpec } from "../src/agents";
+import { AGENT_SPECS, findSpec, useKeychain } from "../src/agents";
 import { continuation, hashTurn, transcript } from "../src/conversation";
 import { callerId, frame, frames } from "../src/host";
 import { Runner, type RunnerOptions } from "../src/runner";
@@ -127,7 +127,7 @@ describe("runner", () => {
       ["grok-cli", "ready"],
       ["codex-cli", "missing"],
       ["claude-code", "missing"],
-      ["gemini-cli", "missing"],
+      ["antigravity", "missing"],
     ]);
     expect(list[0]).toEqual({ id: "grok-cli", state: "ready", version: "1.0.116", models: [{ id: "fake-1", name: "fake-1" }, { id: "fake-2", name: "fake-2" }] });
   });
@@ -315,20 +315,48 @@ describe("the commands", () => {
   }, 20_000);
 });
 
-describe("agent specs (codex, claude, gemini)", () => {
-  it("parses versions and auth methods for all four CLIs", () => {
-    expect(AGENT_SPECS.map((s) => s.id)).toEqual(["grok-cli", "codex-cli", "claude-code", "gemini-cli"]);
+describe("agent specs (codex, claude)", () => {
+  // Claude Code couldn't save its sign-in: macOS looks for the keychain in HOME, which is ours.
+  it.runIf(process.platform === "darwin")("a home of its own still finds the user's keychain", () => {
+    const [user, home] = [0, 1].map(() => mkdtempSync(join(tmpdir(), "keychain-")));
+    const security = (HOME: string, ...args: string[]) => execFileSync("/usr/bin/security", args, { env: { HOME }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    try {
+      mkdirSync(join(user, "Library/Keychains"), { recursive: true });
+      security(user, "create-keychain", "-p", "x", join(user, "Library/Keychains/login.keychain-db"));
+      expect(() => security(home, "default-keychain")).toThrow();
+      useKeychain(home, user);
+      expect(security(home, "default-keychain")).toBe(security(user, "default-keychain"));
+      security(home, "add-generic-password", "-a", "unknown", "-s", "test", "-w", "saved");
+      expect(security(user, "find-generic-password", "-s", "test", "-w")).toBe("saved");
+    } finally {
+      for (const d of [user, home]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it("parses versions and auth methods for the CLIs", () => {
+    expect(AGENT_SPECS.map((s) => s.id)).toEqual(["grok-cli", "codex-cli", "claude-code", "antigravity"]);
     expect(findSpec("codex-cli")!.version("@agentclientprotocol/codex-acp 2.18.0\n")).toBe("2.18.0");
     expect(findSpec("claude-code")!.version("0.119.2\n")).toBe("0.119.2");
-    expect(findSpec("gemini-cli")!.version("0.74.1\n")).toBe("0.74.1");
 
     const acct = { dir: "/tmp", file: "/tmp/auth.json", account: "u" };
     expect(findSpec("codex-cli")!.authMethod({ key: "k" })).toBe("api-key");
-    expect(findSpec("codex-cli")!.authMethod(acct)).toBe("chat-gpt");
+    expect(findSpec("codex-cli")!.authMethod(acct)).toBeNull();
     expect(findSpec("claude-code")!.authMethod({ key: "k" })).toBeNull();
     expect(findSpec("claude-code")!.verifyAuthStatus).toBe(true);
-    expect(findSpec("gemini-cli")!.authMethod({ key: "k" })).toBe("gemini-api-key");
-    expect(findSpec("gemini-cli")!.authMethod(acct)).toBe("oauth-personal");
+  });
+
+  // The sign-in is saved under the name in USER; the login runs without one, so the check must too.
+  it("checks Claude Code's sign-in in the environment it was made in", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-login-"));
+    try {
+      const bin = join(dir, "claude-agent-acp");
+      writeFileSync(bin, `#!/bin/sh\n[ -z "$USER" ] && [ "$CLAUDE_CONFIG_DIR" = '${dir}' ] && echo '{"loggedIn":true,"email":"a@example.com"}'\n`, { mode: 0o755 });
+      const claude = findSpec("claude-code")!;
+      await claude.loginCommand!(bin, dir, dir, false).afterSuccess!();
+      expect(claude.account(dir)).toBe("a@example.com");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("detects saved sign-in files and syncs refreshed tokens back on cleanup", () => {
@@ -361,21 +389,5 @@ describe("agent specs (codex, claude, gemini)", () => {
     expect(claude.account(claudeDir)).toBe("claude.ai");
     writeFileSync(join(claudeDir, "account.json"), JSON.stringify({ account: "user@example.com" }));
     expect(claude.account(claudeDir)).toBe("user@example.com");
-
-    // Gemini CLI
-    const gemini = findSpec("gemini-cli")!;
-    const geminiDir = store.signInDir("gemini-cli");
-    expect(gemini.account(geminiDir)).toBeUndefined();
-    writeFileSync(join(geminiDir, "oauth_creds.json"), JSON.stringify({ access_token: "g1", refresh_token: "r1" }));
-    writeFileSync(join(geminiDir, "google_accounts.json"), JSON.stringify({ active: "g@example.com" }));
-    expect(gemini.account(geminiDir)).toBe("g@example.com");
-    const gemRun = store.newRun();
-    const gemCred = { dir: geminiDir, file: join(geminiDir, "auth.json"), account: "g@example.com" };
-    gemini.prepare(gemRun.tempHome, gemCred);
-    expect(readFileSync(join(gemRun.tempHome, ".gemini/oauth_creds.json"), "utf8")).toContain("g1");
-    writeFileSync(join(gemRun.tempHome, ".gemini/oauth_creds.json"), JSON.stringify({ access_token: "g2", refresh_token: "r2" }));
-    gemini.cleanup!(gemRun.tempHome, gemCred);
-    expect(readFileSync(join(geminiDir, "oauth_creds.json"), "utf8")).toContain("g2");
-    store.endRun(gemRun.root, gemRun.tmp);
   });
 });

@@ -12,6 +12,8 @@ const FILES = "files";
 const WORKSPACES = "workspaces";
 /** Per linked app: its folder, and what was last synced each way. */
 const FOLDERS = "folders";
+/** What local agents changed, turn by turn (ui/agent/undo.ts). */
+const UNDO = "agent-undo";
 
 export interface WorkflowChange {
   id: string;
@@ -73,13 +75,14 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 
 function open(): Promise<IDBDatabase> {
   return (dbPromise ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 3);
+    const req = indexedDB.open(DB_NAME, 4);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "id" });
       if (!db.objectStoreNames.contains(FILES)) db.createObjectStore(FILES);
       if (!db.objectStoreNames.contains(WORKSPACES)) db.createObjectStore(WORKSPACES, { keyPath: "id" });
       if (!db.objectStoreNames.contains(FOLDERS)) db.createObjectStore(FOLDERS, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(UNDO)) db.createObjectStore(UNDO, { keyPath: "id" });
     };
     req.onsuccess = () => {
       // Let a newer version of this page upgrade the database (it would wait for us otherwise).
@@ -168,6 +171,7 @@ export async function saveMerged(base: Workflow, local: Workflow): Promise<Workf
 export async function deleteWorkflow(id: string): Promise<void> {
   await request("readwrite", (s) => s.delete(id));
   await deleteFileBlobs(id);
+  await undos.delete(id);
   // Its folder stays on disk; the workspace sync notices the app is gone and leaves the folder alone.
   announce({ id, deleted: true });
 }
@@ -256,3 +260,14 @@ const records = <T>(store: string) => ({
 
 export const workspaces = records<WorkspaceRecord>(WORKSPACES);
 export const folders = records<FolderRecord>(FOLDERS);
+
+/** One turn of a local agent: the app without its changes, and with them. */
+export interface UndoTurn {
+  time: number;
+  /** The user's message. */
+  label: string;
+  before: Workflow;
+  after: Workflow;
+}
+
+export const undos = records<{ id: string; turns: UndoTurn[] }>(UNDO);
