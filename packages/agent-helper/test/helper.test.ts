@@ -10,6 +10,7 @@ import { continuation, hashTurn, transcript } from "../src/conversation";
 import { callerId, frame, frames } from "../src/host";
 import { Runner, type RunnerOptions } from "../src/runner";
 import { Store } from "../src/store";
+import pkg from "../package.json";
 
 const FAKE = join(import.meta.dirname, "../../../test/fake-acp-agent.mjs");
 const ID = "a".repeat(32);
@@ -253,7 +254,7 @@ describe("the installed host", () => {
     h.send({ type: "generate", id: "g", agent: "grok-cli", messages: [{ role: "user", content: "BIG" }] });
     h.send({ type: "generate", id: "bad", agent: "grok-cli", messages: [{ role: "user", content: "x" }], command: "sh" });
     await expect.poll(() => h.got.some((m) => m.type === "done" && m.id === "g"), { timeout: 15_000 }).toBe(true);
-    expect(h.got).toContainEqual({ type: "hello", id: "h", protocol: 1, version: "0.1.0" });
+    expect(h.got).toContainEqual({ type: "hello", id: "h", protocol: 1, version: pkg.version });
     expect(h.got.find((m) => m.id === "bad")).toMatchObject({ type: "error", name: "DataError" });
     expect(h.got.flatMap((m) => (m.type === "text" && m.id === "g" ? [m.text] : [])).join("")).toBe("é\u0001".repeat(600_000));
     h.child.stdin.end();
