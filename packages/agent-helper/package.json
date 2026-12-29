@@ -1,14 +1,21 @@
 {
-  "name": "@local-llm/agent-helper",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Native messaging helper: lets the Chrome LLM platform extension use agent CLIs (Grok, Codex, Claude Code, Gemini) as plain models over ACP",
+  "name": "chrome-llm-agent-helper",
+  "version": "1.2.0",
+  "description": "Native messaging helper for the Chrome LLM platform extension: connects local agent CLIs (Grok CLI, Codex, Claude Code, Antigravity) with their own tools disabled",
   "type": "module",
-  "bin": { "local-llm-agent-helper": "dist/cli.mjs" },
-  "files": ["dist"],
+  "bin": { "chrome-llm-agent-helper": "dist/cli.mjs" },
+  "files": ["dist", "README.md"],
   "engines": { "node": ">=22" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gosienna/Project14_ChromeLLMBackend.git",
+    "directory": "packages/agent-helper"
+  },
+  "homepage": "https://github.com/gosienna/Project14_ChromeLLMBackend#readme",
+  "bugs": "https://github.com/gosienna/Project14_ChromeLLMBackend/issues",
+  "keywords": ["chrome-extension", "llm", "native-messaging", "acp", "mcp", "claude-code", "codex", "grok", "antigravity"],
   "scripts": {
-    "build": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/cli.mjs"
+    "build": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --banner:js=\"#!/usr/bin/env node\" --outfile=dist/cli.mjs && node -e \"import('node:fs').then(m=>m.chmodSync('dist/cli.mjs',0o755))\""
   },
   "license": "MIT"
 }

@@ -24,8 +24,13 @@ export function turnOnAgents(): Promise<boolean> {
   });
 }
 
-/** What installs the helper; run in a checkout of the project (it isn't published to npm). */
-export const helperInstall = () => `npm run agent-helper -- install --extension-id ${chrome.runtime.id}`;
+const STORE_ID = "chhoefopddonlgkjdgcgkdmiofkpjmof";
+
+/** What installs the native helper via npm/npx. */
+export const helperInstall = () =>
+  chrome.runtime.id === STORE_ID
+    ? "npx chrome-llm-agent-helper install"
+    : `npx chrome-llm-agent-helper install --extension-id ${chrome.runtime.id}`;
 
 /**
  * The controls for backend `id` in `status`, or none when it is ready. `note` gets errors;
@@ -50,7 +55,7 @@ export function setupControls(id: string, status: BackendStatus, settings: Setti
     };
     if (status === "agents-off") return [h("button", { type: "button", class: "primary small", onclick: run(turnOnAgents) }, "Turn on local agents")];
     return [
-      ...(status === "helper-missing" ? [h("span", { class: "small" }, "In a terminal, in this project's folder: ", h("code", { class: "agent-cmd" }, helperInstall()))] : []),
+      ...(status === "helper-missing" ? [h("span", { class: "small" }, "In a terminal: ", h("code", { class: "agent-cmd" }, helperInstall()))] : []),
       h("button", { type: "button", class: "small", onclick: run(() => send({ type: "agents:check" })) }, "Check again"),
     ];
   }
