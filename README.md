@@ -43,8 +43,9 @@ console.log(await session.prompt("Write a haiku about browsers"));
 5. [Playground and extension tools](#playground-and-extension-tools)
 6. [Build mode](#build-mode)
 7. [Module bank](#module-bank)
-8. [Architecture](#architecture)
-9. [Development](#development)
+8. [Local agents (ACP) and `chrome-llm-agent-helper`](#local-agents-acp-and-chrome-llm-agent-helper)
+9. [Architecture](#architecture)
+10. [Development](#development)
 
 ---
 
@@ -68,6 +69,7 @@ Code written for Chrome's native Prompt API runs unchanged on the extension, and
 | **Extension tools** | Browser automation on your tabs (snapshot, click, type, including rich editors, press keys, scroll, read pages, run scripts, console), web search (Tavily or a Google fallback), fetch and download, your own sandboxed JavaScript tools, and tools that let the model create tools |
 | **Build mode** | A canvas of blocks (code with an optional UI) that run once or live, with typed inputs and outputs, variables, datasets and files; each block runs on the canvas, in the side panel or in its own tab; an LLM chat that builds, runs and tests the app for you; export and import as `.workflow.json` / `.block.json` |
 | **Module bank** | Classic/UMD JavaScript libraries from URLs, uploads or presets (three.js, PDF.js, pdf-lib, Chart.js), used as libraries in app blocks or as tools the model, apps and granted sites can call |
+| **Local agents (ACP)** | Connect local agent CLIs (**Grok CLI**, **Codex**, **Claude Code**, **Antigravity**) through the [`chrome-llm-agent-helper`](https://www.npmjs.com/package/chrome-llm-agent-helper) npm package over ACP and a local MCP server: plain-model backends and dedicated Agent chats in Chat and Build, with each CLI's own tools disabled and never exposed to websites |
 
 ## Installing the extension
 
@@ -626,6 +628,38 @@ Options → Tools → **Modules** keeps JavaScript libraries for the model and y
 - **Using.** As a library (preloaded as a global in app blocks, or loaded with `api.module(name)`); through task tools (`pdf_extract_text`, `pdf_info`, `pdf_merge`, `pdf_add_text`, `chart_render_png`, editable and testable in the options); or through the optional code tool `<module>_run`, which runs model-written code against the library.
 - **Where.** Apps activate modules in their Modules tab; their tools then go to the app chat and to `api.tool`. Websites get a module's tools only when the user grants them per site; see [Module tools](#module-tools-extension-only). Module code always runs in the sandbox page.
 
+## Local agents (ACP) and `chrome-llm-agent-helper`
+
+The extension can talk to local agent CLIs installed on your computer through Chrome native messaging and the [**`chrome-llm-agent-helper`**](https://www.npmjs.com/package/chrome-llm-agent-helper) npm package ([`packages/agent-helper`](packages/agent-helper)).
+
+- **Plain-model ACP backends (`Grok CLI`, `Codex`, `Claude Code`).** Once enabled under **Settings → Local agents**, these agents appear as selectable backends in **Chat** and **Build** over ACP (Agent Client Protocol). Each CLI runs with its own file, shell and web tools turned off.
+- **Agent chat (`Antigravity`, `Codex`, `Claude Code`, `Grok CLI`).** Switch between **Model** and **Agent** in **Chat** or in an app's chat in **Build**. The agent runs its own tool loop and receives only the extension's tools (over a loopback MCP server inside the helper, or structured text tool calls for Codex): in Chat it gets the browser/extension tools and skills you switched on; in Build it can list, read and edit app files, preview blocks, read errors and run tests, with **Undo last turn**. Antigravity is available in Agent chat only (not as a plain-model backend).
+- **Install and manage with `npx` (Node.js ≥ 22, macOS and Linux).** Turn on **Local agents** in Settings (which requests the optional `nativeMessaging` permission), then install the native host in a terminal:
+
+```bash
+# Install the native messaging host for Chrome (Chrome Web Store build)
+npx chrome-llm-agent-helper@latest install
+
+# For an unpacked / dev build, pass its 32-letter extension ID from chrome://extensions
+npx chrome-llm-agent-helper@latest install --extension-id <your-extension-id>
+
+# Sign in to an agent (grok-cli, codex-cli, claude-code, antigravity)
+npx chrome-llm-agent-helper@latest login <agent>
+
+# Or save an API key for an agent instead of signing in
+npx chrome-llm-agent-helper@latest key <agent>
+
+# Check the installation and detected agent CLIs
+npx chrome-llm-agent-helper@latest doctor
+
+# Remove the helper, Chrome manifest entry, saved keys and sign-ins
+npx chrome-llm-agent-helper@latest uninstall
+```
+
+`install` copies the bundled helper into its own local folder and registers Chrome's native messaging manifest, so it keeps running even after `npx` clears its cache. To update after a new release, re-run `npx chrome-llm-agent-helper@latest install`.
+
+- **Isolation and safety.** Websites and page blocks can never reach local agents. The helper keeps its own credentials and config isolated from your normal CLI setup, checks CLI versions against tested versions, and fails closed (ending the turn and CLI process) if an agent attempts to call any of its own built-in tools.
+
 ---
 
 ## Architecture
@@ -638,11 +672,11 @@ content script relay (bridge.js, ISOLATED world: schema check, visibility)
   │  chrome.runtime port
   ▼
 service worker (router: origin from port.sender only, consent, rate limits, spend caps)   ← trust boundary
-  │  chrome.runtime port
-  ▼
-offscreen host (sessions, FIFO queue, one loaded model)
-  ├─ local:  Transformers.js · WebLLM · wllama · Chrome built-in (Nano) · echo (tests)
-  └─ cloud:  AnthropicAdapter · GeminiAdapter · OpenAICompatAdapter (OpenAI, xAI, DeepSeek, OpenRouter, Ollama, LM Studio, …)
+  ├─ chrome.runtime port ──▶ offscreen host (sessions, FIFO queue, one loaded model)
+  │    ├─ local:  Transformers.js · WebLLM · wllama · Chrome built-in (Nano) · echo (tests)
+  │    └─ cloud:  AnthropicAdapter · GeminiAdapter · OpenAICompatAdapter (OpenAI, xAI, DeepSeek, OpenRouter, Ollama, LM Studio, …)
+  └─ native messaging (extension pages only, never websites)
+       └──▶ chrome-llm-agent-helper (ACP plain-model runner + loopback MCP server for Agent chats)
 ```
 
 - The page-side stub only tracks request ids; it holds no model and has no extension privileges.
@@ -663,6 +697,8 @@ The full picture is in [`docs/architecture.svg`](docs/architecture.svg). See `CL
 | `npm test` | Vitest unit tests (protocol, policy, limits, SSE, adapters, keystore, helper package) |
 | `npm run test:e2e` | Builds `dist-test/` and runs Playwright against the unpacked extension with the echo engine |
 | `npm run test:live` | Opt-in: runs the app chat against real backends (Ollama if reachable, Claude if `ANTHROPIC_API_KEY` is set) |
+| `npm run agent-helper -- <cmd>` | Builds and runs the local `packages/agent-helper` CLI (`install`, `login`, `logout`, `key`, `doctor`, `uninstall`) |
+| `npm run test:agents` | Opt-in: runs real agent CLIs against local mock APIs to verify their own tools stay off and Agent chats expose only extension tools |
 | `npm run demo` | Serves the conformance page on http://localhost:8787 |
 | `npm run fetch:webllm-libs` | Downloads WebLLM model libraries into `vendor/webllm-libs/` for bundling |
 | `npm run pack` | Builds `dist/` and writes `release/local-llm-<version>.zip` for the Chrome Web Store. See [`docs/STORE.md`](docs/STORE.md) |
